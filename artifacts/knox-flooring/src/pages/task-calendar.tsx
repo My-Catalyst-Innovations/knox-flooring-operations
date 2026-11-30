@@ -316,8 +316,11 @@ export default function TaskCalendar() {
   };
 
   const createRequested = query.params.get("create") === "1";
-  const relatedJob = jobs.find(job => job.id === query.params.get("jobId"));
-  const relatedLead = leads.find(lead => lead.id === query.params.get("leadId"));
+  const editedTask = tasks.find(task => task.id === editingId);
+  const sourceJobId = editingId ? editedTask?.relatedJobId : query.params.get("jobId") ?? query.params.get("relatedJobId");
+  const sourceLeadId = editingId ? editedTask?.relatedLeadId : query.params.get("leadId") ?? query.params.get("relatedLeadId");
+  const relatedJob = jobs.find(job => job.id === sourceJobId);
+  const relatedLead = leads.find(lead => lead.id === sourceLeadId);
   const relatedLabel = relatedJob ? `${relatedJob.jobNumber} · ${relatedJob.customerName}` : relatedLead ? `Lead · ${relatedLead.customerName}` : "";
   useEffect(() => { if (createRequested) openCreate(); }, [createRequested]);
   const closeForm = (open: boolean) => { if (saving || (!open && !unsaved.confirmDiscard())) return; setIsFormOpen(open); if (!open) query.update({ create: null }); };
@@ -869,7 +872,9 @@ export default function TaskCalendar() {
             <DialogDescription>Set the owner and time for this task or appointment. Dates use your device timezone.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="space-y-4">
-            {!editingId && relatedLabel && <p className="text-sm text-muted-foreground">Linked to {relatedLabel}.</p>}
+            {relatedLabel && <p className="text-sm text-muted-foreground">Linked to {relatedLabel}.</p>}
+            {sourceJobId && <Button type="button" variant="outline" onClick={() => { if (unsaved.confirmDiscard()) navigate(`/jobs/${encodeURIComponent(sourceJobId)}`); }}>Open linked job</Button>}
+            {sourceLeadId && <Button type="button" variant="outline" onClick={() => { if (unsaved.confirmDiscard()) navigate(`/leads/${encodeURIComponent(sourceLeadId)}`); }}>Open linked lead</Button>}
             <div className="space-y-2">
               <Label htmlFor="task-field-1">Title</Label>
               <Input id="task-field-1"

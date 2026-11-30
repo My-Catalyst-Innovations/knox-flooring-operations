@@ -137,7 +137,7 @@ export default function PurchaseOrders() {
   if (!orders.allowed) return <p>Purchase orders are available to owner and operations roles.</p>;
 
   return (
-    <div className="space-y-5">
+    <div data-training-id="purchase-orders-overview" className="space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Purchase orders</h1>

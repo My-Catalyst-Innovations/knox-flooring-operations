@@ -1,3 +1,4 @@
+import { formatBusinessDate } from "@workspace/domain";
 import type { JobStatus } from "@/lib/types";
 
 export const STAGE_ORDER: JobStatus[] = [
@@ -25,13 +26,7 @@ export function stageProgressPct(stage: JobStatus): number {
 }
 
 export function formatStageDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  return formatBusinessDate(iso);
 }
 
 export function formatStageDateTime(iso: string): string {

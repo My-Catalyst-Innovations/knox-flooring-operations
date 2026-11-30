@@ -757,10 +757,23 @@ try {
   );
   const edited = await call(owner, "PATCH", `/invoices/${created.id}`, {
     lineItems: [{ ...requestBody.lineItems[0], unitPrice: 55 }],
+    expectedUpdatedAt: created.updatedAt,
     expectedCutoverRevision: job.migrationCutover.revision,
     expectedInvoiceFingerprint: created.invoiceFinancialFingerprint,
   });
   assert.equal(edited.total, 55);
+  const staleEdit = await call(owner, "PATCH", `/invoices/${created.id}`, {
+    notes: "This older editor must not replace the current invoice",
+    expectedUpdatedAt: created.updatedAt,
+    expectedCutoverRevision: job.migrationCutover.revision,
+    expectedInvoiceFingerprint: edited.invoiceFinancialFingerprint,
+  }, 409);
+  assert.match(staleEdit.error, /changed.*opened|changed.*review/i);
+  const afterStaleEdit = (await call(owner, "GET", "/invoices")).find((row: any) => row.id === created.id);
+  assert.equal(afterStaleEdit.updatedAt, edited.updatedAt);
+  assert.equal(afterStaleEdit.notes, edited.notes);
+  assert.equal(afterStaleEdit.total, 55);
+  checks.push("an older invoice edit version is rejected even with a current cutover fingerprint, retaining the saved draft");
   checks.push(
     "pre-approval draft edit recaptures source and ceiling and cancels stale accounting review",
   );
@@ -770,6 +783,7 @@ try {
     `/invoices/${created.id}`,
     {
       lineItems: [{ ...requestBody.lineItems[0], unitPrice: 101 }],
+      expectedUpdatedAt: edited.updatedAt,
       expectedCutoverRevision: job.migrationCutover.revision,
       expectedInvoiceFingerprint: edited.invoiceFinancialFingerprint,
     },
@@ -781,6 +795,7 @@ try {
     `/invoices/${created.id}`,
     {
       customerId: null,
+      expectedUpdatedAt: edited.updatedAt,
       expectedCutoverRevision: job.migrationCutover.revision,
       expectedInvoiceFingerprint: edited.invoiceFinancialFingerprint,
     },
@@ -792,6 +807,7 @@ try {
   );
   const voided = await call(owner, "PATCH", `/invoices/${created.id}`, {
     status: "Voided",
+    expectedUpdatedAt: edited.updatedAt,
     expectedCutoverRevision: job.migrationCutover.revision,
     expectedInvoiceFingerprint: edited.invoiceFinancialFingerprint,
   });
@@ -824,6 +840,7 @@ try {
     `/invoices/${accepted.id}`,
     {
       notes: "Changed after submission",
+      expectedUpdatedAt: accepted.updatedAt,
       expectedCutoverRevision: job.migrationCutover.revision,
       expectedInvoiceFingerprint: accepted.invoiceFinancialFingerprint,
     },
@@ -949,6 +966,7 @@ try {
     `/invoices/${emptyDraft.id}`,
     {
       taxAmount: 200000.01,
+      expectedUpdatedAt: emptyDraft.updatedAt,
       expectedCutoverRevision: job.migrationCutover.revision,
       expectedInvoiceFingerprint: emptyDraft.invoiceFinancialFingerprint,
     },
@@ -1220,7 +1238,7 @@ try {
         [randomUUID(), entity, localId, remoteId, realm],
       );
   });
-  let staleAtPreferences = false;
+  let staleOnPreferenceRead = 0;
   const remoteInvoices: any[] = [];
   globalThis.fetch = (async (input: any, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -1244,16 +1262,24 @@ try {
       });
     }
     if (url.pathname.endsWith("/preferences")) {
-      if (staleAtPreferences) {
-        staleAtPreferences = false;
+      if (staleOnPreferenceRead > 0 && --staleOnPreferenceRead === 0) {
         await pool.query(
           "UPDATE jobs SET scope_of_work='Changed immediately before actual provider submit',revision=revision+1 WHERE id=$1",
           [jobId],
         );
       }
       return json({
-        Preferences: { SalesFormsPrefs: { CustomTxnNumbers: true } },
+        Preferences: {
+          CurrencyPrefs: { HomeCurrency: { value: "USD" } },
+          SalesFormsPrefs: { CustomTxnNumbers: true },
+        },
       });
+    }
+    if (url.pathname.endsWith("/customer/100")) {
+      return json({ Customer: { Id: "100", Active: true, DisplayName: "Retained customer", CurrencyRef: { value: "USD" } } });
+    }
+    if (url.pathname.endsWith("/item/200")) {
+      return json({ Item: { Id: "200", Active: true, Type: "Service", Name: "Synthetic reviewed labor" } });
     }
     if (url.pathname.endsWith("/invoice") && init?.method === "POST") {
       const document = JSON.parse(String(init.body));
@@ -1321,12 +1347,19 @@ try {
     throw Error(`Queue did not reach ${status}`);
   };
   const queued = await queueFor(connectedInvoice.id);
-  const approvedQueue = await call(owner, "POST", "/quickbooks/queue/approve", {
-    ids: [queued.id],
+  const reviewRequest = { taxableLineIds: [] };
+  const preview = await call(owner, "POST", `/quickbooks/queue/${queued.id}/accounting/preview`, reviewRequest);
+  assert.equal(preview.connectionId, connectionId);
+  assert.equal(preview.realmId, realm);
+  assert.equal(preview.environment, "sandbox");
+  assert.ok(preview.evidence.migrationCutover);
+  const approvedQueue = await call(owner, "POST", `/quickbooks/queue/${queued.id}/accounting/approve`, {
+    request: reviewRequest,
+    fingerprint: preview.fingerprint,
   });
   assert.equal(
-    approvedQueue[0].payload.migrationCutoverApproval.company.connectionId,
-    connectionId,
+    approvedQueue.payload.quickBooksAccountingReview.fingerprint,
+    preview.fingerprint,
   );
   await waitQueue(queued.id, "completed");
   assert.equal(simulatedInvoicePosts, 1);
@@ -1341,9 +1374,13 @@ try {
       201,
     ),
     driftQueue = await queueFor(driftInvoice.id);
-  staleAtPreferences = true;
-  await call(owner, "POST", "/quickbooks/queue/approve", {
-    ids: [driftQueue.id],
+  const driftPreview = await call(owner, "POST", `/quickbooks/queue/${driftQueue.id}/accounting/preview`, reviewRequest);
+  // Approval revalidates once, then the worker revalidates again. Inject drift
+  // during the worker's provider read so the original pre-POST guard is tested.
+  staleOnPreferenceRead = 2;
+  await call(owner, "POST", `/quickbooks/queue/${driftQueue.id}/accounting/approve`, {
+    request: reviewRequest,
+    fingerprint: driftPreview.fingerprint,
   });
   const failed = await waitQueue(driftQueue.id, "failed");
   assert.match(failed.last_error, /stale|changed/);

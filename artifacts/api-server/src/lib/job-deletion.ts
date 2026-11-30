@@ -1,5 +1,6 @@
-import { eq, sql } from "drizzle-orm";
-import { jobsTable } from "@workspace/db";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { auditEventsTable, jobsTable, quickbooksSyncJobsTable } from "@workspace/db";
 import type { Transaction } from "./estimate-service";
 import { DomainError } from "./operations-rules";
 
@@ -9,7 +10,18 @@ const DRAFT_STAGES = new Set([
   "Estimate Completed",
 ]);
 
-export async function deleteUnreferencedJob(tx: Transaction, jobId: string) {
+export function isUntouchedAutomaticJobReview(row: typeof quickbooksSyncJobsTable.$inferSelect, jobId: string) {
+  // Automatic queueQuickBooksReview uses a 20-hex content hash. Manually
+  // requested queue rows use a different key and remain retained history.
+  const prefix = `${row.entityType}:${jobId}:${row.action}:`;
+  return ["customer", "project"].includes(row.entityType) && row.localId === jobId &&
+    ["create", "update"].includes(row.action) && row.idempotencyKey.startsWith(prefix) &&
+    /^[a-f0-9]{20}$/.test(row.idempotencyKey.slice(prefix.length)) &&
+    row.status === "pending_approval" && row.attempts === 0 &&
+    !row.approvedBy && !row.approvedAt && !row.startedAt && !row.completedAt && !row.lastError;
+}
+
+export async function deleteUnreferencedJob(tx: Transaction, jobId: string, actorUserId?: string) {
   const [job] = await tx
     .select()
     .from(jobsTable)
@@ -29,13 +41,19 @@ export async function deleteUnreferencedJob(tx: Transaction, jobId: string) {
       job.actualLaborCost,
       job.actualMaterialCost,
       job.actualAddOnCost,
-    ].some((value) => value !== 0)
+    ].some((value) => value != null && value !== 0)
   ) {
     throw new DomainError(
       409,
       "This job has progressed beyond an unused draft or has recorded actuals. Keep the job to preserve its history.",
     );
   }
+  const reviews = await tx.select().from(quickbooksSyncJobsTable)
+    .where(and(inArray(quickbooksSyncJobsTable.entityType, ["customer", "project"]), eq(quickbooksSyncJobsTable.localId, jobId))).for("update");
+  const disposableReviews = reviews.filter(row => isUntouchedAutomaticJobReview(row, jobId));
+  // The transaction restores these suggestions if any retained dependency below
+  // blocks deletion. Approved/started/manual reviews are never removed.
+  if (disposableReviews.length) await tx.delete(quickbooksSyncJobsTable).where(inArray(quickbooksSyncJobsTable.id, disposableReviews.map(row => row.id)));
   const linked = await tx.execute<{ reason: string }>(sql`
     SELECT 'invoices' AS reason WHERE EXISTS (SELECT 1 FROM invoices WHERE job_id = ${jobId})
     UNION ALL SELECT 'quotes' WHERE EXISTS (SELECT 1 FROM proposals WHERE job_id = ${jobId} OR converted_job_id = ${jobId})
@@ -73,4 +91,5 @@ export async function deleteUnreferencedJob(tx: Transaction, jobId: string) {
     );
   // Database foreign keys also protect against a related record being added during this transaction.
   await tx.delete(jobsTable).where(eq(jobsTable.id, jobId));
+  await tx.insert(auditEventsTable).values({ id: randomUUID(), actorUserId, action: "job.unused_draft_deleted", entityType: "job", entityId: jobId, details: { jobNumber: job.jobNumber, removedUnapprovedReviewIds: disposableReviews.map(row => row.id) }, createdAt: new Date().toISOString() });
 }

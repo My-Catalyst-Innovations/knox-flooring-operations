@@ -221,6 +221,35 @@ it("invalidates saved approval when a reviewed mapping or note changes", async (
   ).not.toBeChecked();
   expect(state.operation).not.toHaveBeenCalled();
 });
+it("saves a mixed create and skipped-invalid order without serializing hidden unfinished lines", async () => {
+  const batch = openPoBatch("reviewed");
+  batch.status = "preview";
+  batch.rows.push({
+    ...structuredClone(importSource),
+    sourcePoId: "bad-order",
+    errors: ["Source quantities do not reconcile"],
+    lines: [{ ...structuredClone(importSource.lines[0]), line: 3, sourcePoId: "bad-order", sourcePoNumber: "BAD-1" }],
+    imported: null,
+  });
+  await show(batch);
+  fireEvent.change(screen.getByLabelText("Decision for source PO bad-order"), { target: { value: "skip" } });
+  fireEvent.change(screen.getByLabelText("Review note for source PO bad-order"), {
+    target: { value: "Skip inconsistent source quantities until the original is corrected." },
+  });
+  const save = screen.getByRole("button", { name: "Save reviewed mappings" });
+  expect(save).toBeEnabled();
+  state.operation.mockResolvedValueOnce(batch);
+  fireEvent.click(save);
+  await waitFor(() => expect(state.operation).toHaveBeenCalledOnce());
+  const payload = state.operation.mock.calls[0][2];
+  expect(payload.decisions[0].lines[0]).toMatchObject({ action: "include", productId: importProduct.id });
+  expect(payload.decisions[1]).toEqual({
+    sourcePoId: "bad-order",
+    action: "skip",
+    note: "Skip inconsistent source quantities until the original is corrected.",
+  });
+  expect(payload.decisions[1]).not.toHaveProperty("lines");
+});
 it("approves only the exact saved fingerprint after explicit outstanding-only confirmation", async () => {
   const batch = openPoBatch("reviewed");
   await show(batch);

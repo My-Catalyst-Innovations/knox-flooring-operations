@@ -154,15 +154,16 @@ export default function LeadDetail() {
   const [form, setForm] = useState<LeadForm>(() => leadToForm(lead));
   const [saving, setSaving] = useState(false);
   const [recordTab, setRecordTab] = useUrlState<string>("tab", "overview");
-  const baseline = useRef({ id, form: leadToForm(lead) });
-  const isDirty = JSON.stringify(form) !== JSON.stringify(leadToForm(lead));
+  const baseline = useRef({ id, form: leadToForm(lead), revision: lead?.revision });
+  const isDirty = JSON.stringify(form) !== JSON.stringify(baseline.current.form);
   const confirmDiscard = useUnsavedChanges(isDirty);
 
   useEffect(() => {
     const previous = baseline.current;
     const next = leadToForm(lead);
-    setForm((current) => previous.id === id && JSON.stringify(current) !== JSON.stringify(previous.form) ? current : next);
-    baseline.current = { id, form: next };
+    if (previous.id === id && JSON.stringify(form) !== JSON.stringify(previous.form)) return;
+    setForm(next);
+    baseline.current = { id, form: next, revision: lead?.revision };
     // Re-sync the editable form when the lead loads, switches, or is saved
     // (updatedAt changes). While typing nothing is written, so updatedAt is
     // stable and in-progress edits are preserved.
@@ -197,11 +198,14 @@ export default function LeadDetail() {
     try {
       await updateLead(lead.id, {
         ...form,
+        revision: baseline.current.revision,
         estimatedValue: Number(form.estimatedValue) || 0,
       });
+      baseline.current = { id, form: { ...form }, revision: (baseline.current.revision ?? 0) + 1 };
+      setForm({ ...form });
       toast({ title: "Lead details saved" });
-    } catch {
-      toast({ title: "Save failed", variant: "destructive" });
+    } catch (error) {
+      toast({ title: "Lead was not saved", description: error instanceof Error ? error.message : "Your draft is still here. Reload and review the saved record before retrying.", variant: "destructive" });
     } finally {
       setSaving(false);
     }

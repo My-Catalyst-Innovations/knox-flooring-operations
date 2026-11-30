@@ -21,6 +21,18 @@ afterEach(() => {
 });
 
 describe("job costing editor", () => {
+  it("retains the opened job revision when another editor changes it during a draft", async () => {
+    const job = { id: "job-1", revision: 4, estRevenue: 1000, actualRevenue: 0 } as Job;
+    const { rerender } = render(<JobCostingDialog open job={job} onOpenChange={mocks.close} />);
+    fireEvent.change(screen.getByLabelText("Actual Revenue"), { target: { value: "950.25" } });
+    rerender(<JobCostingDialog open job={{ ...job, revision: 5, actualRevenue: 990 }} onOpenChange={mocks.close} />);
+    mocks.updateJob.mockRejectedValueOnce(new Error("This record changed. Refresh before saving."));
+    fireEvent.click(screen.getByRole("button", { name: "Save Actuals" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refresh before saving");
+    expect(mocks.updateJob).toHaveBeenCalledWith("job-1", expect.objectContaining({ revision: 4, actualRevenue: 950.25 }));
+    expect(screen.getByLabelText("Actual Revenue")).toHaveValue(950.25);
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
   it("preserves reviewed labor and adds receipt costs once when prefilling estimates", () => {
     render(<JobCostingDialog open job={{ id: "job-1", estRevenue: 1000, laborEstimate: 50, materialEstimate: 100, trackedLaborCost: 120, trackedMaterialCost: 200, trackedExpenseCost: 75, actualLaborCost: 0, actualMaterialCost: 0, actualAddOnCost: 10 } as Job} onOpenChange={mocks.close} />);
     fireEvent.click(screen.getByRole("button", { name: "Prefill from estimate" }));

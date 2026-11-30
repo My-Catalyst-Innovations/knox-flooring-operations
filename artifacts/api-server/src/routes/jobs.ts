@@ -22,6 +22,7 @@ import { ensureCustomer, validateCustomerLinks } from "../lib/estimate-service";
 import { deleteUnreferencedJob } from "../lib/job-deletion";
 import { reviewedLaborCostCentsSql } from "../lib/quickbooks-job-cost";
 import { jobCutoverMoneyKeys, jobMigrationCutover } from "../lib/job-cutover";
+import { assertJobFields, requireEditRevision } from "../lib/edit-preconditions";
 
 const router: IRouter = Router();
 
@@ -73,6 +74,7 @@ router.post(
       return;
     }
 
+    assertJobFields(parsed.data);
     const now = new Date().toISOString();
     const job = await db.transaction(async (tx) => {
       const customerId = await ensureCustomer(tx, parsed.data);
@@ -134,11 +136,13 @@ router.patch(
   "/jobs/:id",
   domainRoute(async (req, res) => {
     const params = UpdateJobParams.parse(req.params);
+    requireEditRevision(req.body.revision);
     const parsed = UpdateJobBody.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.message });
       return;
     }
+    assertJobFields(parsed.data);
     const { revision, ...updates } = parsed.data;
     if (
       req.auth!.role === "installer" &&
@@ -198,7 +202,7 @@ router.delete(
       return;
     }
 
-    await db.transaction((tx) => deleteUnreferencedJob(tx, params.data.id));
+    await db.transaction((tx) => deleteUnreferencedJob(tx, params.data.id, req.auth!.userId));
     res.sendStatus(204);
   }),
 );

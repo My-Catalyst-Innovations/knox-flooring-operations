@@ -158,7 +158,8 @@ export function JobReadiness({ job }: { job: Job }) {
         ))}
         {readiness.data?.warnings.map((w) => (
           <p key={w.code} className="text-sm text-muted-foreground">
-            {w.message}
+            {w.message}{" "}
+            <Link href={w.href} className="font-medium underline">Review</Link>
           </p>
         ))}
         {required.length > 0 && (
@@ -384,6 +385,7 @@ export function JobMaterialReceipt({ job }: { job: Job }) {
   const { materials, queryState } = useStore();
   const refresh = useRefreshOperations();
   const material = materials.find((m) => m.jobId === job.id);
+  const [snapshot, setSnapshot] = useState({ expectedFingerprint: material?.fingerprint ?? null, jobRevision: job.revision });
   const [received, setReceived] = useState(material?.received ?? false),
     [damaged, setDamaged] = useState(material?.damaged ?? false);
   const [missingItems, setMissing] = useState(material?.missingItems ?? ""),
@@ -401,13 +403,14 @@ export function JobMaterialReceipt({ job }: { job: Job }) {
     setDamaged(material?.damaged ?? false);
     setMissing(material?.missingItems ?? "");
     setNotes(material?.notes ?? "");
+    setSnapshot({ expectedFingerprint: material?.fingerprint ?? null, jobRevision: job.revision });
     guard.reset({
       received: material?.received ?? false,
       damaged: material?.damaged ?? false,
       missingItems: material?.missingItems ?? "",
       notes: material?.notes ?? "",
     });
-  }, [material]);
+  }, [material, job.revision]);
   if (!["owner", "operations"].includes(user?.role ?? "")) return null;
   const save = async () => {
     if (busy) return;
@@ -415,19 +418,14 @@ export function JobMaterialReceipt({ job }: { job: Job }) {
     setError("");
     setSaved(false);
     try {
-      await operation(`/jobs/${job.id}/material-readiness`, "POST", {
+      const savedRecord = await operation<{ fingerprint: string }>(`/jobs/${job.id}/material-readiness`, "POST", {
+        ...snapshot,
         received,
         damaged,
         missingItems,
         notes,
-        status: damaged
-          ? "Damaged"
-          : missingItems.trim()
-            ? "Missing Items"
-            : received
-              ? "Received"
-              : (material?.status ?? "Not Ordered"),
       });
+      setSnapshot({ ...snapshot, expectedFingerprint: savedRecord.fingerprint });
       guard.reset({ received, damaged, missingItems, notes });
       await refresh();
       setSaved(true);

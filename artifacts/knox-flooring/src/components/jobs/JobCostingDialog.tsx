@@ -1,4 +1,4 @@
-import { useEffect, useState, useId } from "react";
+import { useEffect, useRef, useState, useId } from "react";
 import { useStore } from "@/hooks/use-store";
 import { useUnsavedForm } from "@/hooks/use-unsaved-changes";
 import {
@@ -32,6 +32,7 @@ export function JobCostingDialog({ open, onOpenChange, job }: Props) {
   const [actualAddOnCost, setActualAddOnCost] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const loadedRevision = useRef(job.revision);
   const guard = useUnsavedForm(open, {
     actualRevenue,
     actualLaborCost,
@@ -44,6 +45,7 @@ export function JobCostingDialog({ open, onOpenChange, job }: Props) {
 
   useEffect(() => {
     if (!open) return;
+    loadedRevision.current = job.revision;
     setError("");
     guard.reset({
       actualRevenue: job.actualRevenue || 0,
@@ -78,6 +80,7 @@ export function JobCostingDialog({ open, onOpenChange, job }: Props) {
     setSaving(true);
     try {
       await updateJob(job.id, {
+        revision: loadedRevision.current,
         actualRevenue,
         actualLaborCost,
         actualMaterialCost,

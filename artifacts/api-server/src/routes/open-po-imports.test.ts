@@ -71,6 +71,24 @@ beforeEach(() => {
   state.approve.mockResolvedValue({ id });
   state.commit.mockResolvedValue({ id });
 });
+it("accepts a reviewed include plus order-level skip and still rejects incomplete included lines", async () => {
+  state.review.mockResolvedValue({ id, status: "reviewed" });
+  const body = {
+    revision: 1, previewFingerprint: fp, note: "Reviewed source and all mappings",
+    decisions: [
+      { sourcePoId: "valid-order", action: "create", note: "Include remaining quantities", lines: [{ line: 2, action: "include", productId: "product-a", productRevision: 1 }] },
+      { sourcePoId: "bad-order", action: "skip", note: "Skip inconsistent source quantities until the original is corrected." },
+    ],
+  };
+  await request(app).post(`/open-po-imports/${id}/review`).send(body).expect(200);
+  expect(state.review).toHaveBeenCalledOnce();
+  expect(state.review.mock.calls[0][3][1]).toEqual(body.decisions[1]);
+  state.review.mockClear();
+  await request(app).post(`/open-po-imports/${id}/review`).send({
+    ...body, decisions: [{ ...body.decisions[0], lines: [{ line: 2 }] }, body.decisions[1]],
+  }).expect(400);
+  expect(state.review).not.toHaveBeenCalled();
+});
 it.each(["sales", "operations", "installer"])(
   "refuses every import route for %s",
   async (role) => {

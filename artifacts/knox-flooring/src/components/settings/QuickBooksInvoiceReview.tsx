@@ -26,12 +26,17 @@ type Preview = {
   balance: number;
   attempt: {
     document: {
+      DocNumber?: string;
+      TxnDate?: string;
+      DueDate?: string;
       Line: Array<{
         DetailType: string;
         Amount: number;
         Description?: string;
         SalesItemLineDetail?: {
           ItemRef: { value: string };
+          Qty?: number;
+          UnitPrice?: number;
           TaxCodeRef?: { value: string };
         };
       }>;
@@ -251,6 +256,7 @@ export function QuickBooksInvoiceReview({
                 Customer {preview.evidence.customer.DisplayName} (
                 {preview.evidence.customer.Id})
               </p>
+              <p>Invoice {preview.attempt.document.DocNumber || source.invoiceNumber}{preview.attempt.document.TxnDate && ` · issued ${preview.attempt.document.TxnDate}`}{preview.attempt.document.DueDate && ` · due ${preview.attempt.document.DueDate}`}</p>
               <p>
                 Discount {dollars.format(preview.discount)} · tax{" "}
                 {dollars.format(preview.tax)} · deposit{" "}
@@ -287,6 +293,7 @@ export function QuickBooksInvoiceReview({
                   <li key={index} className="py-1">
                     {line.Description} · item{" "}
                     {line.SalesItemLineDetail?.ItemRef.value} ·{" "}
+                    {line.SalesItemLineDetail?.Qty !== undefined && line.SalesItemLineDetail.UnitPrice !== undefined && `${line.SalesItemLineDetail.Qty} × ${dollars.format(line.SalesItemLineDetail.UnitPrice)} = `}
                     {dollars.format(line.Amount)}
                     {line.SalesItemLineDetail?.TaxCodeRef &&
                       ` · ${line.SalesItemLineDetail.TaxCodeRef.value === "TAX" ? "taxable" : "nontaxable"}`}

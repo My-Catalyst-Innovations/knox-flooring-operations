@@ -4,9 +4,9 @@ import { DemoCenter } from "./DemoCenter";
 import type { TrainingStatus } from "./training-types";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
-const mocks = vi.hoisted(() => ({ api: vi.fn(), navigate: vi.fn(), switchPersona: vi.fn(), user: { role: "owner" as "owner" | "sales" | "operations" | "installer", actualRole: "owner" as "owner" | undefined, previewRole: null as null | "sales" } }));
+const mocks = vi.hoisted(() => ({ api: vi.fn(), navigate: vi.fn(), location: "/", switchPersona: vi.fn(), user: { role: "owner" as "owner" | "sales" | "operations" | "installer", actualRole: "owner" as "owner" | undefined, previewRole: null as null | "sales" } }));
 vi.mock("@workspace/api-client-react", () => ({ customFetch: mocks.api }));
-vi.mock("wouter", () => ({ useLocation: () => ["/", mocks.navigate] }));
+vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate] }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: mocks.user, switchPersona: mocks.switchPersona }) }));
 
 const preferences = { userId: "owner", voiceEnabled: false, captionsEnabled: true as const, welcomeDismissed: true };
@@ -56,8 +56,8 @@ function narrationResponse(provider = "ElevenLabs", fallback = false) {
 }
 
 describe("DemoCenter", () => {
-  beforeEach(() => { vi.clearAllMocks(); mocks.switchPersona.mockReset(); mocks.user.role = "owner"; mocks.user.actualRole = "owner"; mocks.user.previewRole = null; });
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  beforeEach(() => { vi.clearAllMocks(); mocks.location = "/"; mocks.switchPersona.mockReset(); mocks.user.role = "owner"; mocks.user.actualRole = "owner"; mocks.user.previewRole = null; });
+  afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
   it("opens from the persistent Training control and completes an informational step", async () => {
     installApi();
@@ -107,6 +107,86 @@ describe("DemoCenter", () => {
     fireEvent.click(await screen.findByRole("button", { name: /open dashboard page guide/i }));
     expect(await screen.findByText("Dashboard Page Guide")).toBeInTheDocument();
     expect(screen.getByText("Daily priorities")).toBeInTheDocument();
+  });
+
+  it.each(["Close guide", "Exit training", "Escape"])("restores keyboard focus after %s", async (closeAction) => {
+    installApi();
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    const trigger = await screen.findByRole("button", { name: "Open Dashboard page guide" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const guide = await screen.findByRole("dialog", { name: "Dashboard Page Guide" });
+    expect(guide).toHaveFocus();
+    expect(guide).toHaveAttribute("aria-modal", "false");
+    if (closeAction === "Escape") fireEvent.keyDown(guide, { key: "Escape" });
+    else fireEvent.click(screen.getByRole("button", { name: closeAction }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open Dashboard page guide" })).toHaveFocus());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("uses the customer detail guide and its visible page target rather than a missing sidebar link", async () => {
+    const training = status();
+    training.pageGuides = [
+      { key: "customers", name: "Customers", route: "/customers", role: ["owner"], target: "nav-customers", summary: "Directory help", narration: "Directory narration" },
+      { key: "customer-detail", name: "Customer Record", route: "/customers/:customerId", role: ["owner"], target: "customer-overview", summary: "Review this customer's sites and history", narration: "Customer narration" },
+    ];
+    mocks.location = "/customers/customer-123";
+    mocks.api.mockResolvedValue(training);
+    const rect = { left: 80, top: 100, width: 700, height: 400 } as DOMRect;
+    const originalRects = HTMLElement.prototype.getClientRects;
+    vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.trainingId === "customer-overview" ? [rect] as unknown as DOMRectList : originalRects.call(this);
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
+    render(<><main data-training-id="customer-overview">Customer sites and history</main><DemoCenter /></>);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Customer Record page guide" }));
+    expect(await screen.findByRole("dialog", { name: "Customer Record Page Guide" })).toBeInTheDocument();
+    expect(screen.getByText("Review this customer's sites and history")).toBeInTheDocument();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(document.querySelector(".ring-sky-400")).toHaveStyle({ left: "74px", top: "94px", width: "712px", height: "412px" });
+  });
+
+  it("selects a warehouse-specific guide instead of generic inventory help", async () => {
+    const training = status();
+    training.pageGuides = [
+      { key: "inventory", name: "Inventory", route: "/inventory", role: ["owner"], target: "nav-inventory", summary: "Generic stock", narration: "Stock narration" },
+      { key: "warehouse-bins", name: "Warehouse Bins", route: "/inventory/bins", role: ["owner"], target: "warehouse-bins-overview", summary: "Scan a bin and review its stored products", narration: "Bin narration" },
+    ];
+    mocks.location = "/inventory/bins?warehouseId=one";
+    mocks.api.mockResolvedValue(training);
+    render(<><main data-training-id="warehouse-bins-overview">Bins</main><DemoCenter /></>);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Warehouse Bins page guide" }));
+    expect(await screen.findByText("Scan a bin and review its stored products")).toBeInTheDocument();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("preserves page-guide captions and lets the user retry or close when a target is unavailable", async () => {
+    installApi();
+    render(<DemoCenter />);
+    const trigger = await screen.findByRole("button", { name: "Open Dashboard page guide" });
+    vi.useFakeTimers();
+    fireEvent.click(trigger);
+    await act(async () => { vi.advanceTimersByTime(8001); });
+    expect(screen.getByRole("dialog", { name: "Dashboard Page Guide" })).toBeInTheDocument();
+    expect(screen.getByText("Daily priorities")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("The page highlight is unavailable");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Close guide" }));
+    expect(screen.getByRole("button", { name: "Open Dashboard page guide" })).toHaveFocus();
+  });
+
+  it("closes stale contextual help after navigating to another page", async () => {
+    const training = status();
+    training.pageGuides.push({ key: "messages", name: "Messages", route: "/messages", role: ["owner"], target: "messages-overview", summary: "Read replies", narration: "Messages narration" });
+    mocks.api.mockResolvedValue(training);
+    const view = render(<DemoCenter />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Dashboard page guide" }));
+    expect(await screen.findByText("Daily priorities")).toBeInTheDocument();
+    mocks.location = "/messages";
+    view.rerender(<DemoCenter />);
+    expect(await screen.findByRole("button", { name: "Open Messages page guide" })).toHaveFocus();
+    expect(screen.queryByText("Daily priorities")).not.toBeInTheDocument();
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
   it("switches a password-free owner session into the sales perspective before starting sales training", async () => {

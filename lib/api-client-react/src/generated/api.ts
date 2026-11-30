@@ -117,6 +117,7 @@ import type {
   UpdateCrewBody,
   UpdateCrewBookingBody,
   UpdateCustomerBody,
+  UpdateCustomerSiteBody,
   UpdateEstimateDraftBody,
   UpdateJobCallbackBody,
   UploadUrlRequest,
@@ -5772,6 +5773,81 @@ export const useCreateCustomerSite = <TError = ErrorType<void>,
         TContext
       > => {
       return useMutation(getCreateCustomerSiteMutationOptions(options));
+    }
+
+export const getUpdateCustomerSiteUrl = (id: string,
+    siteId: string,) => {
+
+
+
+
+  return `/api/customers/${id}/sites/${siteId}`
+}
+
+/**
+ * Requires an authenticated owner or sales account and a valid CSRF token. Saves a correction to the existing location, preserving its ID, customer relationship and creation date, and records an audit event. Send the exact updatedAt value loaded with the location as expectedUpdatedAt. A stale version is rejected without changing the saved location. This operation saves the whole location form; omitted optional address fields become empty strings.
+ * @summary Correct a customer project location
+ */
+export const updateCustomerSite = async (id: string,
+    siteId: string,
+    updateCustomerSiteBody: UpdateCustomerSiteBody, options?: RequestInit): Promise<CustomerSite> => {
+
+  return customFetch<CustomerSite>(getUpdateCustomerSiteUrl(id,siteId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      updateCustomerSiteBody,)
+  }
+);}
+
+
+
+
+export const getUpdateCustomerSiteMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCustomerSite>>, TError,{id: string;siteId: string;data: BodyType<UpdateCustomerSiteBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateCustomerSite>>, TError,{id: string;siteId: string;data: BodyType<UpdateCustomerSiteBody>}, TContext> => {
+
+const mutationKey = ['updateCustomerSite'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateCustomerSite>>, {id: string;siteId: string;data: BodyType<UpdateCustomerSiteBody>}> = (props) => {
+          const {id,siteId,data} = props ?? {};
+
+          return  updateCustomerSite(id,siteId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateCustomerSiteMutationResult = NonNullable<Awaited<ReturnType<typeof updateCustomerSite>>>
+    export type UpdateCustomerSiteMutationBody = BodyType<UpdateCustomerSiteBody>
+    export type UpdateCustomerSiteMutationError = ErrorType<void>
+
+    /**
+ * @summary Correct a customer project location
+ */
+export const useUpdateCustomerSite = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCustomerSite>>, TError,{id: string;siteId: string;data: BodyType<UpdateCustomerSiteBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateCustomerSite>>,
+        TError,
+        {id: string;siteId: string;data: BodyType<UpdateCustomerSiteBody>},
+        TContext
+      > => {
+      return useMutation(getUpdateCustomerSiteMutationOptions(options));
     }
 
 export const getMergeCustomerUrl = (id: string,) => {

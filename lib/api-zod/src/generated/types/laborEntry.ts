@@ -12,6 +12,7 @@ export interface LaborEntry {
   jobId: string;
   date: string;
   crew: string;
+  /** Operational worker classification, including the canonical QuickBooks classification retained after accounting review. */
   workerType: LaborEntryWorkerType;
   workerExternalId?: string;
   hourlyCost: number;

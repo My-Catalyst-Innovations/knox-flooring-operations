@@ -1,0 +1,40 @@
+import {act,cleanup,fireEvent,render,screen,waitFor} from "@testing-library/react";
+import {afterEach,beforeEach,expect,it,vi} from "vitest";
+import {CustomerSites} from "./CustomerSites";
+const state=vi.hoisted(()=>({operation:vi.fn(),refetch:vi.fn(),sites:[{id:"site1",customerId:"customer1",label:"Home",address:"Old street",city:"Knoxville",state:"TN",zip:"",updatedAt:"2026-11-30T12:00:00Z"}]}));
+vi.mock("@/lib/operations",()=>({operation:state.operation,useOperation:()=>({data:state.sites,refetch:state.refetch,isLoading:false,isError:false})}));
+beforeEach(()=>{vi.clearAllMocks();state.operation.mockResolvedValue({});vi.stubGlobal("ResizeObserver",class{observe(){}unobserve(){}disconnect(){}});});
+afterEach(()=>{cleanup();vi.unstubAllGlobals();});
+it("corrects the same saved location with its loaded version",async()=>{
+ render(<CustomerSites customerId="customer1"/>);
+ fireEvent.click(screen.getByRole("button",{name:"Edit location"}));
+ fireEvent.change(screen.getByLabelText("Street address"),{target:{value:"Correct street"}});
+ fireEvent.click(screen.getByRole("button",{name:"Save location"}));
+ await waitFor(()=>expect(state.operation).toHaveBeenCalledWith("/customers/customer1/sites/site1","PATCH",expect.objectContaining({address:"Correct street",expectedUpdatedAt:"2026-11-30T12:00:00Z"})));
+ expect(state.refetch).toHaveBeenCalled();
+});
+it("keeps a rejected correction visible without creating a replacement site",async()=>{
+ state.operation.mockRejectedValue(new Error("This location changed. Close and reload it."));
+ render(<CustomerSites customerId="customer1"/>);
+ fireEvent.click(screen.getByRole("button",{name:"Edit location"}));
+ fireEvent.change(screen.getByLabelText("Street address"),{target:{value:"Pending correction"}});
+ fireEvent.click(screen.getByRole("button",{name:"Save location"}));
+ expect(await screen.findByRole("alert")).toHaveTextContent("Close and reload");
+ expect(screen.getByLabelText("Street address")).toHaveValue("Pending correction");expect(state.refetch).not.toHaveBeenCalled();
+});
+it("locks location fields during a pending save and restores editing after failure",async()=>{
+ let rejectSave!:(reason:Error)=>void;
+ state.operation.mockImplementation(()=>new Promise((_,reject)=>{rejectSave=reject;}));
+ render(<CustomerSites customerId="customer1"/>);
+ fireEvent.click(screen.getByRole("button",{name:"Edit location"}));
+ fireEvent.change(screen.getByLabelText("Street address"),{target:{value:"Reviewed correction"}});
+ fireEvent.click(screen.getByRole("button",{name:"Save location"}));
+ await waitFor(()=>expect(state.operation).toHaveBeenCalledOnce());
+ for(const label of ["Location name","Street address","City","State","ZIP / postal code"]) expect(screen.getByLabelText(label)).toBeDisabled();
+ expect(screen.getByRole("button",{name:"Cancel"})).toBeDisabled();
+ await act(async()=>{rejectSave(new Error("Connection interrupted. Try again."));});
+ expect(await screen.findByRole("alert")).toHaveTextContent("Try again");
+ expect(screen.getByLabelText("Street address")).toBeEnabled();
+ expect(screen.getByLabelText("Street address")).toHaveValue("Reviewed correction");
+ expect(state.refetch).not.toHaveBeenCalled();
+});

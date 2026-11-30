@@ -1693,6 +1693,79 @@ paths:
           description: Not authorized
         "409":
           description: Revision conflict or unmet requirements
+  /customers/{id}/sites/{siteId}:
+    patch:
+      operationId: updateCustomerSite
+      tags:
+        - operations
+      summary: Correct a customer project location
+      description: >-
+        Requires an authenticated owner or sales account and a valid CSRF token.
+        Saves a correction to the existing location, preserving its ID, customer
+        relationship and creation date, and records an audit event. Send the exact
+        updatedAt value loaded with the location as expectedUpdatedAt. A stale
+        version is rejected without changing the saved location. This operation
+        saves the whole location form; omitted optional address fields become empty strings.
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+        - name: siteId
+          in: path
+          required: true
+          description: Existing location ID belonging to this customer
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - address
+                - expectedUpdatedAt
+              properties:
+                label:
+                  type: string
+                  maxLength: 200
+                  default: ""
+                address:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                  description: Nonblank street address; surrounding whitespace is trimmed
+                city:
+                  type: string
+                  maxLength: 100
+                  default: ""
+                state:
+                  type: string
+                  maxLength: 100
+                  default: ""
+                zip:
+                  type: string
+                  maxLength: 30
+                  default: ""
+                expectedUpdatedAt:
+                  type: string
+                  minLength: 1
+                  description: Exact updatedAt value from the location originally opened for editing
+      responses:
+        "200":
+          description: Corrected location with its new updatedAt edit version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomerSite"
+        "400":
+          description: Invalid location fields or missing edit version
+        "401":
+          description: Authentication required
+        "403":
+          description: Owner or sales permission required, or CSRF validation failed
+        "404":
+          description: Active customer not found, or location does not belong to the customer
+        "409":
+          description: Location changed after it was opened; reload and review the correction
   /customers/{id}/merge:
     post:
       operationId: mergeCustomer
@@ -2880,7 +2953,8 @@ components:
           type: string
         workerType:
           type: string
-          enum: [ unmapped, employee, contractor ]
+          description: Operational worker classification, including the canonical QuickBooks classification retained after accounting review.
+          enum: [ unmapped, employee, contractor, Employee, Vendor ]
         workerExternalId:
           type: string
         hourlyCost:
@@ -3549,6 +3623,8 @@ components:
           nullable: true
     JobUpdate:
       type: object
+      required:
+        - revision
       properties:
         customerName:
           type: string
@@ -3637,7 +3713,11 @@ components:
         - missingItems
         - notes
         - status
+        - fingerprint
       properties:
+        fingerprint:
+          type: string
+          description: Opaque material and job snapshot fingerprint used to reject stale delivery edits.
         id:
           type: string
         jobId:
@@ -4510,7 +4590,12 @@ components:
           nullable: true
     InvoiceUpdate:
       type: object
+      required:
+        - expectedUpdatedAt
       properties:
+        expectedUpdatedAt:
+          type: string
+          description: Exact updatedAt token from the invoice version opened for editing.
         customerName:
           type: string
         lineItems:
@@ -4845,6 +4930,8 @@ components:
           nullable: true
     LeadUpdate:
       type: object
+      required:
+        - revision
       properties:
         customerName:
           type: string
@@ -5592,7 +5679,9 @@ components:
         state: *a1
         zip: *a1
         createdAt: *a1
-        updatedAt: *a1
+        updatedAt:
+          type: string
+          description: Edit version; send this exact value as expectedUpdatedAt when correcting the location
     Crew:
       type: object
       required:
@@ -6232,7 +6321,17 @@ components:
         jobId: *a1
     MaterialReadinessInput:
       type: object
+      required:
+        - expectedFingerprint
       properties:
+        expectedFingerprint:
+          type: string
+          nullable: true
+          description: Fingerprint from the material read when editing began; null only when creating the first readiness record.
+        jobRevision:
+          type: integer
+          minimum: 1
+          description: Required when creating the first readiness record, to reject confirmation against changed job requirements.
         received:
           type: boolean
         damaged:

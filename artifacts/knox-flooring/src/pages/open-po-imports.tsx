@@ -187,15 +187,21 @@ export default function OpenPoImports() {
   }
   const decisions =
     current?.rows.map(
-      (row) =>
-        ({
-          ...draftFor(row.sourcePoId),
+      (row) => {
+        const draft = draftFor(row.sourcePoId);
+        // An order-level skip has no line decisions. Sending hidden, unfinished
+        // line controls would fail the request schema before skip is considered.
+        if (draft.action === "skip")
+          return { sourcePoId: row.sourcePoId, action: "skip", note: draft.note } as OpenPoDecision;
+        return {
+          ...draft,
           sourcePoId: row.sourcePoId,
           lines: row.lines.map((line) => ({
-            ...draftFor(row.sourcePoId).lines[line.line],
+            ...draft.lines[line.line],
             line: line.line,
           })),
-        }) as OpenPoDecision,
+        } as OpenPoDecision;
+      },
     ) ?? [];
   let reviewable = !!current && note.trim().length >= 10;
   if (current)
@@ -240,7 +246,7 @@ export default function OpenPoImports() {
       </p>
     );
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div data-training-id="open-po-imports-overview" className="mx-auto max-w-6xl space-y-6">
       <header className="space-y-2">
         <h1 className="text-2xl font-semibold">
           Import outstanding purchase orders

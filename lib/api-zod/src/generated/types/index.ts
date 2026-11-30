@@ -201,6 +201,7 @@ export * from './updateCompletionCommitmentBody';
 export * from './updateCrewBody';
 export * from './updateCrewBookingBody';
 export * from './updateCustomerBody';
+export * from './updateCustomerSiteBody';
 export * from './updateEstimateDraftBody';
 export * from './updateEstimateDraftBodyInputs';
 export * from './updateJobCallbackBody';

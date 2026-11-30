@@ -87,7 +87,7 @@ describe("QuickBooks invoice lines", () => {
   it("preserves private identity in the edit contract and excludes it from the public invoice", () => {
     const { productId, sku, ...legacyLine } = line;
     const invoiceLine = GetPublicJobResponse.shape.invoices.unwrap().element.shape.lineItems.element;
-    expect(UpdateInvoiceBody.parse({ lineItems: [line, legacyLine] }).lineItems).toEqual([line, legacyLine]);
+    expect(UpdateInvoiceBody.parse({ lineItems: [line, legacyLine], expectedUpdatedAt: "2026-11-30T12:00:00.000Z" }).lineItems).toEqual([line, legacyLine]);
     expect(invoiceLine.parse(line)).toEqual(legacyLine);
   });
 

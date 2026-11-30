@@ -1,4 +1,5 @@
 import type { InvoiceStatus } from "@/lib/types";
+import { recordedInvoicePayments, isOverdueInvoice, easternBusinessDate } from "@workspace/domain";
 
 type InvoiceBalanceFields = {
   total: number;
@@ -49,3 +50,18 @@ export function invoiceStatusVariant(
 
 /** Outstanding = billed but not fully paid (Sent + Partial + Overdue). */
 export const OUTSTANDING_STATUSES: InvoiceStatus[] = ["Sent", "Partial", "Overdue"];
+
+/** Due-date badges and filters are computed without rewriting accounting history. */
+export function invoiceDueStatus(invoice: InvoiceBalanceFields & { status: InvoiceStatus; dueDate?: string }, today = easternBusinessDate()): InvoiceStatus {
+  if (isOverdueInvoice(invoice, today)) return "Overdue";
+  if (invoice.status === "Overdue") return (invoice.paidAmount ?? 0) > 0 ? "Partial" : "Sent";
+  return invoice.status;
+}
+
+export function invoiceCollectionSummary(invoices: readonly (InvoiceBalanceFields & { status: string; refundedAmount?: number })[]): string {
+  const issued = invoices.filter(invoice => !["Draft", "Voided"].includes(invoice.status));
+  if (!issued.length) return invoices.some(invoice => invoice.status === "Draft") ? "Draft only — not yet invoiced" : "No issued invoices";
+  const outstanding = issued.reduce((sum, invoice) => sum + invoiceBalance(invoice), 0);
+  if (outstanding > 0) return `${outstanding.toLocaleString("en-US", { style: "currency", currency: "USD" })} outstanding`;
+  return issued.every(invoice => invoice.status === "Paid" && recordedInvoicePayments(invoice) >= invoice.total) ? "Paid in full" : "No outstanding balance";
+}

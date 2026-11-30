@@ -136,7 +136,8 @@ function CoverageWorkspace({
               typeof data.company.realmId === "string" &&
               /^\d{1,30}$/.test(data.company.realmId) &&
               ["sandbox", "production"].includes(data.company.environment) &&
-              Boolean(data.company.connectionId && data.company.companyName);
+              typeof data.company.connectionId === "string" &&
+              Boolean(data.company.connectionId.trim());
         if (!validScope || data.mode !== status.mode)
           throw new Error(
             "The accounting scope could not be verified. Refresh this bill before reviewing coverage.",
@@ -444,7 +445,7 @@ function CoverageWorkspace({
           <p className="text-sm font-medium">
             {options.mode === "local_review"
               ? "Local owner review only · QuickBooks verification is pending."
-              : `${options.company?.companyName} · ${options.company?.environment} · QuickBooks-verified bill evidence`}
+              : `${options.company?.companyName?.trim() || `Company ${options.company?.realmId} (name unavailable)`} · ${options.company?.environment} · QuickBooks-verified bill evidence`}
           </p>
           <p className="text-xs text-muted-foreground">
             Accepted receipt quantities are gross purchases. Job returns remain

@@ -8,6 +8,13 @@
 import type { MaterialStatusBadge } from './materialStatusBadge';
 
 export interface MaterialReadinessInput {
+  /** Fingerprint from the material read when editing began; null only when creating the first readiness record. */
+  expectedFingerprint: string | null;
+  /**
+     * Required when creating the first readiness record, to reject confirmation against changed job requirements.
+     * @minimum 1
+     */
+  jobRevision?: number;
   received?: boolean;
   damaged?: boolean;
   missingItems?: string;

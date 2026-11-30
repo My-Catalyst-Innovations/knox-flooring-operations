@@ -1,3 +1,5 @@
+import { upcomingInstallationDays } from "@/lib/upcoming-installations";
+import { useOperation, type Booking } from "@/lib/operations";
 import { forecastReportJobs } from "@/lib/costing";
 import { UnreconciledReportNotice } from "@/components/jobs/UnreconciledReportNotice";
 import { useMemo } from "react";
@@ -32,7 +34,7 @@ import { computeCosting, fmtMoney } from "@/lib/costing";
 import { recordedJobDate, businessDate, reportingDate } from "@/lib/reporting";
 
 const CREWS = ["Crew A", "Crew B", "Crew C", "Crew D"];
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
 
 const PROPOSAL_IDX = stageIndex("Proposal Sent");
 const APPROVED_IDX = stageIndex("Approved");
@@ -177,6 +179,7 @@ function TooltipBox({ title, rows }: { title?: string; rows: TipRow[] }) {
 
 export function DashboardCharts() {
   const { jobs, leads } = useStore();
+  const bookings = useOperation<Booking[]>("/bookings", ["owner", "operations"]);
 
   const d = useMemo(() => {
     const now = new Date();
@@ -296,18 +299,7 @@ export function DashboardCharts() {
       (j) => j.crewAssigned !== "Unassigned",
     ).length;
     const crewUtil = totalActiveCrewed;
-    const weekData = WEEKDAYS.map((day) => ({ name: day, value: 0 }));
-    forecastReportJobs(jobs).forEach((j) => {
-      if (!j.estStartDate) return;
-      if (["Completed", "Invoiced"].includes(j.status)) return;
-      const today = businessDate();
-      const nextWeek = businessDate(new Date(Date.now() + 7 * 86400000));
-      if (j.estStartDate.slice(0, 10) < today || j.estStartDate.slice(0, 10) >= nextWeek) return;
-      const dt = new Date(`${j.estStartDate.slice(0, 10)}T12:00:00`);
-      if (Number.isNaN(dt.getTime())) return;
-      const idx = dt.getDay() === 0 ? 6 : dt.getDay() - 1;
-      if (idx >= 0 && idx < WEEKDAYS.length) weekData[idx].value += 1;
-    });
+    const weekData = upcomingInstallationDays(jobs, bookings.data ?? [], now);
     const scheduledTotal = weekData.reduce((a, w) => a + w.value, 0);
 
     return {
@@ -328,7 +320,7 @@ export function DashboardCharts() {
       scheduledTotal,
       hasJobs: jobs.length > 0,
     };
-  }, [jobs, leads]);
+  }, [jobs, leads, bookings.data]);
 
   return (
     <div className="space-y-4">
@@ -699,10 +691,12 @@ export function DashboardCharts() {
           </div>
           <div>
             <p className="mb-2 text-xs font-medium text-muted-foreground">
-              Planned starts in the next seven days · {d.scheduledTotal} total
+              Confirmed installation starts in the next seven days · {bookings.data ? d.scheduledTotal : "—"} total
             </p>
-            {d.scheduledTotal === 0 ? (
-              <EmptyChart message="Nothing scheduled" />
+            {bookings.isError || !bookings.data ? (
+              <EmptyChart message={bookings.isError ? "Unable to load installation bookings" : "Loading installation bookings…"} />
+            ) : d.scheduledTotal === 0 ? (
+              <EmptyChart message="No confirmed installation starts" />
             ) : (
               <div className="h-[220px]">
                 <ResponsiveContainer width="100%" height="100%">

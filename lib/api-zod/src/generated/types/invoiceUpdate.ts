@@ -9,6 +9,8 @@ import type { InvoiceLineItem } from './invoiceLineItem';
 import type { InvoiceStatus } from './invoiceStatus';
 
 export interface InvoiceUpdate {
+  /** Exact updatedAt token from the invoice version opened for editing. */
+  expectedUpdatedAt: string;
   customerName?: string;
   lineItems?: InvoiceLineItem[];
   depositAmount?: number;

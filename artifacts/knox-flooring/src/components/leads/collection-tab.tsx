@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,7 +18,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2, Pencil } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 
@@ -48,6 +48,8 @@ interface CollectionTabProps<T extends CollectionItem> {
   /** Field key used as the heading for each saved item. */
   titleKey: keyof T & string;
   onSave: (items: T[]) => Promise<void> | void;
+  defaults?: Partial<T>;
+  editable?: boolean;
   /** Custom rendering for a saved item (overrides the default). */
   renderItem?: (item: T, helpers: ItemHelpers<T>) => ReactNode;
 }
@@ -82,19 +84,23 @@ export function CollectionTab<T extends CollectionItem>({
   titleKey,
   onSave,
   renderItem,
+  defaults,
+  editable = false,
 }: CollectionTabProps<T>) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const opened = useRef({ items, onSave });
   const fieldPrefix = useId();
   const confirmDiscard = useUnsavedChanges(open && Object.values(values).some((value) => value !== ""));
   const close = (next: boolean) => { if (!saving && (next || confirmDiscard())) setOpen(next); };
   const saveItems = async (next: T[]) => {
     if (saving) return false;
     setSaving(true); setError("");
-    try { await onSave(next); return true; }
+    try { await (open ? opened.current.onSave : onSave)(next); return true; }
     catch (cause) { const message = cause instanceof Error ? cause.message : "Unable to save these changes. Please try again."; setError(message); toast({ title: "Changes were not saved", description: message, variant: "destructive" }); return false; }
     finally { setSaving(false); }
   };
@@ -118,8 +124,14 @@ export function CollectionTab<T extends CollectionItem>({
       });
       return;
     }
-    const item = buildItem<T>(fields, values);
-    if (!await saveItems([...items, item])) return;
+    const built = buildItem<T>(fields, values);
+    const sourceItems = opened.current.items;
+    const original = editingId ? sourceItems.find(item => item.id === editingId) : undefined;
+    if (editingId && !original) { setError("This item is no longer available. Close and reload the lead before editing."); return; }
+    const item = { ...defaults, ...original, ...built, ...(original ? { id: original.id, createdAt: original.createdAt } : {}) } as T;
+    // Empty edited fields deliberately clear the old value, rather than retaining it.
+    if (original) for (const field of fields) if (!(values[field.key] ?? "").trim()) delete (item as Record<string, unknown>)[field.key];
+    if (!await saveItems(original ? sourceItems.map(existing => existing.id === original.id ? item : existing) : [...sourceItems, item])) return;
     reset();
     setOpen(false);
     toast({ title: "Saved" });
@@ -141,6 +153,8 @@ export function CollectionTab<T extends CollectionItem>({
           size="sm"
           onClick={() => {
             reset();
+            setEditingId(null);
+            opened.current = { items, onSave };
             setError("");
             setOpen(true);
           }}
@@ -183,6 +197,13 @@ export function CollectionTab<T extends CollectionItem>({
                       ))}
                   </div>
                 </div>
+                <div className="flex shrink-0 gap-1">
+                {editable && <Button variant="ghost" size="icon" disabled={saving} aria-label={`Edit ${String((item as Record<string, unknown>)[titleKey] ?? "item")}`} onClick={() => {
+                  setEditingId(item.id);
+                  opened.current = { items, onSave };
+                  setValues(Object.fromEntries(fields.map(field => [field.key, String((item as Record<string, unknown>)[field.key] ?? "")])));
+                  setError(""); setOpen(true);
+                }}><Pencil className="h-4 w-4" /></Button>}
                 <Button
                   variant="ghost"
                   size="icon"
@@ -193,6 +214,7 @@ export function CollectionTab<T extends CollectionItem>({
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
+                </div>
               </div>
             ),
           )}
@@ -202,7 +224,7 @@ export function CollectionTab<T extends CollectionItem>({
       <Dialog open={open} onOpenChange={close}>
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{addLabel}</DialogTitle>
+            <DialogTitle>{editingId ? "Edit saved details" : addLabel}</DialogTitle>
             <DialogDescription>{description || "Add details to this record. Fields marked * are required."}</DialogDescription>
           </DialogHeader>
           <div className="grid sm:grid-cols-2 gap-4">
@@ -218,6 +240,7 @@ export function CollectionTab<T extends CollectionItem>({
                 {f.type === "textarea" ? (
                   <Textarea
                     id={`${fieldPrefix}-${f.key}`}
+                    disabled={saving}
                     value={values[f.key] ?? ""}
                     placeholder={f.placeholder}
                     onChange={(e) =>
@@ -226,6 +249,7 @@ export function CollectionTab<T extends CollectionItem>({
                   />
                 ) : f.type === "select" ? (
                   <Select
+                    disabled={saving}
                     value={values[f.key] ?? ""}
                     onValueChange={(val) =>
                       setValues((v) => ({ ...v, [f.key]: val }))
@@ -245,6 +269,7 @@ export function CollectionTab<T extends CollectionItem>({
                 ) : (
                   <Input
                     id={`${fieldPrefix}-${f.key}`}
+                    disabled={saving}
                     type={
                       f.type === "number"
                         ? "number"
@@ -267,7 +292,7 @@ export function CollectionTab<T extends CollectionItem>({
             <Button variant="outline" disabled={saving} onClick={() => close(false)}>
               Cancel
             </Button>
-            <Button disabled={saving} onClick={handleAdd}>{saving ? "Saving…" : addLabel}</Button>
+            <Button disabled={saving} onClick={handleAdd}>{saving ? "Saving…" : editingId ? "Save changes" : addLabel}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

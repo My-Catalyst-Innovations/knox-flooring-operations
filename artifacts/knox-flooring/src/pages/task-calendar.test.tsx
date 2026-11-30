@@ -12,6 +12,16 @@ beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("ResizeObserver", class { o
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("task editor", () => {
+  it("reopens an ordinary persisted task with a link to its original job", async () => {
+    window.history.replaceState({}, "", "/tasks?date=2026-10-23");
+    mocks.tasks=[{id:"task-source",title:"Saved job visit",description:"",startAt:"2026-10-23T14:00:00Z",endAt:"2026-10-23T15:00:00Z",status:"Open",allDay:false,relatedJobId:"job-saved",createdAt:"",updatedAt:""}];
+    render(<TaskCalendar />);
+    fireEvent.click(screen.getByRole("button",{name:/Saved job visit/}));
+    expect(await screen.findByRole("dialog",{name:"Edit Task"})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Open linked job"}));
+    expect(mocks.navigate).toHaveBeenCalledWith("/jobs/job-saved");
+    expect(mocks.updateTask).not.toHaveBeenCalled();
+  });
   it("preserves a lead relationship when opening from the header Create action", async () => {
     window.history.replaceState({}, "", "/tasks?create=1&leadId=lead-1");
     render(<TaskCalendar />);

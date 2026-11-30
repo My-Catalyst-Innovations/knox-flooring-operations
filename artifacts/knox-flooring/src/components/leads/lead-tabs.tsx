@@ -64,7 +64,7 @@ export function LeadTabs({ lead, section }: LeadTabsProps) {
   const [smsOpen, setSmsOpen] = useState(false);
   const tabs = section ? GROUP_TABS[section] ?? GROUP_TABS.overview : TAB_TRIGGERS;
 
-  const save = (updates: Partial<Lead>) => updateLead(lead.id, updates);
+  const save = (updates: Partial<Lead>) => updateLead(lead.id, { ...updates, revision: lead.revision });
 
   const ckey = customerKey(lead.customerName);
   const leadProposals = proposals.filter(
@@ -131,6 +131,8 @@ export function LeadTabs({ lead, section }: LeadTabsProps) {
       <TabsContent value="Samples" className="mt-4">
         <CollectionTab
           addLabel="Add Sample"
+          editable
+          defaults={{ status: "Checked Out" }}
           emptyLabel="No samples checked out."
           items={lead.samples ?? []}
           titleKey="productName"
@@ -164,6 +166,7 @@ export function LeadTabs({ lead, section }: LeadTabsProps) {
       <TabsContent value="Tasks" className="mt-4">
         <CollectionTab
           addLabel="Add Task"
+          defaults={{ completed: false }}
           emptyLabel="No tasks yet."
           items={lead.tasks ?? []}
           titleKey="title"

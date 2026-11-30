@@ -14,6 +14,7 @@ describe("open invoice register", () => {
     expect(cells[5]).toHaveTextContent("$1,000");
     expect(headers[6]).toHaveTextContent("Balance");
     expect(cells[6]).toHaveTextContent("$600");
+    expect(cells[3]).toHaveTextContent("Oct 1, 2026");
     expect(screen.getByRole("link", { name: "INV-100" })).toHaveAttribute("href", "/invoices?invoice=invoice-1");
   });
 });

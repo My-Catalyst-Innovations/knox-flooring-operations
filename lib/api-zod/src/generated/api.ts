@@ -240,7 +240,7 @@ export const UpdateJobBody = zod.object({
   "status": zod.enum(['New Lead', 'Estimate Scheduled', 'Estimate Completed', 'Proposal Sent', 'Approved', 'Material Ordered', 'Material Received', 'Scheduled', 'In Progress', 'Final Walkthrough', 'Completed', 'Invoiced']).optional(),
   "customerId": zod.string().nullish(),
   "siteId": zod.string().nullish(),
-  "revision": zod.number().min(1).optional(),
+  "revision": zod.number().min(1),
   "completionChecklist": zod.record(zod.string(), zod.boolean()).optional()
 })
 
@@ -317,6 +317,7 @@ export const DeleteJobParams = zod.object({
  * @summary List all materials
  */
 export const ListMaterialsResponseItem = zod.object({
+  "fingerprint": zod.string().describe('Opaque material and job snapshot fingerprint used to reject stale delivery edits.'),
   "id": zod.string(),
   "jobId": zod.string(),
   "jobNumber": zod.string(),
@@ -1151,7 +1152,7 @@ export const UpdateLeadBody = zod.object({
   "convertedJobId": zod.string().nullish(),
   "customerId": zod.string().nullish(),
   "siteId": zod.string().nullish(),
-  "revision": zod.number().min(1).optional()
+  "revision": zod.number().min(1)
 })
 
 
@@ -1860,6 +1861,7 @@ export const UpdateInvoiceParams = zod.object({
 })
 
 export const UpdateInvoiceBody = zod.object({
+  "expectedUpdatedAt": zod.string().describe('Exact updatedAt token from the invoice version opened for editing.'),
   "customerName": zod.string().optional(),
   "lineItems": zod.array(zod.object({
   "id": zod.string(),
@@ -2202,7 +2204,7 @@ export const ListLaborEntriesResponseItem = zod.object({
   "jobId": zod.string(),
   "date": zod.string(),
   "crew": zod.string(),
-  "workerType": zod.enum(['unmapped', 'employee', 'contractor']),
+  "workerType": zod.enum(['unmapped', 'employee', 'contractor', 'Employee', 'Vendor']).describe('Operational worker classification, including the canonical QuickBooks classification retained after accounting review.'),
   "workerExternalId": zod.string().optional(),
   "hourlyCost": zod.number(),
   "hours": zod.number(),
@@ -2273,7 +2275,7 @@ export const UpdateLaborEntryResponse = zod.object({
   "jobId": zod.string(),
   "date": zod.string(),
   "crew": zod.string(),
-  "workerType": zod.enum(['unmapped', 'employee', 'contractor']),
+  "workerType": zod.enum(['unmapped', 'employee', 'contractor', 'Employee', 'Vendor']).describe('Operational worker classification, including the canonical QuickBooks classification retained after accounting review.'),
   "workerExternalId": zod.string().optional(),
   "hourlyCost": zod.number(),
   "hours": zod.number(),
@@ -2999,7 +3001,7 @@ export const ListCustomerSitesResponseItem = zod.object({
   "state": zod.string(),
   "zip": zod.string(),
   "createdAt": zod.string(),
-  "updatedAt": zod.string()
+  "updatedAt": zod.string().describe('Edit version; send this exact value as expectedUpdatedAt when correcting the location')
 })
 export const ListCustomerSitesResponse = zod.array(ListCustomerSitesResponseItem)
 
@@ -3017,6 +3019,54 @@ export const CreateCustomerSiteBody = zod.object({
   "city": zod.string().optional(),
   "state": zod.string().optional(),
   "zip": zod.string().optional()
+})
+
+
+/**
+ * Requires an authenticated owner or sales account and a valid CSRF token. Saves a correction to the existing location, preserving its ID, customer relationship and creation date, and records an audit event. Send the exact updatedAt value loaded with the location as expectedUpdatedAt. A stale version is rejected without changing the saved location. This operation saves the whole location form; omitted optional address fields become empty strings.
+ * @summary Correct a customer project location
+ */
+export const UpdateCustomerSiteParams = zod.object({
+  "id": zod.coerce.string(),
+  "siteId": zod.coerce.string().describe('Existing location ID belonging to this customer')
+})
+
+export const updateCustomerSiteBodyLabelDefault = ``;
+export const updateCustomerSiteBodyLabelMax = 200;
+
+export const updateCustomerSiteBodyAddressMax = 500;
+
+export const updateCustomerSiteBodyCityDefault = ``;
+export const updateCustomerSiteBodyCityMax = 100;
+
+export const updateCustomerSiteBodyStateDefault = ``;
+export const updateCustomerSiteBodyStateMax = 100;
+
+export const updateCustomerSiteBodyZipDefault = ``;
+export const updateCustomerSiteBodyZipMax = 30;
+
+
+
+
+export const UpdateCustomerSiteBody = zod.object({
+  "label": zod.string().max(updateCustomerSiteBodyLabelMax).default(updateCustomerSiteBodyLabelDefault),
+  "address": zod.string().min(1).max(updateCustomerSiteBodyAddressMax).describe('Nonblank street address; surrounding whitespace is trimmed'),
+  "city": zod.string().max(updateCustomerSiteBodyCityMax).default(updateCustomerSiteBodyCityDefault),
+  "state": zod.string().max(updateCustomerSiteBodyStateMax).default(updateCustomerSiteBodyStateDefault),
+  "zip": zod.string().max(updateCustomerSiteBodyZipMax).default(updateCustomerSiteBodyZipDefault),
+  "expectedUpdatedAt": zod.string().min(1).describe('Exact updatedAt value from the location originally opened for editing')
+})
+
+export const UpdateCustomerSiteResponse = zod.object({
+  "id": zod.string(),
+  "customerId": zod.string(),
+  "label": zod.string(),
+  "address": zod.string(),
+  "city": zod.string(),
+  "state": zod.string(),
+  "zip": zod.string(),
+  "createdAt": zod.string(),
+  "updatedAt": zod.string().describe('Edit version; send this exact value as expectedUpdatedAt when correcting the location')
 })
 
 
@@ -3878,7 +3928,12 @@ export const UpdateMaterialReadinessParams = zod.object({
   "id": zod.coerce.string()
 })
 
+
+
+
 export const UpdateMaterialReadinessBody = zod.object({
+  "expectedFingerprint": zod.string().nullable().describe('Fingerprint from the material read when editing began; null only when creating the first readiness record.'),
+  "jobRevision": zod.number().min(1).optional().describe('Required when creating the first readiness record, to reject confirmation against changed job requirements.'),
   "received": zod.boolean().optional(),
   "damaged": zod.boolean().optional(),
   "missingItems": zod.string().optional(),
@@ -3891,6 +3946,7 @@ export const UpdateMaterialReadinessBody = zod.object({
 })
 
 export const UpdateMaterialReadinessResponse = zod.object({
+  "fingerprint": zod.string().describe('Opaque material and job snapshot fingerprint used to reject stale delivery edits.'),
   "id": zod.string(),
   "jobId": zod.string(),
   "jobNumber": zod.string(),
@@ -3913,7 +3969,12 @@ export const RecordJobMaterialReadinessParams = zod.object({
   "id": zod.coerce.string()
 })
 
+
+
+
 export const RecordJobMaterialReadinessBody = zod.object({
+  "expectedFingerprint": zod.string().nullable().describe('Fingerprint from the material read when editing began; null only when creating the first readiness record.'),
+  "jobRevision": zod.number().min(1).optional().describe('Required when creating the first readiness record, to reject confirmation against changed job requirements.'),
   "received": zod.boolean().optional(),
   "damaged": zod.boolean().optional(),
   "missingItems": zod.string().optional(),

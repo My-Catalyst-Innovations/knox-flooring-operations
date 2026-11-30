@@ -18,6 +18,26 @@ afterEach(() => {
 
 const path = "/quickbooks/queue/queued-invoice/accounting";
 
+it("previews a plain invoice's number, line quantity, price and sandbox destination before explicit approval", async () => {
+  const onApproved = vi.fn().mockResolvedValue(undefined);
+  operation.mockResolvedValueOnce({ invoiceNumber: "PLAIN-6", company: "Fictional books", environment: "sandbox", deposit: 0, paid: 0, tax: 0, discount: 0, lines: [{ id: "l1", description: "Test LVP" }] })
+    .mockResolvedValueOnce({ fingerprint: "plain-fingerprint", realmId: "123", environment: "sandbox", discount: 0, tax: 0, deposit: 0, total: 96, balance: 96,
+      attempt: { document: { DocNumber: "PLAIN-6", TxnDate: "2026-11-29", DueDate: "2026-12-10", Line: [{ DetailType: "SalesItemLineDetail", Description: "Test LVP", Amount: 96, SalesItemLineDetail: { ItemRef: { value: "9" }, Qty: 2, UnitPrice: 48 } }] } },
+      evidence: { customer: { Id: "8", DisplayName: "Fictional mapped customer" } } }).mockResolvedValueOnce({ status: "approved" });
+  render(<QuickBooksInvoiceReview jobId="queued-invoice" onApproved={onApproved} />);
+  fireEvent.click(screen.getByRole("button", { name: "Review invoice accounting" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Preview accounting" }));
+  expect(await screen.findByText("Fictional books · sandbox company 123")).toBeVisible();
+  expect(screen.getByText(/Test LVP · item 9 · 2 × \$48.00 = \$96.00/)).toBeVisible();
+  expect(screen.getByText(/Invoice PLAIN-6 · issued 2026-11-29 · due 2026-12-10/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Approve invoice export" })).toBeDisabled();
+  expect(onApproved).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("I approve creating this invoice in the QuickBooks sandbox."));
+  fireEvent.click(screen.getByRole("button", { name: "Approve invoice export" }));
+  await waitFor(() => expect(onApproved).toHaveBeenCalledOnce());
+  expect(operation).toHaveBeenLastCalledWith(`${path}/approve`, "POST", { request: { existingInvoiceId: undefined, discountAccountId: undefined, taxCodeId: undefined, taxableLineIds: [] }, fingerprint: "plain-fingerprint" });
+});
+
 it("shows the actual company, amounts, and account before approving an existing deposit", async () => {
   const onApproved = vi.fn().mockResolvedValue(undefined);
   operation

@@ -10,6 +10,19 @@ beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("ResizeObserver", class { o
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("invoice editor", () => {
+  it("keeps the opened version across refetch and retains the draft on a stale-edit conflict", async () => {
+    const old = { id: "invoice-1", jobId: "job-1", status: "Draft", updatedAt: "2026-11-30T10:00:00.000Z", lineItems: [{ id: "line-1", description: "Installation", category: "Labor", quantity: 1, unitPrice: 80 }], taxAmount: 0, discountAmount: 0, depositAmount: 0, paidAmount: 0, notes: "Original note", issueDate: "2026-11-01", dueDate: "2026-12-01" } as Invoice;
+    const { rerender } = render(<InvoiceDialog open invoice={old} onOpenChange={mocks.close} />);
+    fireEvent.change(await screen.findByLabelText("Unit price"), { target: { value: "81" } });
+    rerender(<InvoiceDialog open invoice={{ ...old, notes: "Newer note from other editor", updatedAt: "2026-11-30T10:01:00.000Z" }} onOpenChange={mocks.close} />);
+    mocks.updateInvoice.mockRejectedValueOnce(new Error("This invoice changed. Reload and review the newer invoice before trying again."));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Reload and review");
+    expect(mocks.updateInvoice).toHaveBeenCalledWith("invoice-1", expect.objectContaining({ expectedUpdatedAt: old.updatedAt, notes: "Original note", lineItems: [expect.objectContaining({ unitPrice: 81 })] }));
+    expect(screen.getByLabelText("Unit price")).toHaveValue(81);
+    expect(screen.getByLabelText("Notes")).toHaveValue("Original note");
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
   it("preselects a customer's only job and preserves typed terms during context refetch", async () => {
     const { rerender } = render(<InvoiceDialog open customerJobIds={["job-1"]} contextKey="customer-1" contextLabel="Customer" onOpenChange={mocks.close} />);
     expect(await screen.findByLabelText("Unit price")).toHaveValue(1234.56);

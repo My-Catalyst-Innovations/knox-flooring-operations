@@ -1,3 +1,4 @@
+import { easternBusinessDate, isActiveJob, isOverdueInvoice, isMaterialException, materialExceptionCount } from "@workspace/domain";
 import { randomUUID } from "node:crypto";
 import { Router, type IRouter } from "express";
 import { aiRequestAuditsTable, db, invoicesTable, jobsTable, leadsTable, materialsTable, proposalsTable, tasksTable } from "@workspace/db";
@@ -53,14 +54,14 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
     db.select().from(proposalsTable),
   ]);
   const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  const today = easternBusinessDate(now);
   const priorities: Priority[] = [];
   const nonCollectibleStatuses = new Set(["Draft", "Paid", "Refunded", "Credited", "Voided"]);
 
   for (const invoice of invoices) {
     const balance = Math.max(0, invoice.balanceAmount);
     if (balance <= 0 || nonCollectibleStatuses.has(invoice.status)) continue;
-    const overdue = invoice.status === "Overdue" || Boolean(invoice.dueDate && invoice.dueDate < today);
+    const overdue = isOverdueInvoice(invoice, today);
     priorities.push({
       id: `invoice:${invoice.id}`,
       function: "Finance",
@@ -83,21 +84,23 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
       href: `/leads/${lead.id}`,
     });
   }
+  const activeJobIds = new Set(jobs.filter(isActiveJob).map(job => job.id));
   for (const material of materials) {
-    const atRisk = material.damaged || Boolean(material.missingItems) || (!material.received && Boolean(material.expectedDeliveryDate && material.expectedDeliveryDate <= today));
+    if (material.jobId && !activeJobIds.has(material.jobId)) continue;
+    const atRisk = isMaterialException(material, today);
     if (!atRisk) continue;
     priorities.push({
       id: `material:${material.id}`,
       function: "Operations",
       urgency: material.damaged || Boolean(material.missingItems) ? "critical" : "high",
       title: `Resolve material exception for ${material.jobNumber}`,
-      reason: material.damaged ? "Material is marked damaged." : material.missingItems ? `Missing: ${material.missingItems}.` : `Expected by ${material.expectedDeliveryDate} but not received.`,
+      reason: material.damaged ? "Material is marked damaged." : material.missingItems ? `Missing: ${material.missingItems}.` : material.expectedDeliveryDate ? `Expected by ${material.expectedDeliveryDate} but not received.` : `Material status is ${material.status}.`,
       nextAction: "Confirm the supplier recovery date before committing the crew schedule.",
       href: "/materials",
     });
   }
   for (const job of jobs) {
-    if (job.riskLevel !== "High" && !/delay|backorder|issue/i.test(job.materialStatus)) continue;
+    if (!isActiveJob(job) || (job.riskLevel !== "High" && !isMaterialException({ status: job.materialStatus }, today))) continue;
     priorities.push({
       id: `job:${job.id}`,
       function: "Operations",
@@ -123,10 +126,10 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
   const orderedCandidates = priorities.sort((a, b) => urgencyWeight[a.urgency] - urgencyWeight[b.urgency]).slice(0, 12);
   const metrics = {
     openLeads: leads.filter((lead) => !["Won", "Lost"].includes(lead.stage)).length,
-    activeJobs: jobs.filter((job) => !["Completed", "Paid", "Cancelled"].includes(job.status)).length,
+    activeJobs: jobs.filter(isActiveJob).length,
     openInvoiceBalance: Math.round(invoices.reduce((sum, invoice) => sum + (nonCollectibleStatuses.has(invoice.status) ? 0 : Math.max(0, invoice.balanceAmount)), 0)),
-    overdueInvoices: invoices.filter((invoice) => !nonCollectibleStatuses.has(invoice.status) && invoice.balanceAmount > 0 && (invoice.status === "Overdue" || Boolean(invoice.dueDate && invoice.dueDate < today))).length,
-    materialExceptions: materials.filter((material) => material.damaged || Boolean(material.missingItems) || (!material.received && Boolean(material.expectedDeliveryDate && material.expectedDeliveryDate <= today))).length,
+    overdueInvoices: invoices.filter((invoice) => isOverdueInvoice(invoice, today)).length,
+    materialExceptions: materialExceptionCount(jobs, materials, today),
     proposalsAwaitingDecision: proposals.filter((proposal) => ["Sent", "Viewed"].includes(proposal.status)).length,
   };
   const fallback: BriefingAI = {
@@ -134,7 +137,7 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
     priorityIds: orderedCandidates.map((item) => item.id),
     handoffs: ["Sales should confirm accepted scope before Operations reserves labor.", "Operations should confirm material readiness before customer schedule commitments.", "Finance should follow payment status back into the job record so margin and closeout stay accurate."],
     opportunities: metrics.proposalsAwaitingDecision ? [`${metrics.proposalsAwaitingDecision} proposals are awaiting a customer decision and are the fastest near-term revenue opportunity.`] : ["Focus sales effort on measured and quoted opportunities with clear next steps."],
-    risks: metrics.materialExceptions ? [`${metrics.materialExceptions} material exceptions may affect committed install dates.`] : ["No material exception is currently blocking the top-priority schedule."],
+    risks: metrics.materialExceptions ? [`${metrics.materialExceptions} jobs or unlinked deliveries with material exceptions may affect committed install dates.`] : ["No material exception is currently blocking the top-priority schedule."],
     confidence: "high",
   };
 

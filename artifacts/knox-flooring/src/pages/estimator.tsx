@@ -137,11 +137,13 @@ export default function Estimator() {
   const patch = (value: Partial<EstimateInput>) =>
     update((old) => ({ ...old, ...value }));
   const readonly = editor.draft?.state === "Converted";
+  const reviewedLaborRate = inputs.laborOverrideReason
+    ? inputs.laborRate
+    : (policy.laborRates[inputs.flooringType] ?? null);
   const reprice = () => {
     update((old) => ({
       ...old,
       policyVersion: policy.version,
-      targetMarginPercent: policy.targetMarginPercent,
       laborRate: old.laborOverrideReason
         ? old.laborRate
         : (policy.laborRates[old.flooringType] ?? null),
@@ -673,7 +675,12 @@ export default function Estimator() {
                   <p>
                     Update this working estimate to policy version{" "}
                     {policy.version} and current costs. Converted documents keep
-                    their saved prices.
+                    their saved prices. Your target margin stays at {inputs.targetMarginPercent}%.
+                  </p>
+                  <p>
+                    Labor cost: {inputs.laborRate == null ? "Not configured" : currency(inputs.laborRate)} →{" "}
+                    {reviewedLaborRate == null ? "Not configured" : currency(reviewedLaborRate)} per sq ft
+                    {inputs.laborOverrideReason ? " · Your override is preserved." : ""}
                   </p>
                   {inputs.lines.map((l) => {
                     const p = products.find((p) => p.id === l.productId);

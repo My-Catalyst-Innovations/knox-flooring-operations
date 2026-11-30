@@ -1,3 +1,4 @@
+import { DepositEditor } from "@/components/proposals/DepositEditor";
 import { DataBoundary } from "@/components/layout/DataBoundary";
 import { useState } from "react";
 import { Link, useLocation } from "wouter";
@@ -418,49 +419,7 @@ export default function Proposals() {
                 <h3 className="font-semibold flex items-center gap-2">
                   <Wallet className="w-4 h-4 text-primary" /> Deposit & Payment Terms
                 </h3>
-                <div className="grid sm:grid-cols-3 gap-3">
-                  <div className="space-y-1">
-                    <Label className="text-xs">Deposit Type</Label>
-                    <Select
-                      value={selected.depositType}
-                      onValueChange={(v) =>
-                        updateProposal(selected.id, { depositType: v as DepositType })
-                      }
-                      disabled={isLocked(selected.status)}
-                    >
-                      <SelectTrigger aria-label="Deposit Type">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">None</SelectItem>
-                        <SelectItem value="percent">Percent of total</SelectItem>
-                        <SelectItem value="amount">Fixed amount</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">
-                      {selected.depositType === "percent" ? "Percent (%)" : "Amount ($)"}
-                    </Label>
-                    <Input
-                      type="number"
-                      min={0}
-                      value={selected.depositValue}
-                      disabled={selected.depositType === "none" || isLocked(selected.status)}
-                      onChange={(e) =>
-                        updateProposal(selected.id, {
-                          depositValue: Number(e.target.value) || 0,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">Deposit Due</Label>
-                    <div className="h-10 flex items-center font-semibold">
-                      ${depositAmount(selected).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </div>
-                  </div>
-                </div>
+                <DepositEditor key={selected.id} proposal={selected} disabled={isLocked(selected.status)} onSave={patch => updateProposal(selected.id, patch)} />
                 <div className="space-y-1">
                   <Label className="text-xs">Payment Terms</Label>
                   <SelectOrOther

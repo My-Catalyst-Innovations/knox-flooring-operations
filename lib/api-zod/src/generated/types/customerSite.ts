@@ -15,5 +15,6 @@ export interface CustomerSite {
   state: string;
   zip: string;
   createdAt: string;
+  /** Edit version; send this exact value as expectedUpdatedAt when correcting the location */
   updatedAt: string;
 }

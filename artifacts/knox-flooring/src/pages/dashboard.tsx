@@ -1,3 +1,4 @@
+import { isActiveJob, isOverdueInvoice } from "@workspace/domain";
 import { useStore, useTasks } from "@/hooks/use-store";
 import { useAuth } from "@/contexts/auth";
 import {
@@ -40,7 +41,7 @@ export default function Dashboard() {
   const weekEnd = new Date(`${today}T00:00:00Z`);
   weekEnd.setUTCDate(weekEnd.getUTCDate() + 7);
   const nextWeek = weekEnd.toISOString().slice(0, 10);
-  const activeJobs = jobs.filter((job) => !["Completed", "Invoiced"].includes(job.status));
+  const activeJobs = jobs.filter(isActiveJob);
   const followUps = leads.filter((lead) => ["overdue", "today"].includes(getFollowUpStatus(lead))).sort((a, b) => (a.followUpDate ?? "").localeCompare(b.followUpDate ?? ""));
   const dateInWindow = (startAt: string) => {
     if (!Number.isFinite(Date.parse(startAt))) return false;
@@ -67,7 +68,7 @@ export default function Dashboard() {
   const inProgress = jobs.filter((job) => job.status === "In Progress");
   const priorities: Priority[] = [
     ...(sales ? followUps.map((lead) => ({ title: `Follow up with ${lead.customerName}`, detail: `${lead.followUpDate} · ${lead.stage}`, href: `/leads/${lead.id}`, urgent: getFollowUpStatus(lead) === "overdue" })) : []),
-    ...(owner ? invoices.filter((invoice) => invoice.status === "Overdue").map((invoice) => ({ title: `Review ${invoice.invoiceNumber}`, detail: `${invoice.customerName} · overdue invoice`, href: `/invoices?invoice=${encodeURIComponent(invoice.id)}`, urgent: true })) : []),
+    ...(owner ? invoices.filter((invoice) => isOverdueInvoice(invoice, today)).map((invoice) => ({ title: `Review ${invoice.invoiceNumber}`, detail: `${invoice.customerName} · overdue invoice`, href: `/invoices?invoice=${encodeURIComponent(invoice.id)}`, urgent: true })) : []),
     ...(operations ? materials.filter((material) => ["Delayed", "Damaged", "Missing Items"].includes(material.status)).map((material) => ({ title: `${material.status}: ${material.jobNumber}`, detail: `${material.customer} · ${material.supplier}`, href: "/materials", urgent: true })) : []),
     ...activeJobs.filter((job) => job.riskLevel === "High").map((job) => ({ title: `Review ${job.jobNumber}`, detail: `${job.customerName} · flagged high risk`, href: `/jobs/${job.id}`, urgent: true })),
   ];

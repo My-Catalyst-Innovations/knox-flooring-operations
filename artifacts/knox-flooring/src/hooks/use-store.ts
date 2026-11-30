@@ -213,7 +213,9 @@ export function useStore() {
   };
 
   const updateJob = async (id: string, updates: Partial<Job>): Promise<void> => {
-    await updateJobMutation.mutateAsync({ id, data: updates as JobUpdate });
+    const revision = updates.revision ?? jobsQuery.data?.find((job) => job.id === id)?.revision;
+    if (!revision) throw new Error("Reload this job before editing. Your draft has not been saved.");
+    await updateJobMutation.mutateAsync({ id, data: { ...updates, revision } as JobUpdate });
     await invalidateJobs();
   };
 
@@ -300,7 +302,9 @@ export function useStore() {
     id: string,
     updates: Partial<Lead>,
   ): Promise<void> => {
-    await updateLeadMutation.mutateAsync({ id, data: updates as LeadUpdate });
+    const revision = updates.revision ?? leadsQuery.data?.find((lead) => lead.id === id)?.revision;
+    if (!revision) throw new Error("Reload this lead before editing. Your draft has not been saved.");
+    await updateLeadMutation.mutateAsync({ id, data: { ...updates, revision } as LeadUpdate });
     await invalidateLeads();
   };
 
@@ -374,11 +378,13 @@ export function useStore() {
 
   const updateInvoice = async (
     id: string,
-    updates: Partial<Invoice> & { expectedCutoverRevision?: number; expectedInvoiceFingerprint?: string },
+    updates: Partial<Invoice> & { expectedUpdatedAt?: string; expectedCutoverRevision?: number; expectedInvoiceFingerprint?: string },
   ): Promise<void> => {
+    const expectedUpdatedAt = updates.expectedUpdatedAt ?? invoicesQuery.data?.find((invoice) => invoice.id === id)?.updatedAt;
+    if (!expectedUpdatedAt) throw new Error("Reload this invoice before editing. Your draft has not been saved.");
     await updateInvoiceMutation.mutateAsync({
       id,
-      data: updates as InvoiceUpdate,
+      data: { ...updates, expectedUpdatedAt } as InvoiceUpdate,
     });
     await invalidateInvoices();
   };
@@ -500,10 +506,8 @@ export function useJobMaterials(jobId: string) {
   const updateMutation = useUpdateJobMaterial();
   const deleteMutation = useDeleteJobMaterial();
 
-  const invalidate = () =>
-    queryClient.invalidateQueries({
-      queryKey: getListJobMaterialsQueryKey(jobId),
-    });
+  // Requirements can withdraw receipt confirmation and advance the job version.
+  const invalidate = () => queryClient.invalidateQueries();
 
   const addMaterial = async (data: JobMaterialInput): Promise<void> => {
     await createMutation.mutateAsync({ id: jobId, data });

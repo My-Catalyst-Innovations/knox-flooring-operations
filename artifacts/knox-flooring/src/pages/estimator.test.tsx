@@ -1,0 +1,67 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { EstimateInput } from "@workspace/domain";
+import Estimator from "./estimator";
+
+const state = vi.hoisted(() => ({ inputs: null as EstimateInput | null, persist: vi.fn(), converted: false }));
+vi.mock("wouter", () => ({ useLocation: () => ["/estimator", vi.fn()], useSearch: () => "draft=estimate-1" }));
+vi.mock("@/hooks/use-create-context", () => ({ useCreateContext: () => ({ key: "", loading: false }) }));
+vi.mock("@/hooks/use-unsaved-changes", () => ({ useUnsavedChanges: vi.fn() }));
+vi.mock("@/hooks/use-store", () => ({ useStore: () => ({
+  settings: { defaultWasteFactor: 10, estimatePolicy: { version: 2, targetMarginPercent: 35, reviewed: true, laborRates: { Hardwood: 2 } } },
+  products: [{ id: "oak", name: "Oak", sku: "OAK-1", unit: "box", cost: 50, price: 70, coveragePerUnit: 20, orderMultiple: 1, minimumOrderQty: 0, active: true }],
+  queryState: { settings: { isSuccess: true }, products: {} },
+}) }));
+vi.mock("@/lib/operations", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/operations")>(),
+  useOperation: () => ({ data: [] }), useRefreshOperations: () => vi.fn(), operation: vi.fn(),
+}));
+vi.mock("@/hooks/use-estimate-draft", async () => {
+  const { useState } = await import("react");
+  return { useEstimateDraft: () => {
+    const [inputs, update] = useState(state.inputs!);
+    return { inputs, update, status: "Saved", draft: { id: "estimate-1", state: state.converted ? "Converted" : "Draft" }, persist: state.persist, loading: false };
+  } };
+});
+beforeEach(() => {
+  state.converted = false;
+  state.persist.mockReset();
+  state.inputs = {
+    customerName: "Fictional review", city: "Knoxville", flooringType: "Hardwood",
+    rooms: [{ id: "r1", name: "Living room", length: 10, width: 30 }],
+    wastePercent: 10, laborRate: 2, targetMarginPercent: 40,
+    lines: [{ productId: "oak", name: "Oak", sku: "OAK-1", unit: "box", cost: 48, price: 70, coveragePerUnit: 20, orderMultiple: 1, minimumOrderQty: 0 }],
+    allowances: [{ id: "prep", name: "Preparation", cost: 84 }], notes: "", policyVersion: 1,
+  };
+});
+afterEach(cleanup);
+it("applies reviewed catalog costs while preserving the estimator's custom margin and quantities", () => {
+  render(<Estimator />);
+  expect(screen.getByLabelText("Target margin (%)")).toHaveValue(40);
+  expect(screen.getByText("$2,500.00")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Review current catalog prices" }));
+  expect(screen.getByText(/Your target margin stays at 40%/)).toBeVisible();
+  expect(screen.getByText(/Oak: \$48.00 → \$50.00 per box/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Apply reviewed prices" }));
+  expect(screen.getByLabelText("Target margin (%)")).toHaveValue(40);
+  expect(screen.getByText("$2,556.67")).toBeVisible();
+  expect(screen.getByText("$850.00")).toBeVisible();
+  expect(screen.getByText("$1,022.67")).toBeVisible();
+  expect(screen.queryByText("$2,360.00")).not.toBeInTheDocument();
+});
+it("previews and preserves a reviewed labor override during catalog refresh", () => {
+  state.inputs!.laborRate = 3;
+  state.inputs!.laborOverrideReason = "Complex removal reviewed on site";
+  render(<Estimator />);
+  fireEvent.click(screen.getByRole("button", { name: "Review current catalog prices" }));
+  expect(screen.getByText(/Labor cost: \$3.00 → \$3.00 per sq ft/)).toHaveTextContent("Your override is preserved.");
+  fireEvent.click(screen.getByRole("button", { name: "Apply reviewed prices" }));
+  expect(screen.getByLabelText("Labor cost ($/sq ft)")).toHaveValue(3);
+  expect(screen.getByLabelText("Target margin (%)")).toHaveValue(40);
+});
+it("keeps converted estimate pricing read-only", () => {
+  state.converted = true;
+  render(<Estimator />);
+  expect(screen.getByRole("button", { name: "Review current catalog prices" })).toBeDisabled();
+  expect(screen.getByText("$2,500.00")).toBeVisible();
+});

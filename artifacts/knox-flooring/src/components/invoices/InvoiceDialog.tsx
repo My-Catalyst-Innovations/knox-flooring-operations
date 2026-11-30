@@ -85,6 +85,7 @@ export function InvoiceDialog({
   const isEdit = Boolean(invoice);
   const choices = !isEdit && customerJobIds ? jobs.filter(job => customerJobIds.includes(job.id)) : jobs;
   const initialized = useRef<string | null>(null);
+  const loadedVersion = useRef<{ updatedAt?: string; fingerprint?: string; cutoverRevision?: number }>({});
 
   const [jobId, setJobId] = useState("");
   const [status, setStatus] = useState<InvoiceStatus>("Draft");
@@ -109,6 +110,7 @@ export function InvoiceDialog({
     initialized.current = initializationKey;
     const initialJobId = invoice?.jobId ?? presetJobId ?? (customerJobIds?.length === 1 ? customerJobIds[0] : "");
     const job = jobs.find((item) => item.id === initialJobId);
+    loadedVersion.current = { updatedAt: invoice?.updatedAt, fingerprint: invoice?.invoiceFinancialFingerprint, cutoverRevision: job?.migrationCutover?.revision };
     const initial = { jobId: initialJobId, status: invoice?.status ?? "Draft" as InvoiceStatus, issueDate: invoice?.issueDate || todayISO(), dueDate: invoice?.dueDate || addDaysISO(30), notes: invoice?.notes ?? "", lineItems: invoice ? invoice.lineItems.map((item) => ({ ...item })) : job ? defaultLineItems(job) : [], depositAmount: invoice?.depositAmount || 0 };
     setJobId(initial.jobId); setStatus(initial.status); setIssueDate(initial.issueDate); setDueDate(initial.dueDate); setNotes(initial.notes); setLineItems(initial.lineItems); setDepositAmount(initial.depositAmount); setSaveError(""); setRemainingConfirmed(false); unsaved.reset(initial);
   }, [open, invoice?.id, presetJobId, contextKey, contextLoading, queryState?.jobs.isLoading]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -170,6 +172,7 @@ export function InvoiceDialog({
     try {
       if (invoice) {
         await updateInvoice(invoice.id, {
+          expectedUpdatedAt: loadedVersion.current.updatedAt,
           customerName: selectedJob.customerName,
           lineItems: cleaned,
           depositAmount,
@@ -177,7 +180,7 @@ export function InvoiceDialog({
           issueDate,
           dueDate,
           notes,
-          ...(imported ? { expectedCutoverRevision: selectedJob.migrationCutover!.revision, expectedInvoiceFingerprint: invoice.invoiceFinancialFingerprint } : {}),
+          ...(imported ? { expectedCutoverRevision: loadedVersion.current.cutoverRevision, expectedInvoiceFingerprint: loadedVersion.current.fingerprint } : {}),
         });
         toast({ title: "Invoice updated" });
       } else {

@@ -32,6 +32,7 @@ import {
   assertCutoverInvoiceReadback,
 } from "../lib/job-cutover-invoices";
 import { lockedCutoverJob } from "../lib/job-cutover";
+import { assertEditTimestamp, nextEditTimestamp, requireEditTimestamp } from "../lib/edit-preconditions";
 const router: IRouter = Router();
 function totals(
   lines: InvoiceLineItem[],
@@ -133,10 +134,11 @@ router.post(
 router.patch(
   "/invoices/:id",
   domainRoute(async (req, res) => {
+    const expectedUpdatedAt = requireEditTimestamp(req.body.expectedUpdatedAt);
     const params = UpdateInvoiceParams.parse(req.params),
       parsed = UpdateInvoiceBody.safeParse(req.body);
     if (!parsed.success) throw new DomainError(400, parsed.error.message);
-    const data = parsed.data;
+    const { expectedUpdatedAt: _precondition, ...data } = parsed.data;
     if (Object.hasOwn(req.body, "jobId"))
       throw new DomainError(
         400,
@@ -163,6 +165,7 @@ router.patch(
           409,
           "Invoice attribution changed. Refresh before editing.",
         );
+      assertEditTimestamp(current.updatedAt, expectedUpdatedAt);
       const job = jobs.find((row) => row.id === current.jobId)!;
       const oldLines = new Map(
         current.lineItems.map((line) => [line.id, line]),
@@ -177,7 +180,7 @@ router.patch(
         }) ?? current.lineItems;
       const updates: Partial<InvoiceInsert> = {
         ...data,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nextEditTimestamp(current.updatedAt),
       };
       if (
         data.lineItems ||
