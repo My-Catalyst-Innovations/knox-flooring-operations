@@ -126,6 +126,7 @@ export default function Jobs() {
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const editingRevision = useRef<number | undefined>(undefined);
   const [form, setForm] = useState<FormState>(emptyForm);
   const unsaved = useUnsavedForm(isFormOpen, form);
   const [deleteTarget, setDeleteTarget] = useState<Job | null>(null);
@@ -168,6 +169,7 @@ export default function Jobs() {
     if (job.migrationCutover) { toast({ title: "Open the imported job", description: "Use its cutover review and operational tools. Legacy finance and customer links cannot be rewritten in this form." }); return; }
     setSaveError("");
     setEditingId(job.id);
+    editingRevision.current = job.revision;
     const initial = {
       customerId: job.customerId ?? undefined,
       siteId: job.siteId ?? undefined,
@@ -207,6 +209,7 @@ export default function Jobs() {
     if (editingId) {
       await updateJob(editingId, {
         ...payload,
+        revision: editingRevision.current,
         estGrossProfit: grossProfit,
         grossMarginPct: Number(grossMargin.toFixed(1)),
       });
@@ -437,7 +440,7 @@ export default function Jobs() {
               </div>
               <div className="space-y-2">
                 <Label htmlFor="jobs-field-3">Email</Label>
-                <Input id="jobs-field-3" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+                <Input id="jobs-field-3" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="jobs-field-4">Address</Label>
@@ -539,6 +542,7 @@ export default function Jobs() {
                 <Label htmlFor="jobs-field-5">Square Footage</Label>
                 <Input id="jobs-field-5"
                   type="number"
+                  min="0"
                   value={form.squareFootage}
                   onChange={(e) => setForm({ ...form, squareFootage: Number(e.target.value) })}
                 />
@@ -547,6 +551,8 @@ export default function Jobs() {
                 <Label htmlFor="jobs-field-6">Estimated Revenue ($)</Label>
                 <Input id="jobs-field-6"
                   type="number"
+                  min="0"
+                  step="0.01"
                   value={form.estRevenue}
                   onChange={(e) => setForm({ ...form, estRevenue: Number(e.target.value) })}
                 />

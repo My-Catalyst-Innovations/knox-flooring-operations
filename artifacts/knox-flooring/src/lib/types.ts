@@ -146,6 +146,7 @@ export interface Job {
 }
 
 export interface MaterialRecord {
+  fingerprint: string;
   id: string;
   jobId: string;
   jobNumber: string;
@@ -179,6 +180,7 @@ export interface ProposalLineItem {
 }
 
 export interface Proposal {
+  revision?: number;
   customerId?: string | null;
   siteId?: string | null;
   estimateSnapshot?: import("@workspace/domain").EstimateSnapshot | null;

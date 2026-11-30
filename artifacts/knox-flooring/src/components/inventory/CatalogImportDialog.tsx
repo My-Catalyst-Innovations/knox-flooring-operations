@@ -150,6 +150,11 @@ function CatalogImportForm({ setBusy }: { setBusy(busy: boolean): void }) {
         category and unit shown in Inventory. Repeat the same item on separate
         rows when you have opening counts at two warehouses.
       </p>
+      <p className="text-sm text-muted-foreground">
+        For positive opening counts, unit_cost is the reviewed acquisition cost per stock unit.
+        Confirm it against your opening inventory records before importing. It remains fixed
+        when catalog prices change; existing unpriced stock is not revalued by this import.
+      </p>
       <div className="space-y-1">
         <label className="text-sm font-medium" htmlFor="catalog-import-file">
           Catalog CSV

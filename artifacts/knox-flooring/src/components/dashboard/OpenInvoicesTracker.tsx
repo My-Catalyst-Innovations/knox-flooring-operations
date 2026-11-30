@@ -1,3 +1,4 @@
+import { formatBusinessDate } from "@workspace/domain";
 import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { useStore } from "@/hooks/use-store";
@@ -6,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { Search, Receipt } from "lucide-react";
 import type { Invoice, InvoiceStatus } from "@/lib/types";
-import { invoiceBalance } from "@/lib/invoices";
+import { invoiceBalance, invoiceDueStatus } from "@/lib/invoices";
 
 const currency = (n: number) =>
   `$${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
@@ -36,16 +37,7 @@ const STATUS_LABEL: Record<InvoiceStatus, string> = {
   Voided: "Voided",
 };
 
-const fmtDate = (iso: string) => {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-};
+const fmtDate = formatBusinessDate;
 
 export function OpenInvoicesTracker() {
   const { invoices, jobs, salespeople } = useStore();
@@ -127,10 +119,10 @@ export function OpenInvoicesTracker() {
                     <span
                       className={cn(
                         "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap",
-                        STATUS_STYLES[inv.status],
+                        STATUS_STYLES[invoiceDueStatus(inv)],
                       )}
                     >
-                      {STATUS_LABEL[inv.status]}
+                      {STATUS_LABEL[invoiceDueStatus(inv)]}
                     </span>
                   </td>
                   <td className="px-4 py-3 font-medium"><Link className="text-primary underline-offset-4 hover:underline focus-visible:underline" href={`/invoices?invoice=${encodeURIComponent(inv.id)}`}>{inv.invoiceNumber}</Link></td>

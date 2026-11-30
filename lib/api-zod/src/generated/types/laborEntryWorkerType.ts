@@ -6,6 +6,9 @@
  * OpenAPI spec version: 0.1.0
  */
 
+/**
+ * Operational worker classification, including the canonical QuickBooks classification retained after accounting review.
+ */
 export type LaborEntryWorkerType = typeof LaborEntryWorkerType[keyof typeof LaborEntryWorkerType];
 
 
@@ -13,4 +16,6 @@ export const LaborEntryWorkerType = {
   unmapped: 'unmapped',
   employee: 'employee',
   contractor: 'contractor',
+  Employee: 'Employee',
+  Vendor: 'Vendor',
 } as const;

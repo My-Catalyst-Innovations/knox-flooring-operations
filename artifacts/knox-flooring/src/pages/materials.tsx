@@ -49,6 +49,7 @@ export default function Materials() {
   const [status, setStatus] = useUrlState<string>("status", "All");
   const [search, setSearch] = useUrlState<string>("q", "");
   const [attention] = useUrlState<string>("attention", "");
+  const [jobId] = useUrlState<string>("jobId", "");
   const [sort, setSort] = useUrlState<string>("sort", "expected");
   const { update } = useQueryControls();
   const [editing, setEditing] = useState<MaterialRecord | null>(null);
@@ -69,6 +70,7 @@ export default function Materials() {
   const filtered = materials
     .filter(
       (m) =>
+        (!jobId || m.jobId === jobId) &&
         (status === "All" || m.status === status) &&
         (attention !== "1" || exceptions(m)) &&
         (!search ||
@@ -115,6 +117,7 @@ export default function Materials() {
     try {
       const data: MaterialReadinessInput = {
         ...form,
+        expectedFingerprint: editing.fingerprint,
         orderedDate: form.orderedDate || null,
         expectedDeliveryDate: form.expectedDeliveryDate || null,
         actualDeliveryDate: form.actualDeliveryDate || null,
@@ -248,11 +251,12 @@ export default function Materials() {
             : filtered.length}{" "}
           records{attention === "1" ? " · Needs attention" : ""}
         </span>
-        {(search || status !== "All" || attention) && (
+        {jobId && <Link href={`/jobs/${encodeURIComponent(jobId)}`} className="underline">View linked job</Link>}
+        {(search || status !== "All" || attention || jobId) && (
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => update({ q: null, status: null, attention: null })}
+            onClick={() => update({ q: null, status: null, attention: null, jobId: null })}
           >
             Clear filters
           </Button>

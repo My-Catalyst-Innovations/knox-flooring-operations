@@ -118,7 +118,7 @@ function ImportWorkspace() {
       );
     });
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div data-training-id="active-job-imports-overview" className="mx-auto max-w-5xl space-y-5">
       <h1 className="text-2xl font-semibold">Import active jobs</h1>
       <p className="rounded border bg-muted/30 p-4 text-sm">
         Create operational job records with unknown finances, or explicitly link

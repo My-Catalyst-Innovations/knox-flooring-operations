@@ -317,7 +317,7 @@ export default function PhysicalPieces() {
   const refresh = useRefreshOperations();
   const locationReady = !!warehouses.data?.length && !!bins.data;
 
-  return <div className="space-y-4">
+  return <div data-training-id="physical-pieces-overview" className="space-y-4">
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div><h1 className="text-2xl font-semibold">Rolls &amp; remnants</h1><p className="mt-1 text-sm text-muted-foreground">Find a measured piece by its label, SKU, dye lot, or warehouse.</p></div>
       <Button disabled={!locationReady} onClick={() => { setNotice(""); setEditor({ action: "register", piece: null }); }}>{labels.register}</Button>

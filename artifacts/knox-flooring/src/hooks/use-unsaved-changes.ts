@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
 /** Protect unfinished edits on close, link navigation, and browser reload. */
-export function useUnsavedChanges(dirty: boolean) {
-  const confirmDiscard = useCallback(() => !dirty || window.confirm("Discard your unsaved changes?"), [dirty]);
+export function useUnsavedChanges(dirty: boolean, canLeave?: () => boolean) {
+  const confirmDiscard = useCallback(() => canLeave ? canLeave() : !dirty || window.confirm("Discard your unsaved changes?"), [dirty, canLeave]);
   useEffect(() => {
     if (!dirty) return;
     const navigation = (window as Window & { navigation?: EventTarget }).navigation;
@@ -15,7 +15,8 @@ export function useUnsavedChanges(dirty: boolean) {
         const current = new URLSearchParams(window.location.search);
         const next = target.searchParams;
         const opensEditor = (next.get("create") === "1" && ["create", "new", "jobId", "leadId", "customerId", "siteId"].some(key => next.get(key) !== current.get(key))) || ["draft", "invoice"].some(key => next.has(key) && next.get(key) !== current.get(key));
-        if (!opensEditor) return;
+        const changesProposal = next.get("proposal") !== current.get("proposal");
+        if (!opensEditor && !changesProposal) return;
       }
       if (!confirmDiscard()) event.preventDefault();
     };

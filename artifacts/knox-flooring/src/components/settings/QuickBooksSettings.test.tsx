@@ -62,10 +62,21 @@ it("keeps sandbox accounting-review invoices out of generic approval", async () 
   const selectable = screen.getAllByRole("checkbox");
   expect(selectable).toHaveLength(1);
   fireEvent.click(selectable[0]);
-  fireEvent.click(screen.getByRole("button", { name: "Approve selected for real QuickBooks" }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve selected for QuickBooks sandbox" }));
   await waitFor(() => expect(state.fetch).toHaveBeenCalledWith("/api/quickbooks/queue/approve", {
     method: "POST", body: JSON.stringify({ ids: ["plain-customer"] }), responseType: "json",
   }));
+});
+
+it("shows a plain invoice by number and customer, and directs it to dedicated review", async () => {
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => path === "/api/quickbooks/queue" ? [{ id: "plain", entityType: "invoice", localId: "opaque-id", invoiceNumber: "PLAIN-6", customerName: "Fictional buyer", action: "create", status: "pending_approval", accountingReviewRequired: false }] : original(path, options));
+  render(<QuickBooksSettings />);
+  expect(await screen.findByText("PLAIN-6 · Fictional buyer")).toBeVisible();
+  expect(screen.getByText("Intuit sandbox accounting approval queue")).toBeVisible();
+  expect(screen.getByText("Dedicated invoice accounting review")).toBeVisible();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByText("Local record opaque-id")).toBeNull();
 });
 
 it("does not offer a review panel using a capability from a different environment", async () => {
@@ -84,7 +95,7 @@ it("requires an explicit mapped sales category before approving an estimate", as
   render(<QuickBooksSettings />);
   const category = await screen.findByRole("combobox", { name: "Estimate sales category for proposal-1" });
   fireEvent.click(screen.getByRole("checkbox"));
-  const approve = screen.getByRole("button", { name: "Approve selected for real QuickBooks" });
+  const approve = screen.getByRole("button", { name: "Approve selected for QuickBooks sandbox" });
   expect(approve).toBeDisabled();
   fireEvent.change(category, { target: { value: "Labor" } });
   expect(approve).toBeEnabled();

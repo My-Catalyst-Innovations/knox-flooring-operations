@@ -64,6 +64,7 @@ it("previews the file, then sends its reviewed file key on explicit confirmation
     name: "Import 1 product",
   });
   expect(screen.getByText("00014")).toBeInTheDocument();
+  expect(screen.getByText(/unit_cost is the reviewed acquisition cost per stock unit/)).toBeInTheDocument();
   expect(operation).toHaveBeenCalledExactlyOnceWith(
     "/products/catalog-import/preview",
     "POST",

@@ -268,7 +268,7 @@ export default function WarehouseBins() {
   if (!warehouses.allowed) return <p>Warehouse bins are available to owner and operations roles.</p>;
 
   return (
-    <div className="space-y-5">
+    <div data-training-id="warehouse-bins-overview" className="space-y-5">
       <header>
         <h1 className="text-2xl font-semibold tracking-tight">Warehouse bins</h1>
         <p className="mt-1 text-sm text-muted-foreground">Look up where products are stored and record moves within a warehouse.</p>

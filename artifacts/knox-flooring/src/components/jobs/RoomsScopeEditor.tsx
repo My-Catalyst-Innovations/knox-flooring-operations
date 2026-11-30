@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -45,6 +45,13 @@ export function RoomsScopeEditor({
   const [roomForm, setRoomForm] = useState(emptyRoom);
 
   const [scopeDraft, setScopeDraft] = useState(job.scopeOfWork);
+  const scopeVersion = useRef({ scope: job.scopeOfWork, revision: job.revision });
+  const roomVersion = useRef({ rooms: job.rooms, revision: job.revision });
+  useEffect(() => {
+    if (scopeDraft !== scopeVersion.current.scope) return;
+    scopeVersion.current = { scope: job.scopeOfWork, revision: job.revision };
+    setScopeDraft(job.scopeOfWork);
+  }, [job.revision, job.scopeOfWork]);
   const [savingScope, setSavingScope] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
   const [error, setError] = useState("");
@@ -55,14 +62,16 @@ export function RoomsScopeEditor({
       setIsRoomOpen(next);
   };
 
-  const persistRooms = async (rooms: Room[]) => {
+  const persistRooms = async (rooms: Room[], revision = roomVersion.current.revision) => {
     await updateJob(job.id, {
+      revision,
       rooms,
       squareFootage: Math.round(totalSqFt(rooms)),
     });
   };
 
   const openAddRoom = () => {
+    roomVersion.current = { rooms: job.rooms, revision: job.revision };
     roomGuard.reset(emptyRoom);
     setError("");
     setEditingRoomId(null);
@@ -71,6 +80,7 @@ export function RoomsScopeEditor({
   };
 
   const openEditRoom = (room: Room) => {
+    roomVersion.current = { rooms: job.rooms, revision: job.revision };
     roomGuard.reset({
       name: room.name,
       length: room.length,
@@ -108,8 +118,8 @@ export function RoomsScopeEditor({
       scope: roomForm.scope.trim() || undefined,
     };
     const rooms = editingRoomId
-      ? job.rooms.map((r) => (r.id === editingRoomId ? next : r))
-      : [...job.rooms, next];
+      ? roomVersion.current.rooms.map((r) => (r.id === editingRoomId ? next : r))
+      : [...roomVersion.current.rooms, next];
     setSavingRoom(true);
     try {
       await persistRooms(rooms);
@@ -133,7 +143,7 @@ export function RoomsScopeEditor({
     setSavingRoom(true);
     setError("");
     try {
-      await persistRooms(job.rooms.filter((r) => r.id !== id));
+      await persistRooms(job.rooms.filter((r) => r.id !== id), job.revision);
       toast({ title: "Room removed" });
     } catch (cause) {
       setError(
@@ -149,7 +159,8 @@ export function RoomsScopeEditor({
     setError("");
     setSavingScope(true);
     try {
-      await updateJob(job.id, { scopeOfWork: scopeDraft });
+      await updateJob(job.id, { scopeOfWork: scopeDraft, revision: scopeVersion.current.revision });
+      scopeVersion.current = { scope: scopeDraft, revision: (scopeVersion.current.revision ?? 0) + 1 };
       toast({ title: "Scope of work saved" });
     } catch (cause) {
       setError(

@@ -1,3 +1,4 @@
+import { isOverdueInvoice, recordedInvoicePayments } from "@workspace/domain";
 import { DataBoundary } from "@/components/layout/DataBoundary";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearch } from "wouter";
@@ -35,11 +36,13 @@ import {
   AlertTriangle,
   FileText,
 } from "lucide-react";
+import { InvoiceAccountingButton } from "@/components/invoices/InvoiceAccountingButton";
 import { InvoiceDialog } from "@/components/invoices/InvoiceDialog";
 import { customerKey } from "@/lib/customers";
 import {
   INVOICE_STATUSES,
   invoiceBalance,
+  invoiceDueStatus,
   invoiceStatusVariant,
   OUTSTANDING_STATUSES,
 } from "@/lib/invoices";
@@ -84,14 +87,9 @@ export default function Invoices() {
     let overdue = 0;
     for (const inv of invoices) {
       const balance = invoiceBalance(inv);
-      paid += Math.max(
-        0,
-        (inv.depositAmount || 0) +
-          (inv.paidAmount || 0) -
-          (inv.refundedAmount || 0),
-      );
+      paid += recordedInvoicePayments(inv);
       if (OUTSTANDING_STATUSES.includes(inv.status)) outstanding += balance;
-      if (inv.status === "Overdue") overdue += balance;
+      if (isOverdueInvoice(inv)) overdue += balance;
     }
     return { paid, outstanding, overdue };
   }, [invoices]);
@@ -99,14 +97,14 @@ export default function Invoices() {
   const counts = useMemo(() => {
     const c: Record<string, number> = { All: invoices.length };
     for (const s of INVOICE_STATUSES) c[s] = 0;
-    for (const inv of invoices) c[inv.status] = (c[inv.status] || 0) + 1;
+    for (const inv of invoices) { const status = invoiceDueStatus(inv); c[status] = (c[status] || 0) + 1; }
     return c;
   }, [invoices]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return invoices
-      .filter((inv) => filter === "All" || inv.status === filter)
+      .filter((inv) => filter === "All" || invoiceDueStatus(inv) === filter)
       .filter(
         (inv) =>
           q === "" ||
@@ -150,6 +148,7 @@ export default function Invoices() {
         </Button>
       </div>
 
+      <p className="text-xs text-muted-foreground">Summary totals cover all invoices, independent of the filters below.</p>
       <div className="grid gap-4 sm:grid-cols-3">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -158,7 +157,7 @@ export default function Invoices() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{currency(totals.paid)}</div>
-            <p className="text-xs text-muted-foreground">Collected to date</p>
+            <p className="text-xs text-muted-foreground">Recorded payments less refunds; excludes manual deposits/credits</p>
           </CardContent>
         </Card>
         <Card>
@@ -220,7 +219,7 @@ export default function Invoices() {
       </div>
 
       <FilterSummary count={filtered.length} noun="invoices" filters={[...(search ? [{ label: `Search: ${search}`, clear: () => setSearch("") }] : []), ...(filter !== "All" ? [{ label: filter, clear: () => setFilter("All") }] : [])]} onClear={() => query.update({ q: null, status: null })} />
-      <div className="space-y-3 md:hidden">{filtered.map((inv) => <article key={inv.id} className="rounded-lg border bg-white p-4"><div className="flex items-start justify-between gap-3"><button type="button" className="text-left font-semibold text-primary hover:underline" onClick={() => openEdit(inv)}>{inv.customerName}<span className="mt-1 block text-xs font-normal text-muted-foreground">{inv.invoiceNumber} · {inv.jobNumber}</span></button><Badge variant={invoiceStatusVariant(inv.status)}>{inv.status}</Badge></div><dl className="mt-4 grid grid-cols-3 gap-2 text-sm"><div><dt className="text-xs text-muted-foreground">Total</dt><dd className="mt-1 tabular-nums">{currency(inv.total)}</dd></div><div><dt className="text-xs text-muted-foreground">Balance</dt><dd className="mt-1 font-semibold tabular-nums">{currency(invoiceBalance(inv))}</dd></div><div><dt className="text-xs text-muted-foreground">Due</dt><dd className="mt-1">{inv.dueDate || "Not set"}</dd></div></dl><div className="mt-3 flex justify-end gap-2"><Button variant="outline" size="sm" onClick={() => openEdit(inv)}>Open invoice</Button><Button variant="ghost" size="icon" disabled={!!inv.invoiceFinancialFingerprint} title={inv.invoiceFinancialFingerprint ? "Retained imported-job invoices cannot be deleted" : undefined} aria-label={`Delete ${inv.invoiceNumber}`} onClick={() => setDeleteTarget(inv)}><Trash2 /></Button></div></article>)}{filtered.length === 0 && <div className="rounded-lg border bg-white p-8 text-center"><p>No invoices found.</p><Button variant="outline" className="mt-4" onClick={() => query.update({ q: null, status: null })}>Clear filters</Button></div>}</div>
+      <div className="space-y-3 md:hidden">{filtered.map((inv) => <article key={inv.id} className="rounded-lg border bg-white p-4"><div className="flex items-start justify-between gap-3"><button type="button" className="text-left font-semibold text-primary hover:underline" onClick={() => openEdit(inv)}>{inv.customerName}<span className="mt-1 block text-xs font-normal text-muted-foreground">{inv.invoiceNumber} · {inv.jobNumber}</span></button><Badge variant={invoiceStatusVariant(invoiceDueStatus(inv))}>{invoiceDueStatus(inv)}</Badge></div><dl className="mt-4 grid grid-cols-3 gap-2 text-sm"><div><dt className="text-xs text-muted-foreground">Total</dt><dd className="mt-1 tabular-nums">{currency(inv.total)}</dd></div><div><dt className="text-xs text-muted-foreground">Balance</dt><dd className="mt-1 font-semibold tabular-nums">{currency(invoiceBalance(inv))}</dd></div><div><dt className="text-xs text-muted-foreground">Due</dt><dd className="mt-1">{inv.dueDate || "Not set"}</dd></div></dl><div className="mt-3 flex justify-end gap-2"><InvoiceAccountingButton invoiceId={inv.id} invoiceNumber={inv.invoiceNumber} /><Button variant="outline" size="sm" onClick={() => openEdit(inv)}>Open invoice</Button><Button variant="ghost" size="icon" disabled={!!inv.invoiceFinancialFingerprint} title={inv.invoiceFinancialFingerprint ? "Retained imported-job invoices cannot be deleted" : undefined} aria-label={`Delete ${inv.invoiceNumber}`} onClick={() => setDeleteTarget(inv)}><Trash2 /></Button></div></article>)}{filtered.length === 0 && <div className="rounded-lg border bg-white p-8 text-center"><p>No invoices found.</p><Button variant="outline" className="mt-4" onClick={() => query.update({ q: null, status: null })}>Clear filters</Button></div>}</div>
       <Card className="hidden md:block">
         <CardContent className="p-0">
           <Table>
@@ -277,12 +276,13 @@ export default function Invoices() {
                     {currency(invoiceBalance(inv))}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={invoiceStatusVariant(inv.status)}>
-                      {inv.status}
+                    <Badge variant={invoiceStatusVariant(invoiceDueStatus(inv))}>
+                      {invoiceDueStatus(inv)}
                     </Badge>
                   </TableCell>
                   <TableCell>
                     <div className="flex gap-1">
+                      <InvoiceAccountingButton invoiceId={inv.id} invoiceNumber={inv.invoiceNumber} />
                       <Button
                         variant="ghost"
                         size="icon"

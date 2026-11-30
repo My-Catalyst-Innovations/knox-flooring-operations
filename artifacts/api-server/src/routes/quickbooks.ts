@@ -20,7 +20,7 @@ import { domainRoute, parse } from "../lib/domain-http";
 import { DomainError } from "../lib/operations-rules";
 import { quickBooksWebhookEntries, verifyQuickBooksWebhookSignature } from "../lib/quickbooks-webhooks";
 import { invoiceCreateRecord } from "../lib/quickbooks-invoice-create";
-import { invoiceReviewInput, requiresInvoiceReview, reviewedInvoiceApproval, reviewedInvoiceRecord, reviewedInvoicesAvailable } from "../lib/quickbooks-invoice-review";
+import { invoiceReviewInput, reviewedInvoiceApproval, reviewedInvoiceRecord, reviewedInvoicesAvailable } from "../lib/quickbooks-invoice-review";
 import { costEntities } from "../lib/job-accounting";
 import { safeDiagnostic } from "../lib/safe-logging";
 import { assertCutoverInvoiceSubmission } from "../lib/job-cutover-invoices";
@@ -286,9 +286,8 @@ const accountingQueue = quickbooksSyncJobsTable;
 const accountingSource = invoicesTable;
 const invoiceNeedsAccountingReview = () => sql<boolean>`(${accountingQueue.entityType} = 'invoice' and exists (
   select 1 from ${accountingSource} where ${accountingSource.id} = ${accountingQueue.localId}
-  and (${accountingSource.taxAmount} <> 0 or ${accountingSource.discountAmount} <> 0 or ${accountingSource.depositAmount} <> 0 or ${accountingSource.paidAmount} <> 0)
 ))`;
-router.get("/quickbooks/queue", async (_req, res) => res.json(await db.select({ ...getTableColumns(accountingQueue), accountingReviewRequired: invoiceNeedsAccountingReview() }).from(accountingQueue).orderBy(desc(accountingQueue.createdAt)).limit(250)));
+router.get("/quickbooks/queue", async (_req, res) => res.json(await db.select({ ...getTableColumns(accountingQueue), accountingReviewRequired: invoiceNeedsAccountingReview(), invoiceNumber: accountingSource.invoiceNumber, customerName: accountingSource.customerName }).from(accountingQueue).leftJoin(accountingSource, and(eq(accountingQueue.entityType, "invoice"), eq(accountingSource.id, accountingQueue.localId))).orderBy(desc(accountingQueue.createdAt)).limit(250)));
 
 const reviewPath = "/quickbooks/queue/:id/accounting";
 const reviewableStates = ["pending_approval", "failed"];
@@ -298,13 +297,33 @@ router.get("/quickbooks/invoice-accounting/capabilities", requireOwner, domainRo
     environment: company?.environment ?? null, connectionId: company?.id ?? null });
 }));
 
+router.get("/quickbooks/invoices/:id/accounting", requireOwner, domainRoute(async (req, res) => {
+  const id = String(req.params.id);
+  const [source] = await db.select().from(accountingSource).where(eq(accountingSource.id, id)).limit(1);
+  if (!source) throw new DomainError(404, "Invoice not found.");
+  const company = await getConnection();
+  const rows = await db.select().from(accountingQueue).where(and(eq(accountingQueue.entityType, "invoice"), eq(accountingQueue.localId, id))).orderBy(desc(accountingQueue.createdAt)).limit(50);
+  const [mapping] = company ? await db.select().from(quickbooksEntityMappingsTable).where(and(
+    eq(quickbooksEntityMappingsTable.entityType, "invoice"), eq(quickbooksEntityMappingsTable.localId, id),
+    eq(quickbooksEntityMappingsTable.realmId, company.realmId), eq(quickbooksEntityMappingsTable.environment, company.environment),
+  )).limit(1) : [];
+  const providerId = mapping?.status === "linked" && /^\d{1,30}$/.test(mapping.quickbooksId) ? mapping.quickbooksId : null;
+  res.json({ invoiceNumber: source.invoiceNumber, customerName: source.customerName,
+    enabled: reviewedInvoicesAvailable(company), company: company?.companyName || company?.realmId || null,
+    environment: company?.environment ?? null, connected: company?.status === "connected", realmId: company?.realmId ?? null,
+    providerUrl: providerId ? `https://${company?.environment === "sandbox" ? "sandbox.qbo" : "qbo"}.intuit.com/app/invoice?txnId=${providerId}` : null,
+    lastSyncedAt: mapping?.lastSyncedAt ?? null,
+    queue: rows.filter(row => !row.payload.demoSimulation).map(({ id, status, action, lastError, warnings, updatedAt }) => ({ id, status, action, lastError, warnings, updatedAt })),
+  });
+}));
+
 async function reviewContext(queueId: string) {
   const company = await getConnection();
   if (!company || !reviewedInvoicesAvailable(company)) throw new DomainError(409, "Reviewed invoice accounting is disabled for this QuickBooks company.");
   const [job] = await db.select().from(accountingQueue).where(and(eq(accountingQueue.id, queueId), eq(accountingQueue.entityType, "invoice"), inArray(accountingQueue.status, reviewableStates))).limit(1);
   if (!job || !["create", "upsert", "update"].includes(job.action) || job.payload.demoSimulation) throw new DomainError(404, "Invoice accounting review not found.");
   const [source] = await db.select().from(accountingSource).where(eq(accountingSource.id, job.localId)).limit(1);
-  if (!source || !requiresInvoiceReview(source)) throw new DomainError(404, "This invoice does not require an accounting review.");
+  if (!source) throw new DomainError(404, "Invoice not found.");
   return { company, job, source };
 }
 
@@ -371,20 +390,23 @@ router.post("/quickbooks/queue/approve", domainRoute(async (req, res) => {
   try {
     changed = await db.transaction(async tx => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
-      // Prelock invoice job IDs before queue/invoice rows, matching ordinary
-      // invoice edits. Re-read the source under these locks below.
+      // Customer export sources are jobs too. Lock all source jobs before the
+      // queue, matching draft deletion, automatic suggestions and invoice edits.
+      // Re-read sources under these locks below before preparing approval.
       const candidates=await tx.select().from(accountingQueue).where(and(inArray(accountingQueue.id,input.ids),eq(accountingQueue.status,"pending_approval"),genericApproval())).limit(100);
       if(!candidates.length)return [];
       const [company] = await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.status, "connected")).for("update");
       if (!company) throw new DomainError(409, "Connect the intended QuickBooks company before approving exports.");
       const invoiceIds=candidates.filter(row=>row.entityType==="invoice").map(row=>row.localId);
       const sources=invoiceIds.length?await tx.select({jobId:invoicesTable.jobId}).from(invoicesTable).where(inArray(invoicesTable.id,invoiceIds)).limit(100):[];
-      const lockedJobs=[...new Set(sources.map(row=>row.jobId))].sort();
+      const customerJobIds=candidates.filter(row=>row.entityType==="customer").map(row=>row.localId);
+      const lockedJobs=[...new Set([...sources.map(row=>row.jobId),...customerJobIds])].sort();
       for(const jobId of lockedJobs)await tx.select({id:jobsTable.id}).from(jobsTable).where(eq(jobsTable.id,jobId)).for("update");
       const rows = await tx.select().from(accountingQueue).where(and(inArray(accountingQueue.id, input.ids), eq(accountingQueue.status, "pending_approval"), genericApproval())).for("update");
       if (!rows.length) return [];
       const approved = [];
       for (const row of rows) {
+        if(row.entityType==="customer"&&!lockedJobs.includes(row.localId))throw new DomainError(409,"Customer source changed. Refresh before accounting approval.");
         let payload = row.payload;
         if(row.entityType==="invoice"){
           const [invoice]=await tx.select().from(invoicesTable).where(eq(invoicesTable.id,row.localId));

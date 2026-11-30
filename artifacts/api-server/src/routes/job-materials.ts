@@ -19,12 +19,14 @@ import {
 } from "@workspace/api-zod";
 import { domainRoute } from "../lib/domain-http";
 import { DomainError } from "../lib/operations-rules";
+import type { Transaction } from "../lib/estimate-service";
+import { invalidateMaterialRequirementReadiness } from "../lib/material-requirements";
 
 const router: IRouter = Router();
-async function validateProduct(data: { productId?: string | null; unit?: string; quantity?: number }) {
+async function validateProduct(tx: Transaction, data: { productId?: string | null; unit?: string; quantity?: number }) {
   if (data.quantity !== undefined && (!Number.isFinite(data.quantity) || data.quantity <= 0)) throw new DomainError(400, "Quantity must be greater than zero.");
   if (!data.productId) return;
-  const [product] = await db.select().from(productsTable).where(eq(productsTable.id, data.productId));
+  const [product] = await tx.select().from(productsTable).where(eq(productsTable.id, data.productId));
   if (!product) throw new DomainError(400, "Product not found.");
   if (data.unit !== product.unit) throw new DomainError(400, "Use the catalog product’s unit when recording a linked material.");
 }
@@ -58,16 +60,6 @@ router.post("/jobs/:id/materials", domainRoute(async (req, res) => {
     return;
   }
 
-  const [job] = await db
-    .select({ id: jobsTable.id })
-    .from(jobsTable)
-    .where(eq(jobsTable.id, params.data.id));
-
-  if (!job) {
-    res.status(404).json({ error: "Job not found" });
-    return;
-  }
-
   const values: JobMaterialInsert = {
     id: randomUUID(),
     jobId: params.data.id,
@@ -77,9 +69,14 @@ router.post("/jobs/:id/materials", domainRoute(async (req, res) => {
     unit: parsed.data.unit,
     createdAt: new Date().toISOString(),
   };
-  await validateProduct(values);
-
-  const [row] = await db.insert(jobMaterialsTable).values(values).returning();
+  const row = await db.transaction(async tx => {
+    const [job] = await tx.select().from(jobsTable).where(eq(jobsTable.id, params.data.id)).for("update");
+    if (!job) throw new DomainError(404, "Job not found");
+    await validateProduct(tx, values);
+    const [row] = await tx.insert(jobMaterialsTable).values(values).returning();
+    await invalidateMaterialRequirementReadiness(tx, job, req.auth!.userId, "added");
+    return row;
+  });
   res.status(201).json(row);
 }));
 
@@ -102,10 +99,13 @@ router.patch(
       return;
     }
 
-    const [existing] = await db.select().from(jobMaterialsTable).where(and(eq(jobMaterialsTable.id, params.data.materialId), eq(jobMaterialsTable.jobId, params.data.id)));
-    if (!existing) { res.status(404).json({ error: "Job material not found" }); return; }
-    await validateProduct({ ...existing, ...parsed.data });
-    const [row] = await db
+    const row = await db.transaction(async tx => {
+      const [job] = await tx.select().from(jobsTable).where(eq(jobsTable.id, params.data.id)).for("update");
+      if (!job) throw new DomainError(404, "Job not found");
+      const [existing] = await tx.select().from(jobMaterialsTable).where(and(eq(jobMaterialsTable.id, params.data.materialId), eq(jobMaterialsTable.jobId, params.data.id))).for("update");
+      if (!existing) throw new DomainError(404, "Job material not found");
+      await validateProduct(tx, { ...existing, ...parsed.data });
+      const [saved] = await tx
       .update(jobMaterialsTable)
       .set(parsed.data)
       .where(
@@ -115,11 +115,10 @@ router.patch(
         ),
       )
       .returning();
-
-    if (!row) {
-      res.status(404).json({ error: "Job material not found" });
-      return;
-    }
+      if (Object.entries(parsed.data).some(([key, value]) => value !== existing[key as keyof typeof existing]))
+        await invalidateMaterialRequirementReadiness(tx, job, req.auth!.userId, "changed");
+      return saved;
+    });
 
     res.json(row);
   }),
@@ -127,14 +126,17 @@ router.patch(
 
 router.delete(
   "/jobs/:id/materials/:materialId",
-  async (req, res): Promise<void> => {
+  domainRoute(async (req, res): Promise<void> => {
     const params = DeleteJobMaterialParams.safeParse(req.params);
     if (!params.success) {
       res.status(400).json({ error: params.error.message });
       return;
     }
 
-    const [row] = await db
+    const row = await db.transaction(async tx => {
+      const [job] = await tx.select().from(jobsTable).where(eq(jobsTable.id, params.data.id)).for("update");
+      if (!job) throw new DomainError(404, "Job not found");
+      const [removed] = await tx
       .delete(jobMaterialsTable)
       .where(
         and(
@@ -143,14 +145,13 @@ router.delete(
         ),
       )
       .returning();
-
-    if (!row) {
-      res.status(404).json({ error: "Job material not found" });
-      return;
-    }
+      if (!removed) throw new DomainError(404, "Job material not found");
+      await invalidateMaterialRequirementReadiness(tx, job, req.auth!.userId, "removed");
+      return removed;
+    });
 
     res.sendStatus(204);
-  },
+  }),
 );
 
 export default router;

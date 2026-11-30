@@ -45,7 +45,11 @@ function progressFor(run: TrainingRun | undefined, steps: number) {
 }
 
 function pageMatches(pathname: string, route: string) {
-  return route === "/" ? pathname === "/" : pathname === route || pathname.startsWith(`${route}/`);
+  const path = pathname.split(/[?#]/, 1)[0];
+  if (route === "/") return path === "/";
+  const segments = path.split("/").filter(Boolean);
+  const pattern = route.split("/").filter(Boolean);
+  return segments.length >= pattern.length && pattern.every((segment, index) => segment.startsWith(":") || segment === segments[index]);
 }
 
 export function DemoCenter() {
@@ -71,6 +75,8 @@ export function DemoCenter() {
   const audioRequestRef = useRef<AbortController | null>(null);
   const audioRequestVersionRef = useRef(0);
   const lastFocusRef = useRef<HTMLElement | null>(null);
+  const pageGuideTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const guideWasOpenRef = useRef(false);
   const trainingPanelRef = useRef<HTMLElement | null>(null);
   const currentRoleRef = useRef(user?.role);
   currentRoleRef.current = user?.role;
@@ -114,8 +120,8 @@ export function DemoCenter() {
 
   const currentGuide = useMemo(() => {
     if (!status) return null;
-    return [...status.pageGuides].sort((a, b) => b.route.length - a.route.length).find((guide) => pageMatches(location, guide.route)) ?? null;
-  }, [status, location]);
+    return [...status.pageGuides].sort((a, b) => b.route.length - a.route.length).find((guide) => user?.role && guide.role.includes(user.role) && pageMatches(location, guide.route)) ?? null;
+  }, [status, location, user?.role]);
 
   const stopAudio = useCallback(() => {
     audioRequestVersionRef.current += 1;
@@ -134,6 +140,24 @@ export function DemoCenter() {
     setNarrationFallbackReason(null);
     setAudioState("idle");
   }, []);
+
+  // The launch button is remounted after closing a guide. Restore focus only
+  // after React commits it, rather than focusing the detached original button.
+  useEffect(() => {
+    if (guideWasOpenRef.current && !activeGuide && !activeRun) {
+      const trigger = pageGuideTriggerRef.current;
+      if (trigger) trigger.focus({ preventScroll: true });
+      else if (lastFocusRef.current?.isConnected) lastFocusRef.current.focus({ preventScroll: true });
+    }
+    guideWasOpenRef.current = Boolean(activeGuide);
+  }, [activeGuide, activeRun]);
+
+  useEffect(() => {
+    if (activeGuide && (currentGuide?.key !== activeGuide.key || !pageMatches(location, activeGuide.route))) {
+      setActiveGuide(null);
+      stopAudio();
+    }
+  }, [location, currentGuide?.key, activeGuide, stopAudio]);
 
   const playAudio = useCallback(async (step: TrainingStep) => {
     stopAudio();
@@ -186,7 +210,10 @@ export function DemoCenter() {
   }, []);
 
   useEffect(() => {
-    if (trainingPanelRef.current) trainingPanelRef.current.scrollTop = 0;
+    if (trainingPanelRef.current && !businessDialogOpen) {
+      trainingPanelRef.current.scrollTop = 0;
+      trainingPanelRef.current.focus({ preventScroll: true });
+    }
   }, [activeStep?.id, businessDialogOpen]);
 
   useEffect(() => {
@@ -208,7 +235,8 @@ export function DemoCenter() {
       if (disposed || typeof document === "undefined") return;
       target = document.querySelector<HTMLElement>(`[data-training-id="${CSS.escape(activeStep.target)}"]`);
       if (target && target.getClientRects().length) {
-        setTargetRect(target.getBoundingClientRect());
+        const next = target.getBoundingClientRect();
+        setTargetRect((previous) => previous && previous.left === next.left && previous.top === next.top && previous.width === next.width && previous.height === next.height ? previous : next);
         setTargetMissing(false);
         window.clearTimeout(missingTimer);
       } else {
@@ -304,7 +332,7 @@ export function DemoCenter() {
   };
 
   const pauseMission = async () => {
-    if (activeGuide) { setActiveGuide(null); stopAudio(); lastFocusRef.current?.focus(); return; }
+    if (activeGuide) { setActiveGuide(null); stopAudio(); return; }
     if (!activeRun) return;
     setBusy(true);
     try {
@@ -329,7 +357,7 @@ export function DemoCenter() {
   };
 
   const verifyStep = async (skipped = false) => {
-    if (activeGuide) { setActiveGuide(null); stopAudio(); lastFocusRef.current?.focus(); return; }
+    if (activeGuide) { setActiveGuide(null); stopAudio(); return; }
     if (!activeRun || !missionStep) return;
     setBusy(true); setError("");
     try {
@@ -384,7 +412,7 @@ export function DemoCenter() {
   };
 
   const panelOnLeft = Boolean(targetRect && typeof window !== "undefined" && targetRect.left + (targetRect.width / 2) > window.innerWidth / 2);
-  const unresolvedTargetMissing = targetMissing && activeStep?.kind !== "action";
+  const unresolvedTargetMissing = targetMissing && activeStep?.kind !== "action" && !activeGuide;
   const configuredNarrationProvider = status?.narration.provider;
   const narrationProvider = activeNarrationProvider ?? (configuredNarrationProvider === "OpenAI fallback" ? "OpenAI" : configuredNarrationProvider);
   const narrationVoice = activeNarrationVoice ?? status?.narration.voice;
@@ -407,7 +435,8 @@ export function DemoCenter() {
       ref={trainingPanelRef}
       className={`fixed bottom-3 z-[70] max-h-[45vh] w-[min(430px,calc(100vw-1.5rem))] overflow-y-auto rounded-lg border border-border bg-card shadow-2xl sm:max-h-[calc(100vh-1.5rem)] ${panelOnLeft ? "left-3" : "right-3"}`}
       role="dialog"
-      aria-modal="true"
+      aria-modal="false"
+      tabIndex={-1}
       aria-labelledby="training-step-title"
       aria-describedby="training-step-caption"
     >
@@ -437,6 +466,7 @@ export function DemoCenter() {
             <p>Verification checks the saved practice record.</p>
           </div>}
         </>}
+        {activeGuide && targetMissing && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">The page highlight is unavailable. You can still read this guide, retry the highlight, or close it to continue.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void toggleVoice()} aria-label={voiceEnabled ? "Mute narration" : "Turn on narration"}>
             {voiceEnabled ? <Volume2 className="mr-1.5 h-4 w-4" /> : <VolumeX className="mr-1.5 h-4 w-4" />}{voiceEnabled ? "Voice on" : "Voice off"}
@@ -457,14 +487,14 @@ export function DemoCenter() {
             {mission && <Button variant="ghost" size="sm" onClick={() => void restartMission()} disabled={busy}><RotateCcw className="mr-1 h-3.5 w-3.5" />Restart</Button>}
           </div>
           <div className="flex gap-1">
-            {unresolvedTargetMissing && <Button variant="outline" size="sm" onClick={retryTarget}>Retry</Button>}
+            {targetMissing && <Button variant="outline" size="sm" onClick={retryTarget}>Retry</Button>}
             {mission && <Button variant="ghost" size="sm" onClick={() => void verifyStep(true)} disabled={busy}><SkipForward className="mr-1 h-3.5 w-3.5" />Skip</Button>}
             <Button size="sm" onClick={() => void verifyStep(unresolvedTargetMissing)} disabled={busy}>
               {busy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}{activeGuide ? "Close guide" : unresolvedTargetMissing ? "Skip safely" : activeRun && mission && activeRun.currentStep === mission.steps.length - 1 ? activeStep.kind === "action" ? "Verify & complete" : "Complete mission" : activeStep.kind === "action" ? "Verify & continue" : "Next"}<ChevronRight className="ml-1 h-3.5 w-3.5" />
             </Button>
           </div>
         </div>
-        <p className="text-[11px] text-muted-foreground">Keyboard: Esc pauses · Alt + Left goes back</p>
+        <p className="text-[11px] text-muted-foreground">{activeGuide ? "Keyboard: Esc closes the guide and returns to Page Guide" : "Keyboard: Esc pauses · Alt + Left goes back"}</p>
       </div>
     </aside>
   </>, document.body) : null;
@@ -529,7 +559,7 @@ export function DemoCenter() {
     </Dialog>
 
     {!activeStep && currentGuide && <div className="fixed bottom-4 left-4 z-30 lg:left-[17rem]">
-      <Button type="button" variant="outline" className="rounded-full bg-background/95 shadow-lg backdrop-blur" onClick={openPageGuide} aria-label={`Open ${currentGuide.name} page guide`}>
+      <Button ref={pageGuideTriggerRef} type="button" variant="outline" className="rounded-full bg-background/95 shadow-lg backdrop-blur" onClick={openPageGuide} aria-label={`Open ${currentGuide.name} page guide`}>
         <HelpCircle className="mr-2 h-4 w-4 text-primary" />Page Guide
       </Button>
     </div>}

@@ -18,6 +18,7 @@ import { domainRoute } from "../lib/domain-http";
 import { convertLead } from "../lib/conversions";
 import { assertRevision, DomainError } from "../lib/operations-rules";
 import { assertOwnedFile } from "../lib/file-store";
+import { requireEditRevision } from "../lib/edit-preconditions";
 
 const router: IRouter = Router();
 
@@ -82,6 +83,7 @@ router.patch(
   "/leads/:id",
   domainRoute(async (req, res) => {
     const params = UpdateLeadParams.parse(req.params);
+    requireEditRevision(req.body.revision);
     const parsed = UpdateLeadBody.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.message });

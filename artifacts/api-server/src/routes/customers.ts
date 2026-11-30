@@ -132,6 +132,21 @@ router.post(
     res.status(201).json(row);
   }),
 );
+router.patch("/customers/:id/sites/:siteId", domainRoute(async (req, res) => {
+  const { expectedUpdatedAt, ...data } = parse(siteInput.extend({ expectedUpdatedAt: z.string().min(1) }), req.body);
+  const result = await db.transaction(async tx => {
+    const [customer] = await tx.select().from(customersTable).where(eq(customersTable.id, id(req))).for("share");
+    if (!customer || customer.mergedIntoId) throw new DomainError(404, "Active customer not found.");
+    const [current] = await tx.select().from(customerSitesTable).where(eq(customerSitesTable.id, String(req.params.siteId))).for("update");
+    if (!current || current.customerId !== customer.id) throw new DomainError(404, "Project location not found for this customer.");
+    if (current.updatedAt !== expectedUpdatedAt) throw new DomainError(409, "This location changed. Close and reload it before reviewing your correction.");
+    const now = new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1)).toISOString();
+    const [updated] = await tx.update(customerSitesTable).set({ ...data, updatedAt: now }).where(eq(customerSitesTable.id, current.id)).returning();
+    await tx.insert(auditEventsTable).values({ id: randomUUID(), actorUserId: req.auth!.userId, action: "customer.site_corrected", entityType: "customer_site", entityId: current.id, details: { customerId: customer.id, before: current, after: updated }, createdAt: now });
+    return updated;
+  });
+  res.json(result);
+}));
 router.post(
   "/customers/:id/merge",
   requireOwner,

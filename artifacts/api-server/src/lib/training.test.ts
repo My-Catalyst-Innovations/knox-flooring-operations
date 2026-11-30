@@ -4,11 +4,28 @@ import { hasMeasuredRoom, practiceCustomerName, trainingPracticeAccess } from ".
 
 describe("training manifest", () => {
   it("covers every primary application page with contextual help", () => {
-    expect(PAGE_GUIDES).toHaveLength(20);
+    expect(PAGE_GUIDES).toHaveLength(29);
     expect(PAGE_GUIDES.map((guide) => guide.key)).toEqual(expect.arrayContaining([
       "dashboard", "ai-operations", "leads", "pipeline", "estimator", "proposals", "jobs", "schedule", "calendar", "tasks",
       "materials", "inventory", "invoices", "commissions", "sales", "customers", "reports", "settings", "integration-health", "demo-outbox",
+      "suppliers", "legacy-history", "active-job-imports", "open-po-imports", "messages", "warehouse-bins", "physical-pieces", "purchase-orders", "customer-detail",
     ]));
+  });
+
+  it("registers distinct warehouse and customer-detail help with allowlisted narration", () => {
+    expect(new Set(PAGE_GUIDES.map((guide) => guide.key)).size).toBe(PAGE_GUIDES.length);
+    expect(new Set(PAGE_GUIDES.map((guide) => guide.route)).size).toBe(PAGE_GUIDES.length);
+    for (const guide of PAGE_GUIDES) {
+      expect(findTrainingStep(`guide-${guide.key}`)?.step.narration).toBe(guide.narration);
+    }
+    for (const key of ["warehouse-bins", "physical-pieces", "purchase-orders", "customer-detail"]) {
+      const guide = PAGE_GUIDES.find((candidate) => candidate.key === key)!;
+      expect(guide.target).not.toMatch(/^nav-/);
+      expect(guide.summary.length).toBeGreaterThan(100);
+    }
+    expect(PAGE_GUIDES.find((guide) => guide.key === "customer-detail")?.route).toBe("/customers/:customerId");
+    expect(PAGE_GUIDES.find((guide) => guide.key === "pipeline")?.summary).toContain("Sales, Preparation, Installation, and Closeout");
+    expect(findTrainingStep("executive-pipeline")?.step.narration).toContain("installation and closeout");
   });
 
   it("defines five restartable missions with unique, allowlisted narration", () => {

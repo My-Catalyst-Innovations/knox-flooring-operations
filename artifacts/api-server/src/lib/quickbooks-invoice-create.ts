@@ -43,13 +43,17 @@ export const invoiceCreateAttempt = z.object({
 });
 type CreateAttempt = z.infer<typeof invoiceCreateAttempt>;
 
+export function invoiceCreateRequestId(company: { realmId: string; environment: string }, invoiceId: string) {
+  const hash = createHash("sha256").update(JSON.stringify([company.environment, company.realmId, invoiceId])).digest("hex");
+  return `cwinv-${hash.slice(0, 44)}`;
+}
+
 export function prepareQuickBooksInvoiceCreate(
   company: { realmId: string; environment: string },
   invoiceId: string,
   invoice: Omit<QuickBooksInvoiceDocument, "PrivateNote"> & { PrivateNote?: string },
 ): CreateAttempt {
-  const hash = createHash("sha256").update(JSON.stringify([company.environment, company.realmId, invoiceId])).digest("hex");
-  const requestId = `cwinv-${hash.slice(0, 44)}`;
+  const requestId = invoiceCreateRequestId(company, invoiceId);
   const marker = `Catalyst Works invoice ${requestId}`;
   const privateNote = invoice.PrivateNote ? `${invoice.PrivateNote}\n\n${marker}` : marker;
   if (privateNote.length > 4000) throw new Error("Shorten the invoice note before exporting it to QuickBooks.");

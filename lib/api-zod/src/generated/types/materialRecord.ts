@@ -9,6 +9,8 @@ import type { FlooringType } from './flooringType';
 import type { MaterialStatusBadge } from './materialStatusBadge';
 
 export interface MaterialRecord {
+  /** Opaque material and job snapshot fingerprint used to reject stale delivery edits. */
+  fingerprint: string;
   id: string;
   jobId: string;
   jobNumber: string;

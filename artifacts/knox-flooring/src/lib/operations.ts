@@ -6,7 +6,7 @@ import type { Job } from "@/lib/types";
 import { businessDate } from "@/lib/reporting";
 
 export interface Customer { id: string; name: string; email: string; phone: string; notes: string; revision: number; mergedIntoId?: string | null }
-export interface CustomerSite { id: string; customerId: string; label: string; address: string; city: string; state: string; zip: string }
+export interface CustomerSite { id: string; customerId: string; label: string; address: string; city: string; state: string; zip: string; updatedAt?: string }
 export interface Crew { id: string; name: string; active: boolean; timezone: string; size: number | null; dailyCapacityHours: number | null; workingDays: number[]; unavailableDates: string[]; revision: number }
 export interface Booking { id: string; crewId: string; jobId: string; startAt: string; endAt: string; plannedLaborHours: number; status: string; notes: string; revision: number; taskId?: string; calendarSyncStatus?: string; calendarSyncError?: string | null; outlookSyncStatus?: "synced" | "error" | "pending"; outlookSyncError?: string | null }
 export interface StockSummary { productId: string; onHand: number; reserved: number; available: number; reorderPoint: number | null; status: string }

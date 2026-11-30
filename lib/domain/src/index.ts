@@ -11,5 +11,7 @@ export * from "./active-job-import";
 export * from "./integration-entry";
 export * from "./bill-receipt-coverage";
 export * from "./coverage-rounding";
+export * from "./proposal-deposit";
 export * from "./stock-return-plan";
 export * from "./inventory-accounting-case";
+export * from "./business-summary";

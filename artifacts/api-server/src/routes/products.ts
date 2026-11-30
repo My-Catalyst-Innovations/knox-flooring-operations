@@ -19,6 +19,7 @@ import { stripNulls } from "../lib/strip-nulls";
 import { queueQuickBooksReview, quickBooksReviewRow } from "../lib/quickbooks-queue";
 import { catalogKey, catalogSkuLock, planCatalogImport } from "../lib/catalog-import";
 import { assertOwnedFile, externalImageUrl } from "../lib/file-store";
+import { acquisitionCostSlice, normalizeInventoryUnitCost } from "../lib/inventory-costing";
 
 const router: IRouter = Router();
 const importCsv = z.string().min(1).max(catalogImportMaxBytes).refine((value) => Buffer.byteLength(value, "utf8") <= catalogImportMaxBytes);
@@ -84,17 +85,22 @@ router.post("/products/catalog-import", requireRole("owner", "operations"), doma
       balances: balances.length ? balances : [{ warehouseId: null, quantity: 0 }],
     }));
     const saved = await tx.insert(productsTable).values(entries.map(({ product }) => product)).returning();
-    await tx.insert(inventoryMovementsTable).values(entries.flatMap(({ product, balances }) => balances.map(({ warehouseId, quantity }) => ({
-      id: randomUUID(),
+    await tx.insert(inventoryMovementsTable).values(entries.flatMap(({ product, balances }) => balances.map(({ warehouseId, quantity }) => {
+      const movementId = randomUUID();
+      const unitCost = normalizeInventoryUnitCost(String(product.cost));
+      return {
+      id: movementId,
       productId: product.id,
       warehouseId,
       kind: "opening",
       quantity,
-      reason: "Opening balance from catalog import",
+      acquisitionUnitCost: quantity > 0 ? unitCost : null,
+      costAllocations: quantity > 0 ? [{ ...acquisitionCostSlice(movementId, quantity, unitCost, now, "reviewed_opening"), layerId: `${movementId}:0` }] : null,
+      reason: `Reviewed opening balance from catalog import; approved unit_cost; preview ${previewKey}`,
       actorUserId: req.auth!.userId,
       idempotencyKey: `opening:${product.id}:${warehouseId ?? "unassigned"}`,
       createdAt: now,
-    }))));
+    }; })));
     await tx.insert(quickbooksSyncJobsTable).values(saved.map((product) => quickBooksReviewRow(
       "item", product.id, "create", stripNulls(product), ["An approved QuickBooks income account is required"], now,
     )));

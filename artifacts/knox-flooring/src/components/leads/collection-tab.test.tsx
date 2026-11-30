@@ -1,0 +1,50 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CollectionTab } from "./collection-tab";
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+it("creates a task with completed false and preserves other records", async () => {
+  const save = vi.fn().mockResolvedValue(undefined);
+  render(<CollectionTab addLabel="Add Task" emptyLabel="No tasks" items={[]} titleKey="title" fields={[{key:"title", label:"Task", required:true}]} defaults={{completed:false} as any} onSave={save} />);
+  fireEvent.click(screen.getByRole("button", {name:"Add Task"}));
+  fireEvent.change(screen.getByLabelText("Task *"), {target:{value:"Confirm site access"}});
+  fireEvent.click(screen.getAllByRole("button", {name:"Add Task"}).at(-1)!);
+  await waitFor(() => expect(save).toHaveBeenCalledWith([expect.objectContaining({title:"Confirm site access", completed:false})]));
+});
+it("edits a sample in place with original identity and uses the loaded save version after refetch", async () => {
+  const originalSave=vi.fn().mockResolvedValue(undefined), refreshedSave=vi.fn();
+  const sample={id:"sample-1", createdAt:"2026-11-30T12:00:00Z", productName:"Oak", notes:"Checked out"};
+  const props={addLabel:"Add Sample", emptyLabel:"None", items:[sample], titleKey:"productName" as const, editable:true, fields:[{key:"productName",label:"Product",required:true},{key:"notes",label:"Notes"}],onSave:originalSave};
+  const {rerender}=render(<CollectionTab {...props} />);
+  fireEvent.click(screen.getByRole("button",{name:"Edit Oak"}));
+  fireEvent.change(screen.getByLabelText("Notes"),{target:{value:"Returned intact"}});
+  rerender(<CollectionTab {...props} onSave={refreshedSave} items={[{...sample,notes:"Newer remote note"}]} />);
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  await waitFor(()=>expect(originalSave).toHaveBeenCalledWith([{...sample,notes:"Returned intact"}]));
+  expect(refreshedSave).not.toHaveBeenCalled();
+});
+it("retains a rejected sample edit and displays the actionable error", async () => {
+  const save=vi.fn().mockRejectedValue(new Error("This record changed. Reload and review before saving."));
+  render(<CollectionTab addLabel="Add Sample" emptyLabel="None" items={[{id:"s",createdAt:"2026-11-30",name:"Oak"}]} titleKey="name" editable fields={[{key:"name",label:"Name"}]} onSave={save} />);
+  fireEvent.click(screen.getByRole("button",{name:"Edit Oak"}));
+  fireEvent.change(screen.getByLabelText("Name"),{target:{value:"Returned Oak"}});
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Reload and review");
+  expect(screen.getByLabelText("Name")).toHaveValue("Returned Oak");
+});
+it("locks text, notes, and selection fields during a pending save and restores the draft after failure", async () => {
+  let rejectSave!: (reason: Error) => void;
+  const save=vi.fn(()=>new Promise<void>((_,reject)=>{rejectSave=reject;}));
+  render(<CollectionTab addLabel="Add Sample" emptyLabel="None" items={[{id:"s",createdAt:"2026-11-30",name:"Oak",notes:"Original notes",status:"Checked Out"}]} titleKey="name" editable fields={[{key:"name",label:"Name"},{key:"notes",label:"Notes",type:"textarea"},{key:"status",label:"Status",type:"select",options:["Checked Out","Returned"]}]} onSave={save} />);
+  fireEvent.click(screen.getByRole("button",{name:"Edit Oak"}));
+  fireEvent.change(screen.getByLabelText("Notes"),{target:{value:"Reviewed sample notes"}});
+  fireEvent.click(screen.getByRole("button",{name:"Save changes"}));
+  await waitFor(()=>expect(save).toHaveBeenCalledOnce());
+  for(const label of ["Name","Notes","Status"]) expect(screen.getByLabelText(label)).toBeDisabled();
+  expect(screen.getByRole("button",{name:"Cancel"})).toBeDisabled();
+  await act(async()=>{rejectSave(new Error("Connection interrupted. Try again."));});
+  expect(await screen.findByRole("alert")).toHaveTextContent("Try again");
+  for(const label of ["Name","Notes","Status"]) expect(screen.getByLabelText(label)).toBeEnabled();
+  expect(screen.getByLabelText("Notes")).toHaveValue("Reviewed sample notes");
+});

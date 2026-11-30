@@ -42,7 +42,7 @@ import {
   PenLine,
   ArrowRight,
 } from "lucide-react";
-import { invoiceBalance } from "@/lib/invoices";
+import { invoiceCollectionSummary, invoiceBalance } from "@/lib/invoices";
 import { stageProgressPct } from "@/lib/stages";
 import {
   money,
@@ -577,7 +577,7 @@ function InvoicesTab({
         <div
           className={`text-2xl font-bold ${outstanding > 0 ? "text-foreground" : "text-green-600"}`}
         >
-          {outstanding > 0 ? money(outstanding) : "Paid in full"}
+          {outstanding > 0 ? money(outstanding) : invoiceCollectionSummary(invoices)}
         </div>
       </div>
 

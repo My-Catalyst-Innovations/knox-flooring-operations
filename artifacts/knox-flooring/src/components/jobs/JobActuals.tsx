@@ -32,7 +32,7 @@ import { formatStageDate } from "@/lib/stages";
 import type { Job, Product, LaborEntry, MaterialUsage } from "@/lib/types";
 import { JobAccounting } from "./JobAccounting";
 
-const today = () => new Date().toLocaleDateString("en-CA");
+const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 const blankLabor = () => ({
   date: today(),
   crewId: "",
@@ -102,6 +102,7 @@ export function JobActuals({
     estLaborHours: job.estLaborHours,
     materialEstimate: job.materialEstimate,
   });
+  const estimateRevision = useRef(job.revision);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const consumptionKey = useRef({ payload: "", key: "" });
@@ -136,6 +137,7 @@ export function JobActuals({
     }
   };
   const open = (next: typeof dialog) => {
+    if (next === "estimate") estimateRevision.current = job.revision;
     setError("");
     setDialog(next);
     if (next === "estimate")
@@ -735,7 +737,7 @@ export function JobActuals({
               onSubmit={(e) => {
                 e.preventDefault();
                 void run(
-                  () => updateJob(job.id, estimate),
+                  () => updateJob(job.id, { ...estimate, revision: estimateRevision.current }),
                   "Estimates updated",
                   true,
                 );

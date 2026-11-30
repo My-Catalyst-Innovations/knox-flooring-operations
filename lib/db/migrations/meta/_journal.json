@@ -225,6 +225,13 @@
       "when": 1795493353832,
       "tag": "0031_vendor_bill_receipt_allocations",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796061600000,
+      "tag": "0032_reviewed_opening_cost",
+      "breakpoints": true
     }
   ]
 }

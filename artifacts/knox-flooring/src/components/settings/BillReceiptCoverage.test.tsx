@@ -719,6 +719,15 @@ it("does not expose a provider review when the returned company scope is missing
   expect(screen.queryByLabelText("Bill line 1")).not.toBeInTheDocument();
   expect(screen.getByText("Private originals for bill-a")).toBeVisible();
 });
+it("accepts verified realm, connection and environment when the display name is unavailable", async () => {
+  saved.mode="quickbooks_verified";
+  options.mode="quickbooks_verified";
+  options.company={connectionId:"connection-a",realmId:"9341458634589489",environment:"sandbox",companyName:""};
+  render(<BillReceiptCoverage billId="bill-a" onClose={vi.fn()} />);
+  expect(await screen.findByLabelText("Bill line 1")).toBeVisible();
+  expect(screen.getByText(/Company 9341458634589489 \(name unavailable\)/)).toBeVisible();
+  expect(screen.queryByText(/accounting scope could not be verified/)).not.toBeInTheDocument();
+});
 it("does not offer equal-priced receipt stock from a different supplier", async () => {
   options.receipts.push({
     ...receipt,

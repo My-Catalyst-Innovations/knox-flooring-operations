@@ -46,6 +46,6 @@ export interface JobUpdate {
   customerId?: string | null;
   siteId?: string | null;
   /** @minimum 1 */
-  revision?: number;
+  revision: number;
   completionChecklist?: JobUpdateCompletionChecklist;
 }

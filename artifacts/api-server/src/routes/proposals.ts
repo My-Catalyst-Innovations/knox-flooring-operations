@@ -32,6 +32,7 @@ import { presentCutoverInvoice } from "../lib/job-cutover-invoices";
 import { domainRoute } from "../lib/domain-http";
 import { ensureCustomer, validateCustomerLinks } from "../lib/estimate-service";
 import { assertRevision, DomainError } from "../lib/operations-rules";
+import { proposalDepositError } from "@workspace/domain";
 
 const router: IRouter = Router();
 
@@ -81,6 +82,8 @@ router.post(
       return;
     }
 
+    const depositError = proposalDepositError({ depositType: parsed.data.depositType ?? "none", depositValue: parsed.data.depositValue ?? 0, estimatedPrice: parsed.data.estimatedPrice });
+    if (depositError) throw new DomainError(400, depositError);
     const now = new Date().toISOString();
     const values: ProposalInsert = {
       ...parsed.data,
@@ -113,7 +116,7 @@ router.patch(
   "/proposals/:id",
   domainRoute(async (req, res) => {
     const params = UpdateProposalParams.parse(req.params);
-    const parsed = UpdateProposalBody.safeParse(req.body);
+    const parsed = UpdateProposalBody.strict().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.message });
       return;
@@ -127,6 +130,8 @@ router.patch(
         .for("update");
       if (!current) throw new DomainError(404, "Proposal not found");
       assertRevision(current.revision, revision);
+      const depositError = proposalDepositError({ ...current, ...data });
+      if (depositError) throw new DomainError(400, depositError);
       if (["Accepted", "Declined"].includes(current.status))
         throw new DomainError(
           409,

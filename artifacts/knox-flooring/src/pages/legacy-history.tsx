@@ -63,7 +63,7 @@ export default function LegacyHistory() {
     if (selectedId) void detail.refetch();
   }
   return (
-    <div className="space-y-5">
+    <div data-training-id="legacy-history-overview" className="space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">History archive</h1>

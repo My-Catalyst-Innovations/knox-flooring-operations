@@ -200,7 +200,7 @@ export async function installationMaterialMessages(
                 code: "materials_unconfirmed",
                 message:
                   "Material receipt and condition have not been confirmed.",
-                href: "/materials",
+                href: `/materials?jobId=${encodeURIComponent(jobId)}`,
               },
               ...issues,
             ],
@@ -235,7 +235,7 @@ export async function jobReadiness(
       blockers.push({
         code: "booking_required",
         message: "Confirm a dated crew booking before scheduling installation.",
-        href: "/schedule",
+        href: `/calendar?create=1&jobId=${encodeURIComponent(jobId)}`,
       });
     const materialMessages = await installationMaterialMessages(tx, [jobId]);
     (policy?.requireReceivedMaterials ? blockers : warnings).push(

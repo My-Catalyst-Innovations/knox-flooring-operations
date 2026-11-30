@@ -1,0 +1,20 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { DashboardCharts } from "./DashboardCharts";
+const fixture = vi.hoisted(() => ({ data: [{ jobId: "j1", status: "Confirmed", startAt: "2026-12-03T14:00:00Z", endAt: "2026-12-03T16:00:00Z" }] as unknown[] | undefined, isError: false }));
+vi.mock("@/hooks/use-store", () => ({ useStore: () => ({ jobs: [{ id: "j1", status: "Approved", flooringType: "LVP", crewAssigned: "Crew A", estRevenue: 2500, materialEstimate: 816, laborEstimate: 600, forecastOtherCost: 84, estGrossProfit: 1000 }], leads: [] }) }));
+vi.mock("@/lib/operations", () => ({ useOperation: () => fixture }));
+vi.mock("@/components/jobs/UnreconciledReportNotice", () => ({ UnreconciledReportNotice: () => null }));
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+it("renders a confirmed booking start even when the job has no estimated start date", () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-30T14:00:00Z"));
+  const view = render(<DashboardCharts />);
+  expect(screen.getByText(/Confirmed installation starts in the next seven days · 1 total/)).toBeInTheDocument();
+  expect(screen.queryByText("Nothing scheduled")).not.toBeInTheDocument();
+  fixture.data = undefined; fixture.isError = true;
+  view.rerender(<DashboardCharts />);
+  expect(screen.getByText("Unable to load installation bookings")).toBeInTheDocument();
+  expect(screen.queryByText("No confirmed installation starts")).not.toBeInTheDocument();
+});

@@ -224,6 +224,9 @@ export interface JobMaterialUpdate {
   productId?: string | null;
 }
 
+/**
+ * Operational worker classification, including the canonical QuickBooks classification retained after accounting review.
+ */
 export type LaborEntryWorkerType = typeof LaborEntryWorkerType[keyof typeof LaborEntryWorkerType];
 
 
@@ -231,6 +234,8 @@ export const LaborEntryWorkerType = {
   unmapped: 'unmapped',
   employee: 'employee',
   contractor: 'contractor',
+  Employee: 'Employee',
+  Vendor: 'Vendor',
 } as const;
 
 export interface LaborEntry {
@@ -238,6 +243,7 @@ export interface LaborEntry {
   jobId: string;
   date: string;
   crew: string;
+  /** Operational worker classification, including the canonical QuickBooks classification retained after accounting review. */
   workerType: LaborEntryWorkerType;
   workerExternalId?: string;
   hourlyCost: number;
@@ -604,11 +610,13 @@ export interface JobUpdate {
   customerId?: string | null;
   siteId?: string | null;
   /** @minimum 1 */
-  revision?: number;
+  revision: number;
   completionChecklist?: JobUpdateCompletionChecklist;
 }
 
 export interface MaterialRecord {
+  /** Opaque material and job snapshot fingerprint used to reject stale delivery edits. */
+  fingerprint: string;
   id: string;
   jobId: string;
   jobNumber: string;
@@ -1008,6 +1016,8 @@ export interface InvoiceInput {
 }
 
 export interface InvoiceUpdate {
+  /** Exact updatedAt token from the invoice version opened for editing. */
+  expectedUpdatedAt: string;
   customerName?: string;
   lineItems?: InvoiceLineItem[];
   depositAmount?: number;
@@ -1207,7 +1217,7 @@ export interface LeadUpdate {
   customerId?: string | null;
   siteId?: string | null;
   /** @minimum 1 */
-  revision?: number;
+  revision: number;
 }
 
 export type SettingsEstimatePolicy = { [key: string]: unknown } | null;
@@ -1588,6 +1598,7 @@ export interface CustomerSite {
   state: string;
   zip: string;
   createdAt: string;
+  /** Edit version; send this exact value as expectedUpdatedAt when correcting the location */
   updatedAt: string;
 }
 
@@ -2014,6 +2025,13 @@ export interface DraftConversion {
 }
 
 export interface MaterialReadinessInput {
+  /** Fingerprint from the material read when editing began; null only when creating the first readiness record. */
+  expectedFingerprint: string | null;
+  /**
+     * Required when creating the first readiness record, to reject confirmation against changed job requirements.
+     * @minimum 1
+     */
+  jobRevision?: number;
   received?: boolean;
   damaged?: boolean;
   missingItems?: string;
@@ -2082,6 +2100,28 @@ export type CreateCustomerSiteBody = {
   city?: string;
   state?: string;
   zip?: string;
+};
+
+export type UpdateCustomerSiteBody = {
+  /** @maxLength 200 */
+  label?: string;
+  /**
+     * Nonblank street address; surrounding whitespace is trimmed
+     * @minLength 1
+     * @maxLength 500
+     */
+  address: string;
+  /** @maxLength 100 */
+  city?: string;
+  /** @maxLength 100 */
+  state?: string;
+  /** @maxLength 30 */
+  zip?: string;
+  /**
+     * Exact updatedAt value from the location originally opened for editing
+     * @minLength 1
+     */
+  expectedUpdatedAt: string;
 };
 
 export type MergeCustomerBody = {
