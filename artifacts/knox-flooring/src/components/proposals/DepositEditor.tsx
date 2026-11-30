@@ -4,13 +4,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Proposal } from "@/lib/types";
 
-export function DepositEditor({ proposal, disabled, onSave }: { proposal: Proposal; disabled: boolean; onSave: (patch: Partial<Proposal>) => Promise<unknown> }) {
+export type DepositEditState = { dirty: boolean; busy: boolean };
+export function DepositEditor({ proposal, disabled, onSave, onEditStateChange }: { proposal: Proposal; disabled: boolean; onSave: (patch: Partial<Proposal>) => Promise<unknown>; onEditStateChange?: (state: DepositEditState) => void }) {
   const [type,setType]=useState(proposal.depositType);
   const [value,setValue]=useState(String(proposal.depositValue));
   const [revision,setRevision]=useState(proposal.revision);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const [dirty,setDirty]=useState(false);
+  useEffect(()=>{ onEditStateChange?.({ dirty, busy }); },[dirty,busy,onEditStateChange]);
   useEffect(()=>{
     // Refetches may update an untouched editor, but cannot bless an older draft
     // with a newer revision or replace the estimator's unsaved changes.

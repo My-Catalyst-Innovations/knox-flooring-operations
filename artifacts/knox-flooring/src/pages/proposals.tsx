@@ -1,9 +1,10 @@
-import { DepositEditor } from "@/components/proposals/DepositEditor";
+import { DepositEditor, type DepositEditState } from "@/components/proposals/DepositEditor";
 import { DataBoundary } from "@/components/layout/DataBoundary";
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { useCommunications, useStore } from "@/hooks/use-store";
 import { useToast } from "@/hooks/use-toast";
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { Card, CardContent, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -114,7 +115,24 @@ export default function Proposals() {
 
   const [selectedQuery, setSelectedQuery] = useUrlState<string>("proposal", "");
   const selectedId = selectedQuery || null;
-  const setSelectedId = (id: string | null) => setSelectedQuery(id ?? "");
+  const [depositEdit, setDepositEdit] = useState<DepositEditState & { proposalId: string | null }>({ proposalId: null, dirty: false, busy: false });
+  const activeDepositEdit = depositEdit.proposalId === selectedId ? depositEdit : { dirty: false, busy: false };
+  const depositEditRef = useRef<DepositEditState>(activeDepositEdit);
+  depositEditRef.current = activeDepositEdit;
+  const canLeaveDeposit = useCallback(() => !depositEditRef.current.busy && (!depositEditRef.current.dirty || window.confirm("Discard your unsaved deposit changes?")), []);
+  const confirmDepositDiscard = useUnsavedChanges(activeDepositEdit.dirty || activeDepositEdit.busy, canLeaveDeposit);
+  const onDepositEditStateChange = useCallback((state: DepositEditState) => {
+    depositEditRef.current = state;
+    setDepositEdit({ proposalId: selectedId, ...state });
+  }, [selectedId]);
+  const setSelectedId = (id: string | null) => {
+    if (id === selectedId || !confirmDepositDiscard()) return;
+    // Clear the guard synchronously after confirmation so the query navigation
+    // for this same close/switch cannot ask a second time.
+    depositEditRef.current = { dirty: false, busy: false };
+    setDepositEdit({ proposalId: id, dirty: false, busy: false });
+    setSelectedQuery(id ?? "");
+  };
   const [search, setSearch] = useUrlState<string>("q", "");
   const [status, setStatus] = useUrlState<string>("status", "All");
   const query = useQueryControls();
@@ -322,7 +340,7 @@ export default function Proposals() {
       </div>
 
       <Dialog open={!!selected} onOpenChange={(o) => !o && setSelectedId(null)}>
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto" aria-describedby={undefined}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto" aria-describedby={undefined} closeDisabled={activeDepositEdit.busy}>
           {selected && (
             <>
               <DialogHeader>
@@ -419,7 +437,8 @@ export default function Proposals() {
                 <h3 className="font-semibold flex items-center gap-2">
                   <Wallet className="w-4 h-4 text-primary" /> Deposit & Payment Terms
                 </h3>
-                <DepositEditor key={selected.id} proposal={selected} disabled={isLocked(selected.status)} onSave={patch => updateProposal(selected.id, patch)} />
+                <DepositEditor key={selected.id} proposal={selected} disabled={isLocked(selected.status)} onSave={patch => updateProposal(selected.id, patch)} onEditStateChange={onDepositEditStateChange} />
+                {activeDepositEdit.busy && <p role="status" className="text-sm text-muted-foreground">Saving deposit. Keep this proposal open until the save finishes.</p>}
                 <div className="space-y-1">
                   <Label className="text-xs">Payment Terms</Label>
                   <SelectOrOther

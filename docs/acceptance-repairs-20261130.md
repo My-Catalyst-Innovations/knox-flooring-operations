@@ -37,3 +37,9 @@ Detailed local evidence is in the adjacent acceptance verification documents. Fi
 - Repeat the affected cases on the identified deployed build. Keep the private checklist's history and concurrent tester observations intact.
 - Reproduce scanned-invoice OCR with the original failing document. No tolerance relaxation or guessed accounting values is included here.
 - Remaining blocked acceptance needs dedicated hosted role accounts and a second company, reachable isolated practice, approved sandbox/accounting mappings, selected Microsoft test resources, protected AI/voice test configuration, and actual iPhone/scanner/printer checks. Existing verified provider evidence should be reused rather than repeated unnecessarily.
+
+## Deposit draft protection follow-up
+
+An explicit deposit Save now protects unfinished work when closing, switching proposals, following links, or using supported browser navigation. Closing is disabled while the request is pending; successful saves clear the guard. Eight new page regressions cover canceled/confirmed discard, proposal switching, pending-save protection, saved closure, route/query navigation and reload. Together with existing estimator, task, site, collection and deposit checks, all 27 focused tests and frontend types passed. Actual iPhone/browser behavior still requires device acceptance.
+
+The main repair commit 31d1cd4 passed exact-head Linux CI 46474652059, including native authentication, isolated company provisioning, real PostgreSQL release checks and release/recovery container verification. The follow-up commit requires its own exact-head CI result.
