@@ -11,7 +11,6 @@ import {
   inventoryReservationsTable,
   inventoryTransfersTable,
   materialUsageTable,
-  supplierProductAliasesTable,
   warehousesTable,
   type InventoryCostSlice,
 } from "@workspace/db";
@@ -31,6 +30,7 @@ import {
   withdrawStockCosts,
 } from "../lib/inventory-costing";
 import { requireRole } from "../middlewares/auth";
+import { productIdForCode } from "../lib/inventory-product-code";
 import {
   assertBinWithdrawal,
   ensureOpeningMovement,
@@ -114,29 +114,7 @@ async function verifyProductLabel(
   productId: string,
   labelCode: string,
 ) {
-  const normalized = labelCode.toLowerCase();
-  const { rows } = await reader.execute<{ productId: string }>(sql`
-    SELECT ${productsTable.id} AS "productId"
-    FROM ${productsTable}
-    WHERE lower(btrim(${productsTable.sku})) = ${normalized}
-    UNION
-    SELECT ${supplierProductAliasesTable.productId}
-    FROM ${supplierProductAliasesTable}
-    WHERE ${supplierProductAliasesTable.supplierSkuKey} = ${normalized}
-      OR lower(btrim(${supplierProductAliasesTable.manufacturerPartNumber})) = ${normalized}
-    LIMIT 2
-  `);
-  if (rows.length > 1)
-    throw new DomainError(
-      409,
-      "This label matches multiple products. Use the unique internal SKU or correct the catalog mapping.",
-    );
-  if (!rows.length)
-    throw new DomainError(
-      409,
-      "This label has no catalog match. Check the code and supplier mapping.",
-    );
-  if (rows[0].productId !== productId)
+  if (await productIdForCode(reader, labelCode) !== productId)
     throw new DomainError(
       409,
       "This label belongs to a different product. Check the stock before recording the issue.",

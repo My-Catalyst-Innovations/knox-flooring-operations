@@ -60,3 +60,37 @@ it("does not submit invalid or oversized barcode content", async () => {
   act(() => decoded({ getText: () => "TOO-LONG-BARCODE" }, undefined, { stop: fixture.stop }));
   expect(scan).not.toHaveBeenCalled();
 });
+
+it("can retry a denied camera without closing the workflow", async () => {
+  fixture.decode.mockRejectedValueOnce(new DOMException("Denied", "NotAllowedError"));
+  render(<CameraScanButton onScan={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Scan with camera" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("website settings");
+  fireEvent.click(screen.getByRole("button", { name: "Try camera again" }));
+  await waitFor(() => expect(fixture.decode).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+});
+
+it("releases the camera when the phone leaves the page and requires an explicit restart", async () => {
+  const scan = vi.fn();
+  render(<CameraScanButton onScan={scan} />);
+  fireEvent.click(screen.getByRole("button", { name: "Scan with camera" }));
+  await waitFor(() => expect(fixture.decode).toHaveBeenCalledOnce());
+  const decoded = fixture.decode.mock.calls[0][2];
+  fireEvent(window, new Event("pagehide"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(fixture.stop).toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent("Camera paused");
+  act(() => decoded({ getText: () => "LATE" }, undefined, { stop: fixture.stop }));
+  expect(scan).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Scan with camera" }));
+  await waitFor(() => expect(fixture.decode).toHaveBeenCalledTimes(2));
+});
+
+it("offers manual selection when the device has no camera API", async () => {
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: undefined });
+  render(<CameraScanButton onScan={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Scan with camera" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("select the product manually");
+  expect(fixture.decode).not.toHaveBeenCalled();
+});

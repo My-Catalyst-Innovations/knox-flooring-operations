@@ -4,11 +4,11 @@ import { hasMeasuredRoom, practiceCustomerName, trainingPracticeAccess } from ".
 
 describe("training manifest", () => {
   it("covers every primary application page with contextual help", () => {
-    expect(PAGE_GUIDES).toHaveLength(29);
+    expect(PAGE_GUIDES).toHaveLength(30);
     expect(PAGE_GUIDES.map((guide) => guide.key)).toEqual(expect.arrayContaining([
       "dashboard", "ai-operations", "leads", "pipeline", "estimator", "proposals", "jobs", "schedule", "calendar", "tasks",
       "materials", "inventory", "invoices", "commissions", "sales", "customers", "reports", "settings", "integration-health", "demo-outbox",
-      "suppliers", "legacy-history", "active-job-imports", "open-po-imports", "messages", "warehouse-bins", "physical-pieces", "purchase-orders", "customer-detail",
+      "suppliers", "legacy-history", "active-job-imports", "open-po-imports", "messages", "warehouse-bins", "physical-pieces", "purchase-orders", "customer-detail", "phone-warehouse",
     ]));
   });
 
@@ -18,12 +18,13 @@ describe("training manifest", () => {
     for (const guide of PAGE_GUIDES) {
       expect(findTrainingStep(`guide-${guide.key}`)?.step.narration).toBe(guide.narration);
     }
-    for (const key of ["warehouse-bins", "physical-pieces", "purchase-orders", "customer-detail"]) {
+    for (const key of ["warehouse-bins", "physical-pieces", "purchase-orders", "customer-detail", "phone-warehouse"]) {
       const guide = PAGE_GUIDES.find((candidate) => candidate.key === key)!;
       expect(guide.target).not.toMatch(/^nav-/);
       expect(guide.summary.length).toBeGreaterThan(100);
     }
     expect(PAGE_GUIDES.find((guide) => guide.key === "customer-detail")?.route).toBe("/customers/:customerId");
+    expect(PAGE_GUIDES.find((guide) => guide.key === "phone-warehouse")).toMatchObject({ route: "/inventory/phone", role: ["owner", "operations"], target: "phone-warehouse" });
     expect(PAGE_GUIDES.find((guide) => guide.key === "pipeline")?.summary).toContain("Sales, Preparation, Installation, and Closeout");
     expect(findTrainingStep("executive-pipeline")?.step.narration).toContain("installation and closeout");
   });

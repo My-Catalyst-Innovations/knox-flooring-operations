@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "wouter";
 import { useStore } from "@/hooks/use-store";
 import { useAuth } from "@/contexts/auth";
 import { useUrlState, useQueryControls } from "@/hooks/use-url-state";
@@ -118,6 +119,7 @@ export default function Inventory() {
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div><h1 className="text-2xl font-semibold tracking-tight">Inventory</h1><p className="mt-1 text-sm text-muted-foreground">Product specifications, available stock, and movements.</p></div>
       {canWrite && <div className="flex flex-wrap gap-2">
+        <Button asChild variant="outline"><Link href="/inventory/phone">Phone Warehouse Mode</Link></Button>
         <WarehouseSetup warehouses={warehouses} />
         <CatalogImportDialog />
         <SupplierImportDialog products={products} disabled={queryState.products.isLoading || !!queryState.products.error} />
