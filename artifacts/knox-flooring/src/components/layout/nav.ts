@@ -49,6 +49,7 @@ export const utilityItems: NavItem[] = [
   { name: "Demo messages", href: "/demo-outbox", icon: Send, keywords: "outbox email sms preview", roles: ["owner", "sales"] },
 ];
 export const viewItems: NavItem[] = [
+  { name: "Warehouse Mode", href: "/inventory/phone", icon: Warehouse, keywords: "iphone mobile camera scan receive move reserve issue return count practice", roles: ["owner", "operations"] },
   { name: "Jobs · Board", href: "/pipeline", icon: KanbanSquare, keywords: "pipeline stages", roles: ["owner", "sales", "operations"] },
   { name: "Schedule · Crews", href: "/schedule", icon: CalendarRange, keywords: "assign installation dates", roles: ["owner", "operations"] },
   { name: "Schedule · Tasks & follow-ups", href: "/tasks", icon: CalendarCheck, keywords: "appointments assignee to-do google sync", roles: ["owner", "sales", "operations"] },

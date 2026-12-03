@@ -32,6 +32,7 @@ import Inventory from "@/pages/inventory";
 import PurchaseOrders from "@/pages/purchase-orders";
 import WarehouseBins from "@/pages/warehouse-bins";
 import PhysicalPieces from "@/pages/physical-pieces";
+import PhoneWarehouse from "@/pages/phone-warehouse";
 import Reports from "@/pages/reports";
 import Settings from "@/pages/settings";
 import Profile from "@/pages/profile";
@@ -82,6 +83,7 @@ function AdminRouter() {
         <Route path="/suppliers" component={Suppliers} />
         <Route path="/materials" component={Materials} />
         <Route path="/inventory" component={Inventory} />
+        <Route path="/inventory/phone" component={PhoneWarehouse} />
         <Route path="/inventory/purchase-orders" component={PurchaseOrders} />
         <Route path="/inventory/bins" component={WarehouseBins} />
         <Route path="/inventory/physical-pieces" component={PhysicalPieces} />
