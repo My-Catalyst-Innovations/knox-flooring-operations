@@ -2,11 +2,13 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Dashboard from "./dashboard";
 import type { Booking } from "@/lib/operations";
-import type { Job } from "@/lib/types";
+import type { Invoice, Job, Lead } from "@/lib/types";
 
 const data = vi.hoisted(() => ({
   role: "operations",
   jobs: [] as Job[],
+  leads: [] as Lead[],
+  invoices: [] as Invoice[],
   bookings: undefined as Booking[] | undefined,
   bookingsError: false,
 }));
@@ -17,10 +19,11 @@ vi.mock("@/contexts/auth", () => ({
 vi.mock("@/hooks/use-store", () => ({
   useStore: () => ({
     jobs: data.jobs,
-    leads: [],
+    leads: data.leads,
     materials: [],
     proposals: [],
-    invoices: [],
+    invoices: data.invoices,
+    salespeople: [],
     queryState: { jobs: { isLoading: false }, leads: { isLoading: false } },
   }),
   useTasks: () => ({ tasks: [], isLoading: false }),
@@ -51,6 +54,8 @@ const job = (id: string, status: Job["status"], estStartDate?: string): Job =>
 beforeEach(() => {
   vi.setSystemTime(new Date("2026-11-20T15:00:00Z"));
   data.role = "operations";
+  data.leads = [];
+  data.invoices = [];
   data.bookingsError = false;
   data.jobs = [
     job("ready", "Approved"),
@@ -76,6 +81,31 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it("uses the Knoxville business day for Today alerts after midnight UTC", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-08T00:30:00Z"));
+  data.role = "owner";
+  data.jobs = [job("open", "Approved"), job("invoiced", "Invoiced"), job("completed", "Completed")];
+  data.leads = [
+    { id: "today", customerName: "Fictional Due Today", followUpDate: "2026-12-07" },
+    { id: "tomorrow", customerName: "Fictional Due Tomorrow", followUpDate: "2026-12-08" },
+  ].map((lead) => ({ ...lead, stage: "New" }) as Lead);
+  data.invoices = [
+    { id: "overdue", invoiceNumber: "INV-PAST", dueDate: "2026-12-06" },
+    { id: "not-overdue", invoiceNumber: "INV-TODAY", dueDate: "2026-12-07" },
+  ].map((invoice) => ({ ...invoice, customerName: "Fictional Customer", status: "Sent", total: 40, balanceAmount: 40 }) as Invoice);
+
+  render(<Dashboard />);
+
+  expect(screen.getByText("Monday, December 7")).toBeVisible();
+  expect(screen.getByRole("link", { name: "Open jobs 1 Current work records" })).toBeVisible();
+  expect(screen.getByRole("link", { name: "Follow-ups due 1 Due today or overdue" })).toBeVisible();
+  expect(screen.getByRole("link", { name: /Follow up with Fictional Due Today/ })).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Follow up with Fictional Due Tomorrow/ })).toBeNull();
+  expect(screen.getByRole("link", { name: /Review INV-PAST/ })).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Review INV-TODAY/ })).toBeNull();
 });
 
 it("opens scheduling for approved jobs still waiting on a crew booking", () => {

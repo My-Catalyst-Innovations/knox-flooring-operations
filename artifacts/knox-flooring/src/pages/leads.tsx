@@ -4,6 +4,7 @@ import { useUnsavedForm } from "@/hooks/use-unsaved-changes";
 import { useCreateContext } from "@/hooks/use-create-context";
 import { useLeadConversion } from "@/hooks/use-lead-conversion";
 import { useEffect, useRef, useState } from "react";
+import { easternBusinessDate } from "@workspace/domain";
 import { useUrlState, useQueryControls } from "@/hooks/use-url-state";
 import { FilterSummary } from "@/components/layout/FilterSummary";
 import { useStore } from "@/hooks/use-store";
@@ -168,7 +169,7 @@ export function getFollowUpStatus(
 ): "overdue" | "today" | "upcoming" | "none" {
   if (!lead.followUpDate) return "none";
   if (lead.stage === WON_STAGE || lead.stage === LOST_STAGE) return "none";
-  const today = todayISO();
+  const today = easternBusinessDate();
   if (lead.followUpDate < today) return "overdue";
   if (lead.followUpDate === today) return "today";
   return "upcoming";
