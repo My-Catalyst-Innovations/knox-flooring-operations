@@ -18,7 +18,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { customFetch } from "@workspace/api-client-react";
+import { customFetch, sessionFetch } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
@@ -192,7 +192,7 @@ export function DemoCenter() {
     const isCurrent = () => !request.signal.aborted && requestVersion === audioRequestVersionRef.current;
     setAudioState("loading");
     try {
-      const response = await fetch(`/api/demo/audio/${encodeURIComponent(step.id)}`, { credentials: "include", cache: "no-store", signal: request.signal });
+      const response = await sessionFetch(`/api/demo/audio/${encodeURIComponent(step.id)}`, { credentials: "include", cache: "no-store", signal: request.signal });
       if (!isCurrent()) return;
       if (!response.ok) throw new Error("Narration unavailable");
       const blob = await response.blob();
@@ -246,7 +246,7 @@ export function DemoCenter() {
     const next = mission.steps[activeRun.currentStep + 1];
     if (!next) return;
     const request = new AbortController();
-    void fetch(`/api/demo/audio/${encodeURIComponent(next.id)}`, { credentials: "include", cache: "no-store", signal: request.signal }).catch(() => undefined);
+    void sessionFetch(`/api/demo/audio/${encodeURIComponent(next.id)}`, { credentials: "include", cache: "no-store", signal: request.signal }).catch(() => undefined);
     return () => request.abort();
   }, [voiceEnabled, mission?.key, activeRun?.currentStep, user?.role]);
 

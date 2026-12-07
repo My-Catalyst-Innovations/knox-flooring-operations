@@ -1,3 +1,5 @@
+import { advanceSessionGeneration, sessionFetch } from "./session-fetch";
+
 export type CustomFetchOptions = RequestInit & {
   responseType?: "json" | "text" | "blob" | "auto";
 };
@@ -20,6 +22,7 @@ let _authTokenGetter: AuthTokenGetter | null = null;
 let _csrfToken: string | null = null;
 
 export function setCsrfToken(token: string | null): void {
+  if (_csrfToken !== token) advanceSessionGeneration();
   _csrfToken = token;
 }
 
@@ -368,7 +371,7 @@ export async function customFetch<T = unknown>(
 
   const requestInfo = { method, url: resolveUrl(input) };
 
-  const response = await fetch(input, { credentials: "include", ...init, method, headers });
+  const response = await sessionFetch(input, { credentials: "include", ...init, method, headers });
 
   if (!response.ok) {
     const errorData = await parseErrorBody(response, method);

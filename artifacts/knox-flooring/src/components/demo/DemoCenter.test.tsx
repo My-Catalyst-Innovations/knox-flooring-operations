@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { InstallerNavigation } from "@/components/layout/InstallerNavigation";
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), navigate: vi.fn(), location: "/", switchPersona: vi.fn(), user: { role: "owner" as "owner" | "sales" | "operations" | "installer", actualRole: "owner" as "owner" | undefined, previewRole: null as null | "sales" } }));
-vi.mock("@workspace/api-client-react", () => ({ customFetch: mocks.api }));
+vi.mock("@workspace/api-client-react", async importOriginal => ({ ...(await importOriginal<typeof import("@workspace/api-client-react")>()), customFetch: mocks.api }));
 vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate], Link: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: mocks.user, switchPersona: mocks.switchPersona }) }));
 
