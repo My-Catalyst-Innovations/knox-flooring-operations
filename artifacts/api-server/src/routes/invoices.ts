@@ -78,62 +78,65 @@ router.post(
       req.log.warn({ diagnostic: "request_validation_failed" }, "Invalid invoice body");
       throw new DomainError(400, parsed.error.message);
     }
-    const { requestKey: _requestKey, ...data } = parsed.data;
-    const
-      now = new Date().toISOString(),
-      lineItems = data.lineItems as InvoiceLineItem[];
+    const { requestKey, ...data } = parsed.data;
+    const now = new Date().toISOString();
+    const lineItems = data.lineItems as InvoiceLineItem[];
     const payload = { ...data, lineItems };
-    const requested={lineItems,taxAmount:data.taxAmount??0,discountAmount:data.discountAmount??0,depositAmount:data.depositAmount??0,...totals(lineItems,data.taxAmount??0,data.discountAmount??0,data.depositAmount??0)};
+    const taxAmount = data.taxAmount ?? 0;
+    const discountAmount = data.discountAmount ?? 0;
+    const depositAmount = data.depositAmount ?? 0;
+    const requested = {
+      lineItems,
+      taxAmount,
+      discountAmount,
+      depositAmount,
+      ...totals(lineItems, taxAmount, discountAmount, depositAmount),
+    };
     let importedReplay = false;
     const result = await createOnce({
-      requestKey: req.body.requestKey, actorUserId: req.auth!.userId,
-      operation: "invoice.create", payload,
-      load: async (tx, id) => (await tx.select().from(invoicesTable).where(eq(invoicesTable.id, id)))[0],
+      requestKey,
+      actorUserId: req.auth!.userId,
+      operation: "invoice.create",
+      payload,
+      load: async (tx, id) =>
+        (await tx.select().from(invoicesTable).where(eq(invoicesTable.id, id)))[0],
       create: async (tx) => {
-      const job = await lockedCutoverJob(tx, data.jobId);
-      const replay = await replayCutoverInvoice(
-        tx,
-        job,
-        req.body.requestKey,
-        payload,
-      );
-      // Preexisting imported requests retain their original fingerprint and
-      // replay behavior even when they predate general creation receipts.
-      if (replay) { importedReplay = true; return replay; }
-      await assertCutoverInvoiceCreate(
-        tx,
-        job,
-        req.body.expectedCutoverRevision,
-      );
-      const [invoice] = await tx
-        .insert(invoicesTable)
-        .values({
-          ...data,
-          id: randomUUID(),
-          customerId: job.customerId,
-          invoiceNumber: await nextDocumentNumber(tx, "invoice"),
-          ...requested,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning();
-      await consumeCutoverInvoice(
-        tx,
-        job,
-        invoice,
-        req.body.requestKey,
-        payload,
-        req.auth!.userId,
-        req.body.expectedCutoverRevision,
-        requested,
-      );
-      // The local invoice, approval suggestion and replay receipt commit as
-      // one unit. An interrupted response cannot strand or duplicate a review.
-      await tx.insert(quickbooksSyncJobsTable).values(quickBooksReviewRow(
-        "invoice", invoice.id, "create", stripNulls(invoice),
-        invoice.taxCode ? [] : ["Confirm the QuickBooks tax code before approval"],
-      )).onConflictDoNothing();
-      return invoice;
+        const job = await lockedCutoverJob(tx, data.jobId);
+        const replay = await replayCutoverInvoice(tx, job, requestKey, payload);
+        // Preserve fingerprints from imported requests created before general invoice receipts.
+        if (replay) {
+          importedReplay = true;
+          return replay;
+        }
+        await assertCutoverInvoiceCreate(tx, job, req.body.expectedCutoverRevision);
+        const [invoice] = await tx
+          .insert(invoicesTable)
+          .values({
+            ...data,
+            id: randomUUID(),
+            customerId: job.customerId,
+            invoiceNumber: await nextDocumentNumber(tx, "invoice"),
+            ...requested,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+        await consumeCutoverInvoice(
+          tx,
+          job,
+          invoice,
+          requestKey,
+          payload,
+          req.auth!.userId,
+          req.body.expectedCutoverRevision,
+          requested,
+        );
+        // The invoice, approval suggestion, and request receipt commit together.
+        await tx.insert(quickbooksSyncJobsTable).values(quickBooksReviewRow(
+          "invoice", invoice.id, "create", stripNulls(invoice),
+          invoice.taxCode ? [] : ["Confirm the QuickBooks tax code before approval"],
+        )).onConflictDoNothing();
+        return invoice;
       },
     });
     const replayed = result.replayed || importedReplay;
