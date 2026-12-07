@@ -195,6 +195,7 @@ it.each(["/", "/jobs", "/tasks?create=1", "/settings", "/unknown"])(
       await screen.findByRole("heading", { name: "My work" }),
     ).toBeVisible();
     expect(location.history?.at(-1)).toBe("/work-guides");
+    expect(location.history).toHaveLength(1);
     expect(state.officeLayout).not.toHaveBeenCalled();
     expect(state.store).not.toHaveBeenCalled();
     expect(
@@ -204,6 +205,8 @@ it.each(["/", "/jobs", "/tasks?create=1", "/settings", "/unknown"])(
       "href",
       "/profile",
     );
+    expect(screen.getByRole("link", { name: "My work" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "My profile" })).not.toHaveAttribute("aria-current");
   },
 );
 it("preserves an explicitly selected job on an old job URL and never requests the legacy full job", async () => {
