@@ -51,3 +51,4 @@ it("uses a stable page control when an invoice is opened directly by URL", async
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "New Invoice" })).toHaveFocus());
 });
+vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { id: "focus-owner", role: "owner", actualRole: "owner", workspaceScope: "focus-company" } }) }));

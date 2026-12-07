@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { InvoiceDialog } from "./InvoiceDialog";
 import { importedJob } from "@/test/active-job-fixtures";
 import type { Job, Invoice } from "@/lib/types";
+vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { id: "owner-one", role: "owner", actualRole: "owner", workspaceScope: "company-one" } }) }));
 const state = vi.hoisted(() => ({
   job: null as Job | null,
   add: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock("@/hooks/use-store", () => ({
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 beforeEach(() => {
+  sessionStorage.clear();
   vi.clearAllMocks();
   state.add.mockReset();
   state.update.mockReset();
