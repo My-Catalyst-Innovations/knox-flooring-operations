@@ -132,6 +132,26 @@ describe("DemoCenter", () => {
     expect(await screen.findByText("Training Center")).toBeInTheDocument();
   });
 
+  it.each([
+    { name: "informational walkthrough", actionIds: [], checkpoints: ["executive-dashboard"], expected: "Walkthrough finished" },
+    { name: "missing saved actions", actionIds: ["practice-lead", "practice-proposal"], checkpoints: ["executive-dashboard", "unrelated-action"], expected: "Walkthrough finished · Saved practice actions still need verification" },
+    { name: "one of two persisted actions", actionIds: ["practice-lead", "practice-proposal"], checkpoints: ["executive-dashboard", "practice-lead"], expected: "Walkthrough finished · 1 of 2 saved actions verified" },
+    { name: "all persisted actions", actionIds: ["practice-lead", "practice-proposal"], checkpoints: ["executive-dashboard", "practice-lead", "practice-proposal"], expected: "Walkthrough finished · 2 saved actions verified" },
+    { name: "single persisted action", actionIds: ["practice-lead"], checkpoints: ["practice-lead"], expected: "Walkthrough finished · 1 saved action verified" },
+    { name: "skipped steps remain explicit", actionIds: ["practice-lead"], checkpoints: ["executive-dashboard:skipped", "practice-lead"], expected: "Finished with skipped steps — restart to practice" },
+  ])("reports only the persisted validation scope for $name", async ({ actionIds, checkpoints, expected }) => {
+    const training = status();
+    training.missions[0].steps.push(...actionIds.map(id => ({ ...mission.steps[0], id, kind: "action" as const })));
+    training.runs = [{ id: "completed-run", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "completed", currentStep: training.missions[0].steps.length - 1, voiceEnabled: false, checkpoints, startedAt: "now", updatedAt: "now" }];
+    mocks.api.mockResolvedValue(training);
+    render(<DemoCenter />);
+    await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    expect(await screen.findByText(expected)).toBeVisible();
+    expect(screen.queryByText("Completed and verified")).not.toBeInTheDocument();
+    expect(mocks.api.mock.calls.some(([path]) => String(path).endsWith("/verify"))).toBe(false);
+  });
+
   it("asks the server to verify a saved practice record without supplying a client interaction result", async () => {
     installApi("action");
     render(<><button data-training-id="nav-dashboard">Save practice record</button><DemoCenter /></>);

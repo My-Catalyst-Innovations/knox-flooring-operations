@@ -44,6 +44,18 @@ function progressFor(run: TrainingRun | undefined, steps: number) {
   return Math.round((run.currentStep / Math.max(steps, 1)) * 100);
 }
 
+function completedTrainingLabel(mission: MissionDefinition, run: TrainingRun) {
+  if (run.checkpoints.some(checkpoint => checkpoint.endsWith(":skipped"))) return "Finished with skipped steps — restart to practice";
+  const actions = mission.steps.filter(step => step.kind === "action");
+  if (!actions.length) return "Walkthrough finished";
+  // Informational checkpoints use the same API, but only an action's persisted
+  // checkpoint represents validation of a saved practice record.
+  const verified = actions.filter(step => run.checkpoints.includes(step.id)).length;
+  if (!verified) return "Walkthrough finished · Saved practice actions still need verification";
+  if (verified < actions.length) return `Walkthrough finished · ${verified} of ${actions.length} saved actions verified`;
+  return `Walkthrough finished · ${verified} saved ${verified === 1 ? "action" : "actions"} verified`;
+}
+
 function pageMatches(pathname: string, route: string) {
   const path = pathname.split(/[?#]/, 1)[0];
   if (route === "/") return path === "/";
@@ -592,7 +604,7 @@ export function DemoCenter() {
             return <article key={item.key} className={`rounded-2xl border p-4 ${index === 0 ? "md:col-span-2 border-primary/25 bg-primary/5" : "bg-card"}`}>
               <div className="flex items-center justify-between gap-3"><Badge variant={index === 0 ? "default" : "secondary"}>{item.role}</Badge><span className="flex items-center gap-1 text-xs text-muted-foreground"><Clock3 className="h-3.5 w-3.5" />{item.minutes} min</span></div>
               <h3 className="mt-3 text-base font-semibold">{item.name}</h3><p className="mt-1 text-sm leading-5 text-muted-foreground">{item.summary}</p>
-              {run && <div className="mt-3"><div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>{run.status === "completed" ? (run.checkpoints.some((checkpoint) => checkpoint.endsWith(":skipped")) ? "Finished with skipped steps — restart to practice" : "Completed and verified") : run.status === "paused" ? `Paused at step ${run.currentStep + 1}` : `${progress}% complete`}</span><span>{item.steps.length} steps</span></div><Progress value={progress} className="h-1.5" /></div>}
+              {run && <div className="mt-3"><div className="mb-1 flex justify-between gap-3 text-xs text-muted-foreground"><span>{run.status === "completed" ? completedTrainingLabel(item, run) : run.status === "paused" ? `Paused at step ${run.currentStep + 1}` : `${progress}% complete`}</span><span className="shrink-0">{item.steps.length} steps</span></div><Progress value={progress} className="h-1.5" /></div>}
               <div className="mt-4 flex flex-wrap gap-2">
                 {run && (run.status === "paused" || (run.status === "active" && (activeRun?.id !== run.id || item.role !== user?.role))) && <Button size="sm" onClick={() => void resumeMission(run)} disabled={busy}><Play className="mr-1.5 h-4 w-4" />Resume</Button>}
                 {run && (run.status === "completed" || run.status === "dismissed") && <Button size="sm" onClick={() => void restartMission(run)} disabled={busy}><RotateCcw className="mr-1.5 h-4 w-4" />Start again</Button>}
