@@ -184,6 +184,19 @@ describe("DemoCenter", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("returns a reader to the original document position when closing the guide", async () => {
+    installApi();
+    const position = vi.spyOn(window, "scrollY", "get").mockReturnValue(240);
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Dashboard page guide" }));
+    await screen.findByRole("dialog", { name: "Dashboard Page Guide" });
+    position.mockReturnValue(0);
+    fireEvent.click(screen.getByRole("button", { name: "Close guide" }));
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ left: 0, top: 240, behavior: "instant" }));
+    expect(screen.getByRole("button", { name: "Open Dashboard page guide" })).toHaveFocus();
+  });
+
   it("uses the customer detail guide and its visible page target rather than a missing sidebar link", async () => {
     const training = status();
     training.pageGuides = [

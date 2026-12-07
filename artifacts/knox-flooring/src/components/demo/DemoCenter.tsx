@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import {
@@ -98,7 +98,7 @@ export function DemoCenter() {
   const audioRequestVersionRef = useRef(0);
   const lastFocusRef = useRef<HTMLElement | null>(null);
   const pageGuideTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const guideWasOpenRef = useRef(false);
+  const guideReturnRef = useRef<{ key: string; route: string; left: number; top: number } | null>(null);
   const trainingPanelRef = useRef<HTMLElement | null>(null);
   const currentRoleRef = useRef(user?.role);
   currentRoleRef.current = user?.role;
@@ -163,16 +163,19 @@ export function DemoCenter() {
     setAudioState("idle");
   }, []);
 
-  // The launch button is remounted after closing a guide. Restore focus only
-  // after React commits it, rather than focusing the detached original button.
-  useEffect(() => {
-    if (guideWasOpenRef.current && !activeGuide && !activeRun) {
-      const trigger = pageGuideTriggerRef.current;
-      if (trigger) trigger.focus({ preventScroll: true });
-      else if (lastFocusRef.current?.isConnected) lastFocusRef.current.focus({ preventScroll: true });
+  // Restore the remounted launcher and undo the spotlight's scroll before painting.
+  // A navigation or a role change must not restore the old page's position.
+  useLayoutEffect(() => {
+    const previous = guideReturnRef.current;
+    if (activeGuide || !previous) return;
+    guideReturnRef.current = null;
+    if (activeRun) return;
+    pageGuideTriggerRef.current?.focus({ preventScroll: true });
+    const samePage = previous.route === location && previous.key === currentGuide?.key;
+    if (samePage && (window.scrollX !== previous.left || window.scrollY !== previous.top)) {
+      window.scrollTo({ left: previous.left, top: previous.top, behavior: "instant" });
     }
-    guideWasOpenRef.current = Boolean(activeGuide);
-  }, [activeGuide, activeRun]);
+  }, [activeGuide, activeRun, currentGuide?.key, location]);
 
   useEffect(() => {
     if (activeGuide && (currentGuide?.key !== activeGuide.key || !pageMatches(location, activeGuide.route))) {
@@ -429,6 +432,7 @@ export function DemoCenter() {
   const openPageGuide = () => {
     if (!currentGuide) return;
     lastFocusRef.current = document.activeElement as HTMLElement;
+    guideReturnRef.current = { key: currentGuide.key, route: location, left: window.scrollX, top: window.scrollY };
     setActiveGuide(currentGuide);
   };
 
