@@ -114,7 +114,8 @@ export function InvoiceDialog({
   const [saveError, setSaveError] = useState("");
   const [remainingConfirmed, setRemainingConfirmed] = useState(false);
   const [uncertain, setUncertain] = useState(false);
-  const attempt = useRef<{ key: string; payload: Record<string, unknown> } | null>(null);
+  const attempt = useRef<{ key: string; payload: Record<string, unknown>; uncertain: boolean } | null>(null);
+  const savingNow = useRef(false);
   const unsaved = useUnsavedForm(open, { jobId, status, issueDate, dueDate, notes, lineItems, depositAmount });
   const close = (nextOpen: boolean) => { if (saving || uncertain || (!nextOpen && !unsaved.confirmDiscard())) return; onOpenChange(nextOpen); };
 
@@ -168,7 +169,7 @@ export function InvoiceDialog({
   };
 
   const handleSave = async () => {
-    if (saving) return;
+    if (savingNow.current) return;
     setSaveError("");
     if (!selectedJob) {
       setSaveError("Select a job.");
@@ -184,6 +185,7 @@ export function InvoiceDialog({
     if (!issueDate || !dueDate || dueDate < issueDate) { setSaveError("Choose an issue date and a due date on or after it."); return; }
     if (!Number.isFinite(depositAmount) || depositAmount < 0 || depositAmount > total) { setSaveError("Deposit credit must be between zero and the invoice total."); return; }
     if (imported && !uncertain && Math.round(total * 100) > billing!.remainingCents! + (invoice ? Math.round(invoice.total * 100) : 0)) { setSaveError("The gross invoice exceeds the reviewed remaining ceiling. Payments and deposits cannot reduce its consumption."); return; }
+    savingNow.current = true;
     setSaving(true);
     try {
       if (invoice) {
@@ -210,20 +212,24 @@ export function InvoiceDialog({
           issueDate,
           dueDate,
           notes,
-          ...(imported ? { requestKey: attempt.current?.key ?? crypto.randomUUID(), expectedCutoverRevision: selectedJob.migrationCutover!.revision } : {}),
+          requestKey: attempt.current?.key ?? crypto.randomUUID(),
+          ...(imported ? { expectedCutoverRevision: selectedJob.migrationCutover!.revision } : {}),
         };
-        if (imported && !attempt.current) attempt.current = { key: payload.requestKey!, payload };
-        await addInvoice((imported ? attempt.current!.payload : payload) as Parameters<typeof addInvoice>[0]);
+        attempt.current ??= { key: payload.requestKey, payload: structuredClone(payload), uncertain: false };
+        await addInvoice(attempt.current.payload as Parameters<typeof addInvoice>[0]);
         toast({ title: "Invoice created" });
       }
       attempt.current = null; setUncertain(false);
       onOpenChange(false);
     } catch (error) {
-      if (imported && !invoice && attempt.current) {
-        if (isDefinitiveInvoiceRejection(error)) { attempt.current = null; setUncertain(false); setRemainingConfirmed(false); setSaveError(`This request was rejected; no new invoice was saved by this attempt. ${error instanceof Error ? error.message : "Review the current billing permission."} Reload the job and invoices, correct the input, and review the remaining-work lines again.`); }
-        else { setUncertain(true); setSaveError(error instanceof Error ? error.message : "The create result could not be confirmed."); }
+      if (!invoice && attempt.current) {
+        const status = (error as { status?: number })?.status;
+        const definitive = !attempt.current.uncertain && isDefinitiveInvoiceRejection(error) && (imported || [400, 401, 403, 404, 422].includes(status ?? 0));
+        if (definitive) { attempt.current = null; setUncertain(false); setRemainingConfirmed(false); setSaveError(`This request was rejected; no new invoice was saved by this attempt. ${error instanceof Error ? error.message : "Review the invoice information."} ${imported ? "Reload the job and invoices, correct the input, and review the remaining-work lines again." : "Your details are retained; correct them and try again."}`); }
+        else { attempt.current.uncertain = true; setUncertain(true); setSaveError(error instanceof Error ? error.message : "The create result could not be confirmed."); }
       } else setSaveError(error instanceof Error ? error.message : "Could not save the invoice. Your changes are still here.");
     } finally {
+      savingNow.current = false;
       setSaving(false);
     }
   };

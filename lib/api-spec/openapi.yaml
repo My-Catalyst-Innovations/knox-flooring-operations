@@ -772,6 +772,12 @@ paths:
             schema:
               $ref: "#/components/schemas/InvoiceInput"
       responses:
+        "200":
+          description: Existing invoice returned for an identical retained creation request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invoice"
         "201":
           description: Created invoice
           content:
@@ -4621,6 +4627,12 @@ components:
         - lineItems
         - status
       properties:
+        requestKey:
+          type: string
+          minLength: 16
+          maxLength: 128
+          pattern: '^[A-Za-z0-9_-]+$'
+          description: Stable key for one intended creation. Retry the identical body after an uncertain response. Imported jobs require a UUID. Omitted keys retain legacy unprotected creation behavior.
         jobId:
           type: string
         jobNumber:

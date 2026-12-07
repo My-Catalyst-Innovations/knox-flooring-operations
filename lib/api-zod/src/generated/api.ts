@@ -1845,7 +1845,15 @@ export const ListInvoicesResponse = zod.array(ListInvoicesResponseItem)
 /**
  * @summary Create an invoice
  */
+export const createInvoiceBodyRequestKeyMin = 16;
+export const createInvoiceBodyRequestKeyMax = 128;
+
+
+export const createInvoiceBodyRequestKeyRegExp = new RegExp('^[A-Za-z0-9_-]+$');
+
+
 export const CreateInvoiceBody = zod.object({
+  "requestKey": zod.string().min(createInvoiceBodyRequestKeyMin).max(createInvoiceBodyRequestKeyMax).regex(createInvoiceBodyRequestKeyRegExp).optional().describe('Stable key for one intended creation. Retry the identical body after an uncertain response. Imported jobs require a UUID. Omitted keys retain legacy unprotected creation behavior.'),
   "jobId": zod.string(),
   "jobNumber": zod.string().optional(),
   "customerName": zod.string(),
@@ -1867,6 +1875,43 @@ export const CreateInvoiceBody = zod.object({
   "issueDate": zod.string().optional(),
   "dueDate": zod.string().optional(),
   "notes": zod.string().optional(),
+  "customerId": zod.string().nullish()
+})
+
+export const CreateInvoiceResponse = zod.object({
+  "id": zod.string(),
+  "invoiceNumber": zod.string(),
+  "jobId": zod.string(),
+  "jobNumber": zod.string(),
+  "customerName": zod.string(),
+  "lineItems": zod.array(zod.object({
+  "id": zod.string(),
+  "description": zod.string(),
+  "category": zod.enum(['Labor', 'Materials', 'Add-on']),
+  "quantity": zod.number(),
+  "unitPrice": zod.number()
+}).and(zod.object({
+  "productId": zod.string().optional(),
+  "sku": zod.string().optional()
+}))),
+  "subtotal": zod.number(),
+  "taxableAmount": zod.number(),
+  "taxAmount": zod.number(),
+  "discountAmount": zod.number(),
+  "total": zod.number(),
+  "depositAmount": zod.number(),
+  "paidAmount": zod.number(),
+  "balanceAmount": zod.number(),
+  "refundedAmount": zod.number(),
+  "taxCode": zod.string(),
+  "paymentReference": zod.string(),
+  "paidAt": zod.string().optional(),
+  "status": zod.enum(['Draft', 'Sent', 'Partial', 'Paid', 'Overdue', 'Credited', 'Refunded', 'Voided']),
+  "issueDate": zod.string(),
+  "dueDate": zod.string(),
+  "notes": zod.string(),
+  "createdAt": zod.string(),
+  "updatedAt": zod.string(),
   "customerId": zod.string().nullish()
 })
 

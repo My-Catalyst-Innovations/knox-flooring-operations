@@ -17,7 +17,7 @@ export function creationFingerprint(value: unknown): string {
 export async function createOnce<T extends { id: string }>(options: {
   requestKey: unknown;
   actorUserId: string | undefined;
-  operation: "lead.create" | "task.create";
+  operation: "lead.create" | "task.create" | "invoice.create";
   payload: unknown;
   create: (tx: Transaction) => Promise<T>;
   load: (tx: Transaction, id: string) => Promise<T | undefined>;

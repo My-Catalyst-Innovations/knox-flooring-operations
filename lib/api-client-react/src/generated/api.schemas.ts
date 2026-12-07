@@ -1056,6 +1056,13 @@ export interface Lead {
 }
 
 export interface InvoiceInput {
+  /**
+     * Stable key for one intended creation. Retry the identical body after an uncertain response. Imported jobs require a UUID. Omitted keys retain legacy unprotected creation behavior.
+     * @minLength 16
+     * @maxLength 128
+     * @pattern ^[A-Za-z0-9_-]+$
+     */
+  requestKey?: string;
   jobId: string;
   jobNumber?: string;
   customerName: string;

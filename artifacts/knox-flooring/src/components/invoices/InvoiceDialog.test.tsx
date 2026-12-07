@@ -6,7 +6,7 @@ import type { Invoice } from "@/lib/types";
 const mocks = vi.hoisted(() => ({ addInvoice: vi.fn(), updateInvoice: vi.fn(), close: vi.fn() }));
 vi.mock("@/hooks/use-store", () => ({ useStore: () => ({ jobs: [{ id: "job-1", jobNumber: "J-100", customerName: "Customer", flooringType: "Carpet", estRevenue: 1234.56, laborEstimate: 300, materialEstimate: 400 }], addInvoice: mocks.addInvoice, updateInvoice: mocks.updateInvoice }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
-beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); });
+beforeEach(() => { vi.clearAllMocks(); mocks.addInvoice.mockReset(); mocks.updateInvoice.mockReset(); vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("invoice editor", () => {
@@ -54,16 +54,71 @@ describe("invoice editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create Invoice" }));
     await waitFor(() => expect(mocks.addInvoice).toHaveBeenCalledWith(expect.objectContaining({ lineItems: [expect.objectContaining({ unitPrice: 1234.56, quantity: 1 })] })));
   });
-  it("retains failed edits and allows cancelling an accidental close", async () => {
+  it("freezes an uncertain ordinary create with exact details and prevents accidental discard", async () => {
     mocks.addInvoice.mockRejectedValue(new Error("Connection interrupted"));
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     render(<InvoiceDialog open presetJobId="job-1" onOpenChange={mocks.close} />);
     fireEvent.change(await screen.findByLabelText("Notes"), { target: { value: "Keep these terms" } });
     fireEvent.click(screen.getByRole("button", { name: "Create Invoice" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Connection interrupted");
+    expect(await screen.findByText("Connection interrupted")).toHaveAttribute("role", "alert");
     expect(screen.getByLabelText("Notes")).toHaveValue("Keep these terms");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(confirm).toHaveBeenCalled();
+    expect(screen.getByLabelText("Notes")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(confirm).not.toHaveBeenCalled();
     expect(mocks.close).not.toHaveBeenCalled();
+  });
+  it("retries an ordinary invoice with the identical UUID and payload after a lost response", async () => {
+    mocks.addInvoice.mockRejectedValueOnce(new Error("Response lost after acceptance")).mockResolvedValueOnce({ id: "invoice-one" });
+    render(<InvoiceDialog open presetJobId="job-1" onOpenChange={mocks.close} />);
+    fireEvent.change(await screen.findByLabelText("Unit price"), { target: { value: "37.25" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Invoice" }));
+    const retry = await screen.findByRole("button", { name: "Retry exact invoice request" });
+    const original = structuredClone(mocks.addInvoice.mock.calls[0][0]);
+    expect(original.requestKey).toMatch(/^[a-f0-9-]{36}$/);
+    expect(original).not.toHaveProperty("expectedCutoverRevision");
+    expect(screen.getByLabelText("Unit price")).toBeDisabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(mocks.addInvoice).toHaveBeenCalledTimes(2));
+    expect(mocks.addInvoice.mock.calls[1][0]).toEqual(original);
+    expect(mocks.close).toHaveBeenCalledWith(false);
+  });
+  it("does not release an uncertain ordinary save after a later authorization rejection", async () => {
+    mocks.addInvoice.mockRejectedValueOnce(new Error("Lost response"))
+      .mockRejectedValueOnce(Object.assign(new Error("Session expired"), { name: "ApiError", status: 401 }))
+      .mockResolvedValueOnce({ id: "invoice-one" });
+    render(<InvoiceDialog open presetJobId="job-1" onOpenChange={mocks.close} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Create Invoice" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry exact invoice request" }));
+    expect(await screen.findByText("Session expired")).toHaveAttribute("role", "alert");
+    expect(screen.getByLabelText("Notes")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Retry exact invoice request" }));
+    await waitFor(() => expect(mocks.addInvoice).toHaveBeenCalledTimes(3));
+    expect(mocks.addInvoice.mock.calls[1][0]).toEqual(mocks.addInvoice.mock.calls[0][0]);
+    expect(mocks.addInvoice.mock.calls[2][0]).toEqual(mocks.addInvoice.mock.calls[0][0]);
+  });
+  it("allows correction after a first definitive ordinary validation rejection and gives the corrected attempt a new key", async () => {
+    mocks.addInvoice.mockRejectedValueOnce(Object.assign(new Error("Correct the due date"), { name: "ApiError", status: 400 })).mockResolvedValueOnce({ id: "invoice-two" });
+    render(<InvoiceDialog open presetJobId="job-1" onOpenChange={mocks.close} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Create Invoice" }));
+    await screen.findByText(/no new invoice was saved by this attempt/);
+    expect(screen.getByLabelText("Notes")).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Corrected review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Invoice" }));
+    await waitFor(() => expect(mocks.addInvoice).toHaveBeenCalledTimes(2));
+    expect(mocks.addInvoice.mock.calls[1][0].requestKey).not.toBe(mocks.addInvoice.mock.calls[0][0].requestKey);
+    expect(mocks.addInvoice.mock.calls[1][0].notes).toBe("Corrected review");
+  });
+  it("starts a distinct key for an intentional second invoice with the same information", async () => {
+    mocks.addInvoice.mockResolvedValue({ id: "invoice-one" });
+    const props = { open: true, presetJobId: "job-1", onOpenChange: mocks.close };
+    const { rerender } = render(<InvoiceDialog {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Create Invoice" }));
+    await waitFor(() => expect(mocks.close).toHaveBeenCalledWith(false));
+    rerender(<InvoiceDialog {...props} open={false} />);
+    rerender(<InvoiceDialog {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Create Invoice" }));
+    await waitFor(() => expect(mocks.addInvoice).toHaveBeenCalledTimes(2));
+    expect(mocks.addInvoice.mock.calls[1][0].requestKey).not.toBe(mocks.addInvoice.mock.calls[0][0].requestKey);
   });
 });
