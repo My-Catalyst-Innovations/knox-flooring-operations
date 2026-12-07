@@ -1,4 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLocation, useSearch } from "wouter";
+import { useAuth } from "@/contexts/auth";
+import { measurementEstimateHref } from "@/lib/measurement-estimate";
 import {
   RefreshCw,
   Plus,
@@ -173,6 +176,11 @@ function sumRoomSqft(rooms: RoomDraft[]): number {
 }
 
 export function MeasurementsPanel({ scope }: MeasurementsPanelProps) {
+  const { user } = useAuth();
+  const [, navigate] = useLocation();
+  const requestedEdit = new URLSearchParams(useSearch()).get("editMeasurement");
+  const openedEdit = useRef<string | null>(null);
+  const estimateRequests = useRef(new Map<string, string>());
   const { toast } = useToast();
   const {
     measurements,
@@ -198,7 +206,6 @@ export function MeasurementsPanel({ scope }: MeasurementsPanelProps) {
   const [deleteTarget, setDeleteTarget] = useState<Measurement | null>(null);
   const unsaved = useUnsavedForm(dialogOpen, form);
   const closeForm = (next: boolean) => { if (!saving && (next || unsaved.confirmDiscard())) setDialogOpen(next); };
-  if (!allowed) return <p className="text-sm text-muted-foreground">Measurement records are available to sales and operations.</p>;
 
   const openCreate = () => {
     setEditing(null);
@@ -238,6 +245,15 @@ export function MeasurementsPanel({ scope }: MeasurementsPanelProps) {
     setForm(initial); unsaved.reset(initial);
     setDialogOpen(true);
   };
+
+  useEffect(() => {
+    if (!requestedEdit || openedEdit.current === requestedEdit || !allowed || isLoading || measurementsError) return;
+    const selected = measurements.find(record => record.id === requestedEdit);
+    if (selected) { openedEdit.current = requestedEdit; openEdit(selected); }
+    // Opening a requested editor is a one-time action, not a data refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedEdit, allowed, isLoading, measurementsError, measurements]);
+  if (!allowed) return <p className="text-sm text-muted-foreground">Measurement records are available to sales and operations.</p>;
 
   const computedSqft = sumRoomSqft(form.rooms);
 
@@ -466,6 +482,8 @@ export function MeasurementsPanel({ scope }: MeasurementsPanelProps) {
       </div>
 
       {/* Measurement list */}
+      {requestedEdit && !isLoading && !measurementsError && !measurements.some(record => record.id === requestedEdit) &&
+        <p role="alert">The requested measurement is no longer available on this lead. Choose another saved measurement or add a new one.</p>}
       {measurementsError ? <div role="alert" className="rounded-md border p-4 text-sm">Could not load measurements. <Button variant="outline" className="ml-2" onClick={() => void refetch()}>Retry</Button></div> : isLoading ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
           Loading measurements…
@@ -506,6 +524,7 @@ export function MeasurementsPanel({ scope }: MeasurementsPanelProps) {
                     variant="ghost"
                     size="icon"
                     className="h-8 w-8"
+                    aria-label={`Edit measurement ${m.label}`}
                     onClick={() => openEdit(m)}
                   >
                     <Pencil className="h-4 w-4" />
@@ -514,6 +533,7 @@ export function MeasurementsPanel({ scope }: MeasurementsPanelProps) {
                     variant="ghost"
                     size="icon"
                     className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                    aria-label={`Delete measurement ${m.label}`}
                     onClick={() => setDeleteTarget(m)}
                   >
                     <Trash2 className="h-4 w-4" />
@@ -521,6 +541,11 @@ export function MeasurementsPanel({ scope }: MeasurementsPanelProps) {
                 </div>
               </CardHeader>
               <CardContent className="space-y-3 pt-0">
+                {"leadId" in scope && (user?.role === "owner" || user?.role === "sales") && <Button variant="outline" className="h-auto min-h-11 whitespace-normal text-left" onClick={() => {
+                  const request = estimateRequests.current.get(m.id) ?? crypto.randomUUID();
+                  estimateRequests.current.set(m.id, request);
+                  navigate(measurementEstimateHref(scope.leadId, m.id, request));
+                }}>Create estimate from this measurement<span className="sr-only">: {m.label}</span></Button>}
                 <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
                   <div>
                     <span className="font-semibold">

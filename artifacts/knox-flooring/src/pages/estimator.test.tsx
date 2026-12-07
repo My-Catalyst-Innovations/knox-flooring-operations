@@ -3,8 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { EstimateInput } from "@workspace/domain";
 import Estimator from "./estimator";
 
-const state = vi.hoisted(() => ({ inputs: null as EstimateInput | null, persist: vi.fn(), discard: vi.fn(), converted: false }));
-vi.mock("wouter", () => ({ useLocation: () => ["/estimator", vi.fn()], useSearch: () => "draft=estimate-1" }));
+const state = vi.hoisted(() => ({ inputs: null as EstimateInput | null, persist: vi.fn(), discard: vi.fn(), converted: false, initializationError: "", retryInitialization: vi.fn(), search: "draft=estimate-1" }));
+vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { id: "owner", role: "owner" } }) }));
+vi.mock("wouter", async importOriginal => ({ ...await importOriginal<typeof import("wouter")>(), useLocation: () => ["/estimator", vi.fn()], useSearch: () => state.search }));
 vi.mock("@/hooks/use-create-context", () => ({ useCreateContext: () => ({ key: "", loading: false }) }));
 vi.mock("@/hooks/use-unsaved-changes", () => ({ useUnsavedChanges: vi.fn() }));
 vi.mock("@/hooks/use-store", () => ({ useStore: () => ({
@@ -20,11 +21,12 @@ vi.mock("@/hooks/use-estimate-draft", async () => {
   const { useState } = await import("react");
   return { useEstimateDraft: () => {
     const [inputs, update] = useState(state.inputs!);
-    return { inputs, update, status: "Saved", draft: { id: "estimate-1", state: state.converted ? "Converted" : "Draft" }, persist: state.persist, discard: state.discard, discarding: false, loading: false };
+    return { inputs, update, status: "Saved", draft: { id: "estimate-1", state: state.converted ? "Converted" : "Draft" }, persist: state.persist, discard: state.discard, discarding: false, loading: false, initializationError: state.initializationError, retryInitialization: state.retryInitialization };
   } };
 });
 beforeEach(() => {
   state.converted = false;
+  state.initializationError = ""; state.search = "draft=estimate-1"; state.retryInitialization.mockReset();
   state.persist.mockReset();
   state.discard.mockReset().mockResolvedValue(true);
   state.inputs = {
@@ -82,4 +84,22 @@ it("only discards after confirmation, without starting another autosave", async 
   await waitFor(() => expect(state.discard).toHaveBeenCalledOnce());
   expect(state.persist).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+});
+it("identifies the saved measurement snapshot with an accessible exact-source link", () => {
+  state.inputs!.measurementSource = { id: "measurement-one", leadId: "lead-one", label: "Main floor measured rooms", updatedAt: "2026-12-07T12:00:00.000Z" };
+  render(<Estimator />);
+  expect(screen.getByRole("region", { name: "Source measurement" })).toHaveTextContent("Main floor measured rooms");
+  expect(screen.getByRole("link", { name: "Open source measurement on lead" })).toHaveAttribute("href", "/leads/lead-one?tab=project&detail=Measurements&editMeasurement=measurement-one");
+  expect(screen.getByRole("region", { name: "Source measurement" })).toHaveTextContent("later measurement edits do not replace these rooms");
+  expect(screen.getByLabelText("Customer name")).toBeDisabled();
+});
+it("offers Retry and the exact correction link without save controls when source geometry is incomplete", () => {
+  state.search = "create=1&new=request-one&leadId=lead-one&measurementId=measurement-one";
+  state.initializationError = "Bedroom: enter positive length and width in feet.";
+  render(<Estimator />);
+  expect(screen.getByRole("alert")).toHaveTextContent("Bedroom: enter positive length and width");
+  expect(screen.queryByRole("button", { name: "Save now" })).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Open and edit this measurement" })).toHaveAttribute("href", "/leads/lead-one?tab=project&detail=Measurements&editMeasurement=measurement-one");
+  fireEvent.click(screen.getByRole("button", { name: "Retry measurement" }));
+  expect(state.retryInitialization).toHaveBeenCalledOnce(); expect(state.persist).not.toHaveBeenCalled();
 });

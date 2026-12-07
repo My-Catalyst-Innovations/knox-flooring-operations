@@ -4,13 +4,17 @@ import { operation, type EstimateDraft } from "@/lib/operations";
 import type { EstimateInput } from "@workspace/domain";
 
 type SaveState = "Saved" | "Saving" | "Unsaved changes" | "Offline changes" | "Save failed" | "Conflict";
-export function useEstimateDraft(requestedId: string | null, initial: EstimateInput, ready: boolean, creationKey?: string | null) {
+export function useEstimateDraft(requestedId: string | null, initial: EstimateInput, ready: boolean, creationKey?: string | null, initialize?: (initial: EstimateInput) => Promise<EstimateInput>) {
   const { user } = useAuth();
   const [inputs, setInputs] = useState(initial);
   const [draft, setDraft] = useState<EstimateDraft | null>(null);
   const [status, setStatus] = useState<SaveState>("Saved");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [initializationError, setInitializationError] = useState("");
+  const [copyNotice, setCopyNotice] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const opening = useRef(true);
   const [loadedBuffer, setLoadedBuffer] = useState<string | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const discardPending = useRef(false);
@@ -24,7 +28,7 @@ export function useEstimateDraft(requestedId: string | null, initial: EstimateIn
   const clientId = useRef<string>(crypto.randomUUID());
   const bufferKey = user ? `catalyst:estimate:${user.id}:${requestedId ?? (creationKey ? `new:${creationKey}` : "new")}` : null;
   const update = useCallback((next: EstimateInput | ((old: EstimateInput) => EstimateInput)) => {
-    if (discardPending.current || discarded.current) return;
+    if (opening.current || discardPending.current || discarded.current) return;
     const value = typeof next === "function" ? next(inputsRef.current) : next;
     inputsRef.current = value; dirty.current = true;
     setInputs(value); if (!conflict.current) { setStatus("Unsaved changes"); setError(""); }
@@ -34,8 +38,9 @@ export function useEstimateDraft(requestedId: string | null, initial: EstimateIn
     if (!ready || !user) return;
     const run = ++generation.current;
     discardPending.current = false; discarded.current = false; setDiscarding(false);
-    setLoading(true); setError(""); dirty.current = false; conflict.current = false;
+    opening.current = true; setLoading(true); setError(""); setInitializationError(""); setCopyNotice(""); dirty.current = false; conflict.current = false;
     recordRef.current = null; setDraft(null);
+    let preparingInitial = false;
     const load = async () => {
       let pending: { inputs: EstimateInput; revision?: number; id?: string } | null = null;
       try { pending = bufferKey ? JSON.parse(localStorage.getItem(bufferKey) || "null") : null; } catch { /* A corrupt buffer must not replace saved work. */ }
@@ -43,9 +48,11 @@ export function useEstimateDraft(requestedId: string | null, initial: EstimateIn
       const recoverId = requestedId ?? (pending?.revision ? pending.id : null);
       const saved = recoverId ? await operation<EstimateDraft>(`/estimate-drafts/${recoverId}`) : null;
       if (run !== generation.current) return;
+      preparingInitial = !pending && !saved && Boolean(initialize);
+      const value = pending?.inputs ?? saved?.inputs ?? (initialize ? await initialize(initial) : initial);
+      if (run !== generation.current) return;
       recordRef.current = saved; setDraft(saved);
       clientId.current = saved?.id ?? pending?.id ?? crypto.randomUUID();
-      const value = pending?.inputs ?? saved?.inputs ?? initial;
       inputsRef.current = value; setInputs(value);
       dirty.current = Boolean(pending);
       if (pending && saved && pending.revision !== saved.revision) {
@@ -53,13 +60,14 @@ export function useEstimateDraft(requestedId: string | null, initial: EstimateIn
         setStatus("Conflict"); setError("A newer saved version exists. Your recovered edits are shown. Reload it or save these edits as a separate draft.");
       } else setStatus(pending ? "Unsaved changes" : "Saved");
     };
-    void load().catch(e => { if (run === generation.current) { conflict.current = true; setError(e instanceof Error ? e.message : "Unable to load estimate"); setStatus("Conflict"); } }).finally(() => { if (run === generation.current) { setLoadedBuffer(bufferKey); setLoading(false); } });
+    void load().catch(e => { if (run === generation.current) { conflict.current = true; const message = e instanceof Error ? e.message : "Unable to load estimate"; setError(message); if (preparingInitial) setInitializationError(message); setStatus("Conflict"); } }).finally(() => { if (run === generation.current) { opening.current = false; setLoadedBuffer(bufferKey); setLoading(false); } });
     return () => { generation.current++; };
     // Initial settings are intentionally captured only when opening a draft.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedId, ready, user?.id, bufferKey]);
+  }, [requestedId, ready, user?.id, bufferKey, loadAttempt]);
 
   const persist = useCallback(async (): Promise<EstimateDraft> => {
+    if (opening.current) throw new Error("Wait for the estimate and its source measurement to finish opening.");
     if (discardPending.current || discarded.current) throw new Error("This estimate is being discarded. Start a new estimate to save new work.");
     if (saveInFlight.current) { await saveInFlight.current; if (!discardPending.current && !discarded.current && !dirty.current && recordRef.current) return recordRef.current; }
     if (discardPending.current || discarded.current) throw new Error("This estimate is being discarded.");
@@ -117,8 +125,10 @@ export function useEstimateDraft(requestedId: string | null, initial: EstimateIn
   };
   const saveCopy = () => {
     if (discardPending.current || discarded.current) return;
+    const { measurementSource, ...independentInputs } = inputsRef.current;
+    if (measurementSource) setCopyNotice("This independent copy keeps your rooms, pricing and lead/customer/location. Its measurement source link has been removed; the original saved estimate remains unchanged.");
     recordRef.current = null; setDraft(null); clientId.current = crypto.randomUUID();
-    dirty.current = true; conflict.current = false; setStatus("Unsaved changes"); setError(""); inputsRef.current = { ...inputsRef.current }; setInputs(inputsRef.current);
+    dirty.current = true; conflict.current = false; setStatus("Unsaved changes"); setError(""); inputsRef.current = independentInputs; setInputs(inputsRef.current);
   };
   const discard = async () => {
     if (discardPending.current) return false;
@@ -143,6 +153,6 @@ export function useEstimateDraft(requestedId: string | null, initial: EstimateIn
       throw e;
     } finally { discardPending.current = false; setDiscarding(false); }
   };
-  return { inputs, update, draft, status, error, loading: loading || loadedBuffer !== bufferKey, persist, reloadSaved, saveCopy, discard, discarding };
+  return { inputs, update, draft, status, error, initializationError, copyNotice, retryInitialization: () => setLoadAttempt(value => value + 1), loading: loading || loadedBuffer !== bufferKey, persist, reloadSaved, saveCopy, discard, discarding };
 }
 

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLocation, useSearch } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
+import { useAuth } from "@/contexts/auth";
+import { leadMeasurementHref, loadMeasurementEstimate } from "@/lib/measurement-estimate";
 import {
   calculateEstimate,
   policyFromSettings,
@@ -77,11 +79,14 @@ type Guidance = {
 };
 
 export default function Estimator() {
+  const { user } = useAuth();
   const { settings, products, queryState } = useStore();
   const [, navigate] = useLocation();
   const search = useSearch();
   const requestedId = new URLSearchParams(search).get("draft");
   const createRequested = new URLSearchParams(search).get("create") === "1" && !requestedId;
+  const measurementId = createRequested ? new URLSearchParams(search).get("measurementId") : null;
+  const measurementLeadId = new URLSearchParams(search).get("leadId");
   const context = useCreateContext(search, createRequested);
   const initialFlooring = context.flooringType ?? FLOORING[0];
   const policy = useMemo(() => policyFromSettings(settings), [settings]);
@@ -107,9 +112,10 @@ export default function Estimator() {
     requestedId,
     initial,
     queryState.settings.isSuccess && (!createRequested || !context.loading),
-    createRequested ? new URLSearchParams(search).get("new") : null,
+    createRequested ? new URLSearchParams(search).get("new") || (measurementId ? `measurement:${measurementLeadId}:${measurementId}` : null) : null,
+    measurementId ? value => loadMeasurementEstimate(value, measurementLeadId, measurementId, user?.role) : undefined,
   );
-  useUnsavedChanges(!editor.loading && editor.status !== "Saved");
+  useUnsavedChanges(!editor.loading && !editor.initializationError && editor.status !== "Saved");
   const { inputs, update } = editor;
   useEffect(() => {
     if (
@@ -242,6 +248,16 @@ export default function Estimator() {
         </Button>
       </div>
     );
+  if (editor.initializationError)
+    return <section aria-labelledby="measurement-opening-error" className="space-y-4 p-6">
+      <h1 id="measurement-opening-error" className="text-xl font-semibold">Review the saved measurement</h1>
+      <p role="alert">{editor.initializationError}</p>
+      <p>No new estimate has been saved. Measurements need recorded rectangular dimensions; products and prices are selected separately.</p>
+      <div className="flex flex-wrap gap-3">
+        <Button onClick={editor.retryInitialization}>Retry measurement</Button>
+        {measurementLeadId && measurementId && <Button variant="outline" asChild><Link href={leadMeasurementHref(measurementLeadId, measurementId)}>Open and edit this measurement</Link></Button>}
+      </div>
+    </section>;
   if (editor.loading)
     return (
       <div role="status" className="flex items-center gap-3 p-8">
@@ -319,19 +335,29 @@ export default function Estimator() {
         >
           {error || editor.error}
           {editor.status === "Conflict" && (
-            <div className="mt-3 flex gap-2">
+            <div className="mt-3 space-y-2">
+              {inputs.measurementSource && <p>An independent copy keeps your edited rooms and pricing but removes the measurement source link. The original saved estimate remains unchanged.</p>}
+            <div className="flex flex-wrap gap-2">
               <Button variant="outline" disabled={editor.discarding} onClick={() => { void editor.reloadSaved().catch(e => setError(e instanceof Error ? e.message : "Unable to reload saved draft.")); }}>
                 Reload saved version
               </Button>
               <Button disabled={editor.discarding} onClick={editor.saveCopy}>Save edits as a copy</Button>
             </div>
+            </div>
           )}
         </div>
       )}
+      {editor.copyNotice && <p role="status" className="rounded-xl border bg-muted/40 p-4 text-sm">{editor.copyNotice}</p>}
+      {inputs.measurementSource && <section aria-label="Source measurement" className="space-y-1 rounded-xl border bg-muted/40 p-4 text-sm">
+        <p><strong>Measurement source:</strong> {inputs.measurementSource.label}</p>
+        <p>Copied recorded room dimensions. This estimate keeps its own editable snapshot; later measurement edits do not replace these rooms. Customer and location remain linked to the source lead. Select catalog products and prices separately.</p>
+        <Link className="font-medium text-primary underline" href={leadMeasurementHref(inputs.measurementSource.leadId, inputs.measurementSource.id)}>Open source measurement on lead</Link>
+      </section>}
       {readonly && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/50 p-4 text-sm">
           <span>
             This estimate has been converted. Its pricing snapshot is preserved.
+            {inputs.measurementSource && " A new working copy keeps rooms and pricing as an independent draft and removes the measurement source link."}
           </span>
           <Button onClick={editor.saveCopy}>Create a working copy</Button>
         </div>
@@ -395,6 +421,7 @@ export default function Estimator() {
                 <select
                   className={selectStyle}
                   value={inputs.customerId ?? ""}
+                  disabled={Boolean(inputs.measurementSource)}
                   onChange={(e) => {
                     const c = customers.data?.find(
                       (c) => c.id === e.target.value,
@@ -419,6 +446,7 @@ export default function Estimator() {
                 Customer name
                 <Input
                   value={inputs.customerName}
+                  disabled={Boolean(inputs.measurementSource)}
                   onChange={(e) =>
                     patch({
                       customerName: e.target.value,
@@ -434,6 +462,7 @@ export default function Estimator() {
                 <EstimateSite
                   customerId={inputs.customerId}
                   value={inputs.siteId ?? ""}
+                  disabled={Boolean(inputs.measurementSource)}
                   onChange={(siteId, city) =>
                     patch({
                       siteId: siteId || undefined,
@@ -1039,10 +1068,12 @@ function EstimateSite({
   customerId,
   value,
   onChange,
+  disabled = false,
 }: {
   customerId: string;
   value: string;
   onChange(id: string, city?: string): void;
+  disabled?: boolean;
 }) {
   const sites = useOperation<CustomerSite[]>(`/customers/${customerId}/sites`, [
     "owner",
@@ -1054,6 +1085,7 @@ function EstimateSite({
       <select
         className={selectStyle}
         value={value}
+        disabled={disabled}
         onChange={(e) =>
           onChange(
             e.target.value,

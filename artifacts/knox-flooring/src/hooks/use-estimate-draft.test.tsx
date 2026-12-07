@@ -130,3 +130,84 @@ describe("recoverable estimate drafts", () => {
     expect(result.current.inputs.notes).toBe("Pending"); expect(result.current.draft?.revision).toBe(3); unmount();
   });
 });
+
+describe("asynchronous measurement initialization", () => {
+  const source = { ...initial, leadId: "lead-one", rooms: [{ id: "copied-room", name: "Measured room", length: 10, width: 12 }], measurementSource: { id: "measurement-one", leadId: "lead-one", label: "Saved rooms", updatedAt: "2026-12-07T12:00:00.000Z" } };
+  it("does not edit, autosave, or manually save before the selected measurement has loaded", async () => {
+    let finish!: (value: EstimateInput) => void;
+    const initialize = vi.fn(() => new Promise<EstimateInput>(resolve => { finish = resolve; }));
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true, "measurement-request", initialize));
+    await waitFor(() => expect(initialize).toHaveBeenCalledOnce());
+    expect(result.current.loading).toBe(true);
+    act(() => result.current.update({ ...initial, notes: "Must not enter before source loads" }));
+    await expect(result.current.persist()).rejects.toThrow("finish opening");
+    expect(mocks.operation).not.toHaveBeenCalled(); expect(localStorage.length).toBe(0);
+    await act(async () => finish(source));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.inputs).toEqual(source); expect(mocks.operation).not.toHaveBeenCalled(); unmount();
+  });
+  it("uses saved and recovered room snapshots without reloading their source", async () => {
+    const initialize = vi.fn().mockRejectedValue(new Error("Source was deleted"));
+    const edited = { ...source, rooms: [{ ...source.rooms[0], width: 15 }] };
+    mocks.operation.mockResolvedValue(draft(edited));
+    const saved = renderHook(() => useEstimateDraft("draft-one", initial, true, undefined, initialize));
+    await waitFor(() => expect(saved.result.current.loading).toBe(false));
+    expect(saved.result.current.inputs).toEqual(edited); expect(initialize).not.toHaveBeenCalled(); saved.unmount();
+    localStorage.setItem("catalyst:estimate:user-one:new:measurement-request", JSON.stringify({ inputs: edited, id: "pending-one" }));
+    const recovered = renderHook(() => useEstimateDraft(null, initial, true, "measurement-request", initialize));
+    await waitFor(() => expect(recovered.result.current.loading).toBe(false));
+    expect(recovered.result.current.inputs).toEqual(edited); expect(initialize).not.toHaveBeenCalled(); recovered.unmount();
+  });
+  it("retains an actionable initialization failure and retries without creating an empty draft", async () => {
+    const initialize = vi.fn().mockRejectedValueOnce(new Error("Bedroom: enter positive length and width")).mockResolvedValue(source);
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true, "measurement-request", initialize));
+    await waitFor(() => expect(result.current.initializationError).toContain("Bedroom"));
+    await expect(result.current.persist()).rejects.toThrow("Resolve the draft conflict");
+    expect(mocks.operation).not.toHaveBeenCalled();
+    act(() => result.current.retryInitialization());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.initializationError).toBe(""); expect(result.current.inputs).toEqual(source);
+    expect(initialize).toHaveBeenCalledTimes(2); expect(mocks.operation).not.toHaveBeenCalled(); unmount();
+  });
+  it("ignores late measurement responses after a different creation request is opened", async () => {
+    let firstFinish!: (value: EstimateInput) => void;
+    const first = vi.fn(() => new Promise<EstimateInput>(resolve => { firstFinish = resolve; }));
+    const secondValue = { ...source, customerName: "Second request" };
+    const second = vi.fn().mockResolvedValue(secondValue);
+    const { result, rerender, unmount } = renderHook(({ key }) => useEstimateDraft(null, initial, true, key, key === "first" ? first : second), { initialProps: { key: "first" } });
+    await waitFor(() => expect(first).toHaveBeenCalledOnce());
+    rerender({ key: "second" });
+    await waitFor(() => expect(result.current.inputs.customerName).toBe("Second request"));
+    await act(async () => firstFinish(source));
+    expect(result.current.inputs).toEqual(secondValue); expect(mocks.operation).not.toHaveBeenCalled(); unmount();
+  });
+  it("keeps the same creation ID and source snapshot after an interrupted first save", async () => {
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true, "measurement-request", async () => source));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    mocks.operation.mockRejectedValueOnce(new Error("Response interrupted")).mockImplementation(async (_path, _method, body) => draft(body.inputs));
+    await act(async () => { await expect(result.current.persist()).rejects.toThrow("interrupted"); });
+    const firstBody = mocks.operation.mock.calls[0][2];
+    await act(async () => { await result.current.persist(); });
+    expect(mocks.operation.mock.calls[1][2].id).toBe(firstBody.id);
+    expect(result.current.inputs.measurementSource).toEqual(source.measurementSource); unmount();
+  });
+  it("rescues recovered edits as an independent copy without claiming stale source provenance", async () => {
+    const edited = { ...source, customerId: "customer-one", siteId: "site-one", rooms: [{ ...source.rooms[0], width: 17 }], notes: "Recovered review" };
+    localStorage.setItem("catalyst:estimate:user-one:draft-one", JSON.stringify({ inputs: edited, revision: 1, id: "draft-one" }));
+    mocks.operation.mockResolvedValueOnce(draft(source, 2)).mockImplementation(async (_path, _method, body) => ({ ...draft(body.inputs), id: body.id }));
+    const initialize = vi.fn().mockRejectedValue(new Error("Original source no longer exists"));
+    const { result, unmount } = renderHook(() => useEstimateDraft("draft-one", initial, true, undefined, initialize));
+    await waitFor(() => expect(result.current.status).toBe("Conflict"));
+    act(() => result.current.saveCopy());
+    expect(result.current.copyNotice).toContain("measurement source link has been removed");
+    expect(result.current.inputs).toEqual({ ...edited, measurementSource: undefined });
+    await act(async () => { await result.current.persist(); });
+    expect(mocks.operation.mock.calls[1][0]).toBe("/estimate-drafts");
+    expect(mocks.operation.mock.calls[1][1]).toBe("POST");
+    expect(mocks.operation.mock.calls[1][2].id).not.toBe("draft-one");
+    expect(mocks.operation.mock.calls[1][2].inputs).not.toHaveProperty("measurementSource");
+    expect(mocks.operation.mock.calls[1][2].inputs.rooms[0].width).toBe(17);
+    expect(mocks.operation.mock.calls[1][2].inputs).toMatchObject({ customerId: "customer-one", siteId: "site-one", leadId: "lead-one", notes: "Recovered review" });
+    expect(initialize).not.toHaveBeenCalled(); expect(source.measurementSource).toBeDefined(); unmount();
+  });
+});

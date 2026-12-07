@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -56,6 +56,7 @@ const GROUP_TABS: Record<string, string[]> = {
 };
 
 export function LeadTabs({ lead, section }: LeadTabsProps) {
+  const requestedDetail = new URLSearchParams(useSearch()).get("detail");
   const { updateLead, proposals, jobs } = useStore();
   const { communications, isLoading, sendEmail, sendSms } = useCommunications({
     leadId: lead.id,
@@ -72,7 +73,7 @@ export function LeadTabs({ lead, section }: LeadTabsProps) {
   );
 
   return (
-    <Tabs key={section} defaultValue={tabs[0]} className="w-full">
+    <Tabs key={`${section}:${requestedDetail}`} defaultValue={requestedDetail && tabs.includes(requestedDetail) ? requestedDetail : tabs[0]} className="w-full">
       <TabsList aria-label="Record details" className={cn("flex h-auto justify-start overflow-x-auto", tabs.length === 1 && "sr-only")}>
         {tabs.map((t) => (
           <TabsTrigger key={t} value={t}>
