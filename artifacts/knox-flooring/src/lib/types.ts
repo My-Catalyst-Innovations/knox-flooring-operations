@@ -594,6 +594,7 @@ export interface Settings {
   phone: string;
   email: string;
   website: string;
+  customerReviewUrl?: string;
   defaultWasteFactor: number;
   defaultLaborRateLVP: number;
   defaultLaborRateHardwood: number;

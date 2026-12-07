@@ -19,6 +19,18 @@ import Settings from "./settings";
 beforeEach(() => { fixture.save.mockReset().mockResolvedValue(undefined); fixture.toast.mockClear(); });
 afterEach(cleanup);
 describe("company profile edit (SET-08)", () => {
+  it("validates the dedicated review URL and saves its exact valid value", async () => {
+    render(<Settings />);
+    const field = screen.getByLabelText("Customer review URL");
+    fireEvent.change(field, { target: { value: "https://user:password@reviews.example.test/form" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Profile" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("complete HTTPS customer review URL");
+    expect(fixture.save).not.toHaveBeenCalled();
+    const url = "https://reviews.example.test/review?place=AbC%2F123#write";
+    fireEvent.change(field, { target: { value: ` ${url} ` } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Profile" }));
+    await waitFor(() => expect(fixture.save).toHaveBeenCalledWith(expect.objectContaining({ customerReviewUrl: url })));
+  });
   it("shows actionable validation and retains invalid input without claiming save", async () => {
     render(<Settings />);
     fireEvent.change(screen.getByLabelText("Company Name"), { target: { value: "  " } });

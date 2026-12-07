@@ -42,7 +42,7 @@ router.patch("/settings", requireOwner, domainRoute(async (req, res) => {
   }
   const profileError = companyProfileError(parsed.data);
   if (profileError) { res.status(400).json({ error: profileError }); return; }
-  for (const field of ["companyName", "phone", "email", "website", "address"] as const) {
+  for (const field of ["companyName", "phone", "email", "website", "customerReviewUrl", "address"] as const) {
     if (parsed.data[field] !== undefined) parsed.data[field] = parsed.data[field]!.trim();
   }
   if (parsed.data.leadStages !== undefined) {
@@ -50,7 +50,7 @@ router.patch("/settings", requireOwner, domainRoute(async (req, res) => {
     if (error) { res.status(400).json({ error }); return; }
     parsed.data.leadStages = parsed.data.leadStages.map(stage => stage.trim());
   }
-  if (["estimatePolicy", "transitionPolicy", "companyLogoUrl", "customerAccentColor"].some(key => key in parsed.data) && (req.auth?.actualRole !== "owner" || req.auth.previewRole)) {
+  if (["estimatePolicy", "transitionPolicy", "companyLogoUrl", "customerAccentColor", "customerReviewUrl"].some(key => key in parsed.data) && (req.auth?.actualRole !== "owner" || req.auth.previewRole)) {
     res.status(403).json({ error: "Only the owner outside role preview can change company branding and operating policies." }); return;
   }
   if (parsed.data.estimatePolicy) {

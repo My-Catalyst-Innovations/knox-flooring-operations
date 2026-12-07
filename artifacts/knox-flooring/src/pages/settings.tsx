@@ -144,6 +144,7 @@ export default function Settings() {
       phone: form.phone.trim(),
       email: form.email.trim(),
       website: form.website.trim(),
+      customerReviewUrl: (form.customerReviewUrl ?? "").trim(),
       address: form.address.trim(),
     });
     toast({ title: "Profile saved", description: "Company profile updated." });
@@ -268,6 +269,23 @@ export default function Settings() {
                 value={form.website}
                 onChange={(e) => set({ website: e.target.value })}
               />
+            </div>
+            <div className="md:col-span-2 space-y-2">
+              <Label htmlFor="customer-review-url">Customer review URL</Label>
+              <Input
+                id="customer-review-url"
+                type="url"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                aria-describedby="customer-review-url-help"
+                value={form.customerReviewUrl ?? ""}
+                onChange={(e) => set({ customerReviewUrl: e.target.value })}
+                placeholder="https://..."
+              />
+              <p id="customer-review-url-help" className="text-sm text-muted-foreground">
+                Paste the exact HTTPS link where customers can leave a review. Leave blank to disable review-message copying. Saving does not contact the review service or send a message.
+              </p>
             </div>
             <div className="md:col-span-2 space-y-2">
               <Label htmlFor="company-address">Address</Label>

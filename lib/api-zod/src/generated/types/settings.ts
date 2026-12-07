@@ -17,6 +17,8 @@ export interface Settings {
   phone: string;
   email: string;
   website: string;
+  /** Optional exact HTTPS customer review destination; blank disables review-message copying. */
+  customerReviewUrl?: string;
   defaultWasteFactor: number;
   defaultLaborRateLVP: number;
   defaultLaborRateHardwood: number;

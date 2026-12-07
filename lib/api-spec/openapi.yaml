@@ -5148,6 +5148,9 @@ components:
           type: string
         website:
           type: string
+        customerReviewUrl:
+          type: string
+          description: Optional exact HTTPS customer review destination; blank disables review-message copying.
         defaultWasteFactor:
           type: number
         defaultLaborRateLVP:
@@ -5665,6 +5668,9 @@ components:
           type: string
         website:
           type: string
+        customerReviewUrl:
+          type: string
+          description: Optional exact HTTPS customer review destination; blank disables review-message copying.
         defaultWasteFactor:
           type: number
         defaultLaborRateLVP:

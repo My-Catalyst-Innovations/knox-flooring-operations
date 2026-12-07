@@ -132,6 +132,7 @@ const DEFAULT_SETTINGS: Settings = {
   phone: "",
   email: "",
   website: "",
+  customerReviewUrl: "",
   defaultWasteFactor: 10,
   defaultLaborRateLVP: 2.5,
   defaultLaborRateHardwood: 4.0,
