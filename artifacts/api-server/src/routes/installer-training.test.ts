@@ -12,11 +12,13 @@ const state = vi.hoisted(() => ({
   select: vi.fn(),
   insert: vi.fn(),
   update: vi.fn(),
+  transaction: vi.fn(),
+  ownedRun: null as Record<string, unknown> | null,
   audit: vi.fn(),
 }));
 vi.mock("@workspace/db", async () => ({
   ...(await import("../../../../lib/db/src/schema")),
-  db: { select: state.select, insert: state.insert, update: state.update },
+  db: { select: state.select, insert: state.insert, update: state.update, transaction: state.transaction },
 }));
 vi.mock("@workspace/db/workspace", () => ({
   currentWorkspace: () => null,
@@ -68,6 +70,8 @@ function session(preview = false) {
 beforeEach(() => {
   vi.clearAllMocks();
   state.preferences = [];
+  state.ownedRun = null;
+  state.transaction.mockReset();
   state.reads = [];
   state.predicates = [];
   session();
@@ -75,6 +79,8 @@ beforeEach(() => {
     let table = "";
     const rows = () => {
       if (table === "training_preferences") return state.preferences;
+      if (table === "training_runs" && state.ownedRun) return [state.ownedRun];
+      if (table === "tour_progress" && state.ownedRun) return [{ id: "installer-progress" }];
       if (table === "training_runs" || table === "tour_progress")
         return ["owner", "installer"].map((missionKey) => ({
           id: missionKey,
@@ -122,6 +128,45 @@ beforeEach(() => {
       },
     }),
   }));
+});
+
+it.each([
+  { operation: "resume", saved: false, previous: true, expected: false },
+  { operation: "restart", saved: true, previous: false, expected: true },
+  { operation: "resume", saved: undefined, previous: true, expected: true },
+])("uses the current account narration setting when asked to $operation a run (saved=$saved)", async ({ operation, saved, previous, expected }) => {
+  state.preferences = saved === undefined ? [] : [{ userId: "named-installer", voiceEnabled: saved }];
+  state.ownedRun = {
+    id: "installer-run",
+    userId: "named-installer",
+    missionKey: "installer",
+    manifestVersion: TRAINING_MANIFEST_VERSION,
+    status: operation === "restart" ? "dismissed" : "paused",
+    currentStep: 1,
+    voiceEnabled: previous,
+    checkpoints: ["installer-work:skipped"],
+    startedAt: "2026-12-07T12:00:00Z",
+  };
+  state.transaction.mockImplementation(async (work) => work({
+    execute: async () => [],
+    select: state.select,
+    update: (table: Parameters<typeof getTableName>[0]) => ({
+      set: (values: Record<string, unknown>) => ({
+        where: () => {
+          if (getTableName(table) !== "training_runs" || values.status !== "active") return Promise.resolve();
+          state.ownedRun = { ...state.ownedRun, ...values };
+          return { returning: async () => [state.ownedRun] };
+        },
+      }),
+    }),
+  }));
+
+  const result = operation === "restart"
+    ? request(app).post("/demo/missions/installer/restart").send({ runId: "installer-run" })
+    : request(app).put("/demo/missions/installer").send({ runId: "installer-run", status: "active", currentStep: 1 });
+  const response = await result.set("Host", "practice.example.invalid").set("x-csrf-token", "csrf").expect(200);
+  expect(response.body).toMatchObject({ id: "installer-run", voiceEnabled: expected });
+  expect(state.ownedRun?.voiceEnabled).toBe(expected);
 });
 it("authenticates Installer training, excludes baseline/business data and filters effective-role progress", async () => {
   const response = await request(app)

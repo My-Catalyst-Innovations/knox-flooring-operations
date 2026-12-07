@@ -335,14 +335,19 @@ export function DemoCenter() {
     try { await savePreference({ welcomeDismissed: true }); } catch { /* The invitation remains non-blocking. */ }
   };
 
+  const adoptRun = (run: TrainingRun) => {
+    setActiveRun(run);
+    setVoiceEnabled(run.voiceEnabled);
+    if (!run.voiceEnabled) stopAudio();
+  };
+
   const startMission = async (item: MissionDefinition, withVoice: boolean) => {
     if (!status?.practice.enabled) return;
     setBusy(true); setError("");
     try {
       if (isActualOwner && item.role !== user?.role) await switchPersona(item.role === "owner" ? null : item.role);
       const run = await api<TrainingRun>(`/demo/missions/${item.key}/start`, { method: "POST", body: JSON.stringify({ voiceEnabled: withVoice }) });
-      setVoiceEnabled(withVoice);
-      setActiveRun(run);
+      adoptRun(run);
       setActiveGuide(null);
       setCenterOpen(false);
       setStatus((current) => current ? { ...current, runs: [run, ...current.runs.filter((candidate) => candidate.id !== run.id)], preferences: { ...current.preferences, voiceEnabled: withVoice, welcomeDismissed: true } } : current);
@@ -357,7 +362,7 @@ export function DemoCenter() {
     try {
       if (isActualOwner && item.role !== user?.role) await switchPersona(item.role === "owner" ? null : item.role);
       const resumed = await api<TrainingRun>(`/demo/missions/${run.missionKey}`, { method: "PUT", body: JSON.stringify({ runId: run.id, status: "active", currentStep: run.currentStep }) });
-      setActiveRun(resumed); setVoiceEnabled(resumed.voiceEnabled); setCenterOpen(false);
+      adoptRun(resumed); setCenterOpen(false);
     } catch (nextError) { setError(errorText(nextError)); }
     finally { setBusy(false); }
   };
@@ -369,7 +374,7 @@ export function DemoCenter() {
       const item = status?.missions.find((candidate) => candidate.key === run.missionKey);
       if (isActualOwner && item && item.role !== user?.role) await switchPersona(item.role === "owner" ? null : item.role);
       const restarted = await api<TrainingRun>(`/demo/missions/${run.missionKey}/restart`, { method: "POST", body: JSON.stringify({ runId: run.id }) });
-      setActiveRun(restarted); setActiveGuide(null); setCenterOpen(false);
+      adoptRun(restarted); setActiveGuide(null); setCenterOpen(false);
     } catch (nextError) { setError(errorText(nextError)); }
     finally { setBusy(false); }
   };
@@ -417,7 +422,7 @@ export function DemoCenter() {
     setBusy(true);
     try {
       const updated = await api<TrainingRun>(`/demo/missions/${activeRun.missionKey}`, { method: "PUT", body: JSON.stringify({ runId: activeRun.id, status: "active", currentStep: activeRun.currentStep - 1 }) });
-      setActiveRun(updated);
+      adoptRun(updated);
     } catch (nextError) { setError(errorText(nextError)); }
     finally { setBusy(false); }
   };

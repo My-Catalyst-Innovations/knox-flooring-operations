@@ -27,7 +27,7 @@ function status(kind: "info" | "action" = "info"): TrainingStatus {
 function installApi(kind: "info" | "action" = "info") {
   mocks.api.mockImplementation((path: string, options?: RequestInit) => {
     if (path === "/api/demo/status") return Promise.resolve(status(kind));
-    if (path.endsWith("/start")) return Promise.resolve({ id: "run-1", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "active", currentStep: 0, voiceEnabled: false, checkpoints: [], startedAt: "now", updatedAt: "now" });
+    if (path.endsWith("/start")) return Promise.resolve({ id: "run-1", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "active", currentStep: 0, voiceEnabled: JSON.parse(String(options?.body)).voiceEnabled, checkpoints: [], startedAt: "now", updatedAt: "now" });
     if (path.endsWith("/verify")) return Promise.resolve({ id: "run-1", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "completed", currentStep: 0, voiceEnabled: false, checkpoints: ["executive-dashboard"], startedAt: "now", updatedAt: "now", complete: true });
     if (path === "/api/demo/preferences" && options?.method === "PUT") return Promise.resolve(preferences);
     throw new Error(`Unexpected request: ${path}`);
@@ -386,6 +386,38 @@ describe("DemoCenter", () => {
     expect(audio.audio).not.toHaveBeenCalled();
     expect(screen.queryByText(/OpenAI backup narrator/)).not.toBeInTheDocument();
     expect(screen.queryByText(/temporarily unavailable/i)).not.toBeInTheDocument();
+  });
+
+  it.each(["pending", "playing"])("stops %s narration when a same-step restart returns the saved mute preference", async audioStatus => {
+    const run = { id: "run-1", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "active", currentStep: 0, voiceEnabled: true, checkpoints: [], startedAt: "now", updatedAt: "now" };
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === "/api/demo/status") return status();
+      if (path.endsWith("/start")) return run;
+      if (path.endsWith("/restart")) return { ...run, voiceEnabled: false };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    let reply!: (response: Response) => void;
+    const fetchMock = vi.fn((_url: string, _options: RequestInit) => audioStatus === "playing"
+      ? Promise.resolve(narrationResponse())
+      : new Promise<Response>(resolve => { reply = resolve; }));
+    const audio = installAudio(fetchMock);
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: "Start with Voice" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    if (audioStatus === "playing") await waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    expect(await screen.findByRole("button", { name: "Turn on narration" })).toBeVisible();
+    expect(screen.getByText("Your command center")).toBeVisible();
+    if (audioStatus === "playing") expect(audio.pause).toHaveBeenCalledTimes(1);
+    else {
+      expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true);
+      await act(async () => { reply(narrationResponse()); });
+      expect(audio.play).not.toHaveBeenCalled();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("ignores narration from an old step and aborts its prefetch after advancing", async () => {

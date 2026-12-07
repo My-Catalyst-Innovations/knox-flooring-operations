@@ -73,6 +73,12 @@ async function getMissionRun(tx: TrainingTransaction, userId: string, missionKey
   return run;
 }
 
+async function getRunVoicePreference(tx: TrainingTransaction, run: TrainingRun) {
+  const [preferences] = await tx.select({ voiceEnabled: trainingPreferencesTable.voiceEnabled })
+    .from(trainingPreferencesTable).where(eq(trainingPreferencesTable.userId, run.userId)).limit(1);
+  return preferences?.voiceEnabled ?? run.voiceEnabled;
+}
+
 async function deactivateOtherRuns(tx: TrainingTransaction, userId: string, missionKey: string, now: string, status: "paused" | "dismissed", keepRun?: string) {
   await tx.update(trainingRunsTable).set({ status, updatedAt: now }).where(and(
     eq(trainingRunsTable.userId, userId), eq(trainingRunsTable.missionKey, missionKey), eq(trainingRunsTable.status, "active"),
@@ -232,7 +238,8 @@ router.put("/demo/missions/:key", domainRoute(async (req, res) => {
     }
     const now = new Date().toISOString();
     await deactivateOtherRuns(tx, userId, mission.key, now, "paused", run.id);
-    const [updated] = await tx.update(trainingRunsTable).set({ status: "active", currentStep, updatedAt: now })
+    const voiceEnabled = await getRunVoicePreference(tx, run);
+    const [updated] = await tx.update(trainingRunsTable).set({ status: "active", currentStep, voiceEnabled, updatedAt: now })
       .where(eq(trainingRunsTable.id, run.id)).returning();
     await saveLegacyProgress(tx, updated);
     return updated;
@@ -302,8 +309,9 @@ router.post("/demo/missions/:key/restart", domainRoute(async (req, res) => {
     const run = await getMissionRun(tx, userId, mission.key, String(req.body?.runId ?? ""));
     const now = new Date().toISOString();
     await deactivateOtherRuns(tx, userId, mission.key, now, "paused", run.id);
+    const voiceEnabled = await getRunVoicePreference(tx, run);
     const [updated] = await tx.update(trainingRunsTable).set({
-      manifestVersion: TRAINING_MANIFEST_VERSION, status: "active", currentStep: 0, checkpoints: [],
+      manifestVersion: TRAINING_MANIFEST_VERSION, status: "active", currentStep: 0, checkpoints: [], voiceEnabled,
       practiceData: { environment: "practice" }, startedAt: now, completedAt: null, updatedAt: now,
     }).where(eq(trainingRunsTable.id, run.id)).returning();
     await saveLegacyProgress(tx, updated);
