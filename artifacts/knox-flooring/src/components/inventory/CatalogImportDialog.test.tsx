@@ -36,6 +36,7 @@ const preview: CatalogImportPreview = {
   ],
   newProducts: 1,
   errors: [],
+  openingValue: null,
   previewKey: "confirmed-file-preview",
 };
 
@@ -65,6 +66,7 @@ it("previews the file, then sends its reviewed file key on explicit confirmation
   });
   expect(screen.getByText("00014")).toBeInTheDocument();
   expect(screen.getByText(/unit_cost is the reviewed acquisition cost per stock unit/)).toBeInTheDocument();
+  expect(screen.queryByText(/Total opening stock value/)).not.toBeInTheDocument();
   expect(operation).toHaveBeenCalledExactlyOnceWith(
     "/products/catalog-import/preview",
     "POST",
@@ -81,6 +83,24 @@ it("previews the file, then sends its reviewed file key on explicit confirmation
     { csv, previewKey: preview.previewKey },
   );
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+});
+
+it("shows the reviewed acquisition total before approving the import", async () => {
+  operation.mockResolvedValueOnce({
+    ...preview,
+    openingValue: 240,
+    rows: [
+      { ...preview.rows[0], warehouse: "Main", onHand: 3 },
+      { ...preview.rows[0], line: 3, warehouse: "Truck", onHand: 2 },
+    ],
+  });
+  uploadCatalog();
+
+  expect(await screen.findByText("Total opening stock value $240.00")).toBeVisible();
+  expect(screen.getByRole("cell", { name: /Main\s*3 box/ })).toBeVisible();
+  expect(screen.getByRole("cell", { name: /Truck\s*2 box/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Import 1 product" })).toBeEnabled();
+  expect(operation).toHaveBeenCalledTimes(1);
 });
 
 it("keeps the import disabled when any row requires correction", async () => {

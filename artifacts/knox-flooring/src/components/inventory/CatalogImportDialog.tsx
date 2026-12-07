@@ -27,6 +27,10 @@ const formatPrice = new Intl.NumberFormat("en-US", {
 }).format;
 const formatCount = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 })
   .format;
+const formatValue = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+}).format;
 
 function CatalogImportForm({ setBusy }: { setBusy(busy: boolean): void }) {
   const refresh = useRefreshOperations();
@@ -225,6 +229,11 @@ function CatalogImportForm({ setBusy }: { setBusy(busy: boolean): void }) {
           <p className="text-sm" role="status">
             {preview?.newProducts} new · {existing} existing · {rowsWithErrors}{" "}
             {rowsWithErrors === 1 ? "row needs" : "rows need"} review
+            {preview?.openingValue != null && (
+              <span className="mt-1 block font-medium">
+                Total opening stock value {formatValue(preview.openingValue)}
+              </span>
+            )}
           </p>
           <div className="max-h-72 overflow-auto rounded-md border">
             <table
@@ -278,7 +287,7 @@ function CatalogImportForm({ setBusy }: { setBusy(busy: boolean): void }) {
           <div className="flex justify-end">
             <Button
               onClick={confirm}
-              disabled={pending || rowsWithErrors > 0 || !preview?.newProducts}
+              disabled={pending || rowsWithErrors > 0 || !preview?.newProducts || !!preview.errors.length}
             >
               Import {preview?.newProducts ?? 0}{" "}
               {preview?.newProducts === 1 ? "product" : "products"}

@@ -32,5 +32,6 @@ export interface CatalogImportPreview {
   rows: CatalogImportRow[];
   errors: string[];
   newProducts: number;
+  openingValue: number | null;
   previewKey: string;
 }
