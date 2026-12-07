@@ -1,4 +1,4 @@
-import { easternBusinessDate, isActiveJob, isOverdueInvoice, isMaterialException, materialExceptionCount } from "@workspace/domain";
+import { easternBusinessDate, isActiveJob, isOverdueInvoice, isMaterialException, materialExceptionCount, invoiceSubtotal } from "@workspace/domain";
 import { randomUUID } from "node:crypto";
 import { Router, type IRouter } from "express";
 import { aiRequestAuditsTable, db, invoicesTable, jobsTable, leadsTable, materialsTable, proposalsTable, tasksTable } from "@workspace/db";
@@ -42,16 +42,22 @@ const briefingSchema = {
 };
 
 const urgencyWeight = { critical: 0, high: 1, normal: 2 } as const;
+const formatMoney = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format;
 
 router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"), async (req, res) => {
   const started = Date.now();
+  // Filter before constructing candidates or sending context to OpenAI. Removing
+  // finance cards only in the browser would still disclose their source values.
+  const ownerAccess = req.auth!.role === "owner";
+  const salesAccess = ownerAccess || req.auth!.role === "sales";
+  const operationsAccess = ownerAccess || req.auth!.role === "operations";
   const [leads, jobs, invoices, tasks, materials, proposals] = await Promise.all([
-    db.select().from(leadsTable),
+    salesAccess ? db.select().from(leadsTable) : Promise.resolve([] as Array<typeof leadsTable.$inferSelect>),
     db.select().from(jobsTable),
-    db.select().from(invoicesTable),
+    ownerAccess ? db.select().from(invoicesTable) : Promise.resolve([] as Array<typeof invoicesTable.$inferSelect>),
     db.select().from(tasksTable),
-    db.select().from(materialsTable),
-    db.select().from(proposalsTable),
+    operationsAccess ? db.select().from(materialsTable) : Promise.resolve([] as Array<typeof materialsTable.$inferSelect>),
+    salesAccess ? db.select().from(proposalsTable) : Promise.resolve([] as Array<typeof proposalsTable.$inferSelect>),
   ]);
   const now = new Date();
   const today = easternBusinessDate(now);
@@ -67,7 +73,7 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
       function: "Finance",
       urgency: overdue ? "critical" : "high",
       title: `${overdue ? "Collect overdue" : "Review open"} invoice ${invoice.invoiceNumber}`,
-      reason: `$${Math.round(balance).toLocaleString()} remains open${invoice.dueDate ? `; due ${invoice.dueDate}` : ""}.`,
+      reason: `${formatMoney(balance)} remains open${invoice.dueDate ? `; due ${invoice.dueDate}` : ""}.`,
       nextAction: overdue ? "Confirm the payment contact and record the next collection step." : "Confirm delivery, approval, and expected payment date.",
       href: "/invoices",
     });
@@ -79,7 +85,7 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
       function: "Sales",
       urgency: lead.followUpDate < today ? "high" : "normal",
       title: `Follow up on ${lead.flooringInterest} opportunity`,
-      reason: `${lead.stage} lead in ${lead.city || "the service area"}; approximately $${Math.round(lead.estimatedValue).toLocaleString()} potential value.`,
+      reason: `${lead.stage} lead in ${lead.city || "the service area"}; approximately ${formatMoney(lead.estimatedValue)} potential value.`,
       nextAction: "Open the lead, make contact, and schedule the next measurable commitment.",
       href: `/leads/${lead.id}`,
     });
@@ -125,18 +131,26 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
   }
   const orderedCandidates = priorities.sort((a, b) => urgencyWeight[a.urgency] - urgencyWeight[b.urgency]).slice(0, 12);
   const metrics = {
-    openLeads: leads.filter((lead) => !["Won", "Lost"].includes(lead.stage)).length,
+    ...(salesAccess ? { openLeads: leads.filter((lead) => !["Won", "Lost"].includes(lead.stage)).length } : {}),
     activeJobs: jobs.filter(isActiveJob).length,
-    openInvoiceBalance: Math.round(invoices.reduce((sum, invoice) => sum + (nonCollectibleStatuses.has(invoice.status) ? 0 : Math.max(0, invoice.balanceAmount)), 0)),
-    overdueInvoices: invoices.filter((invoice) => isOverdueInvoice(invoice, today)).length,
+    ...(ownerAccess ? {
+      // Reuse the invoice cent accumulator so partial payments and small balances
+      // reconcile exactly; neither whole-dollar rounding nor floating sums apply.
+      openInvoiceBalance: invoiceSubtotal(invoices.filter(invoice => !nonCollectibleStatuses.has(invoice.status)).map(invoice => ({ quantity: 1, unitPrice: Math.max(0, invoice.balanceAmount) }))),
+      overdueInvoices: invoices.filter((invoice) => isOverdueInvoice(invoice, today)).length,
+    } : {}),
     materialExceptions: materialExceptionCount(jobs, materials, today),
-    proposalsAwaitingDecision: proposals.filter((proposal) => ["Sent", "Viewed"].includes(proposal.status)).length,
+    ...(salesAccess ? { proposalsAwaitingDecision: proposals.filter((proposal) => ["Sent", "Viewed"].includes(proposal.status)).length } : {}),
   };
   const fallback: BriefingAI = {
-    executiveSummary: `${metrics.openLeads} open leads, ${metrics.activeJobs} active jobs, and $${metrics.openInvoiceBalance.toLocaleString()} in open invoicing require a coordinated sales, operations, and finance rhythm.`,
+    executiveSummary: ownerAccess
+      ? `${metrics.openLeads} open leads, ${metrics.activeJobs} active jobs, and ${formatMoney(metrics.openInvoiceBalance!)} in open invoicing require a coordinated sales, operations, and finance rhythm.`
+      : salesAccess
+        ? `${metrics.openLeads} open leads and ${metrics.proposalsAwaitingDecision} proposals awaiting a decision need clear sales follow-ups and operational handoffs.`
+        : `${metrics.activeJobs} active jobs and ${metrics.materialExceptions} material exceptions need coordinated scheduling and installation follow-through.`,
     priorityIds: orderedCandidates.map((item) => item.id),
-    handoffs: ["Sales should confirm accepted scope before Operations reserves labor.", "Operations should confirm material readiness before customer schedule commitments.", "Finance should follow payment status back into the job record so margin and closeout stay accurate."],
-    opportunities: metrics.proposalsAwaitingDecision ? [`${metrics.proposalsAwaitingDecision} proposals are awaiting a customer decision and are the fastest near-term revenue opportunity.`] : ["Focus sales effort on measured and quoted opportunities with clear next steps."],
+    handoffs: ["Sales should confirm accepted scope before Operations reserves labor.", "Operations should confirm material readiness before customer schedule commitments.", ...(ownerAccess ? ["Finance should follow payment status back into the job record so margin and closeout stay accurate."] : [])],
+    opportunities: salesAccess ? metrics.proposalsAwaitingDecision ? [`${metrics.proposalsAwaitingDecision} proposals are awaiting a customer decision and are the fastest near-term revenue opportunity.`] : ["Focus sales effort on measured and quoted opportunities with clear next steps."] : ["Resolve material and schedule blockers before the next installation."],
     risks: metrics.materialExceptions ? [`${metrics.materialExceptions} jobs or unlinked deliveries with material exceptions may affect committed install dates.`] : ["No material exception is currently blocking the top-priority schedule."],
     confidence: "high",
   };
@@ -153,7 +167,7 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
       const ai = await createStructuredResponse<BriefingAI>({
         schemaName: "knox_operations_brief",
         schema: briefingSchema,
-        instructions: "You are the Knoxville Flooring operations chief of staff. Prioritize only the supplied candidate IDs. Do not invent customers, amounts, dates, jobs, or actions. Connect handoffs across Sales, Operations, and Finance. Keep the executive summary and recommendations concise and operational. Return each supplied priority ID at most once.",
+        instructions: "You are the Knoxville Flooring operations chief of staff. Prioritize only the supplied candidate IDs. Do not invent customers, amounts, dates, jobs, or actions. Use only the role-authorized metrics and candidates provided; omitted metrics are restricted, not zero. Connect the supplied operational handoffs. Keep the executive summary and recommendations concise and operational. Return each supplied priority ID at most once.",
         input: { metrics, candidates: orderedCandidates.map(({ id, function: area, urgency, title, reason, nextAction }) => ({ id, area, urgency, title, reason, nextAction })) },
         promptCacheKey: PROMPT_VERSION,
         safetyIdentifier: req.auth!.userId,
@@ -169,6 +183,8 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
     }
   } else if (hasOpenAI()) {
     fallbackReason = `Daily OpenAI request limit reached (${budget?.limit ?? 100})`;
+  } else {
+    fallbackReason = "OpenAI is not configured for this workspace. This briefing is calculated from saved system records.";
   }
   const byId = new Map(orderedCandidates.map((item) => [item.id, item]));
   const selectedIds = [...new Set(analysis.priorityIds)].filter((id) => byId.has(id));

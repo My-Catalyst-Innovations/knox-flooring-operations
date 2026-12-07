@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   authorizeSms: vi.fn(),
   recheckSms: vi.fn(),
   inboundPreference: vi.fn(),
+  role: "owner" as "owner" | "sales" | "operations" | "installer",
+  linkedIds: new Set<string>(),
 }));
 
 // This suite isolates message/provider mechanics. The real durable permission
@@ -38,6 +40,9 @@ vi.mock("@workspace/db", async () => {
     await import("../../../../lib/db/src/schema/communications");
   const { demoOutboxTable } =
     await import("../../../../lib/db/src/schema/demo");
+  const { leadsTable } = await import("../../../../lib/db/src/schema/leads");
+  const { jobsTable } = await import("../../../../lib/db/src/schema/jobs");
+  const { proposalsTable } = await import("../../../../lib/db/src/schema/proposals");
   const { PgDialect } = await import("drizzle-orm/pg-core");
   const dialect = new PgDialect();
   const client = {
@@ -62,9 +67,10 @@ vi.mock("@workspace/db", async () => {
       },
     }),
     select: (projection?: unknown) => ({
-      from: () => ({
+      from: (table: unknown) => ({
         where: (condition: Parameters<typeof dialect.sqlToQuery>[0]) => {
           const query = dialect.sqlToQuery(condition);
+          if ([leadsTable, jobsTable, proposalsTable].includes(table as typeof leadsTable)) return { limit: async () => state.linkedIds.has(String(query.params[0])) ? [{ id: query.params[0] }] : [] };
           const matches = [state.row];
           return Object.assign(Promise.resolve(matches), {
             limit: async () => {
@@ -137,7 +143,7 @@ vi.mock("@workspace/db", async () => {
     ...client,
     transaction: (fn: (tx: typeof client) => Promise<unknown>) => fn(client),
   };
-  return { db, communicationsTable, demoOutboxTable };
+  return { db, communicationsTable, demoOutboxTable, leadsTable, jobsTable, proposalsTable };
 });
 
 import communicationsRouter from "./communications";
@@ -159,7 +165,7 @@ const app = express()
         userId: "user-id",
         email: "staff@example.com",
         name: "Staff",
-        role: "owner",
+        role: state.role,
         actualRole: "owner",
         previewRole: null,
         csrfToken: "unused",
@@ -214,6 +220,8 @@ function postCallback(
 
 beforeEach(() => {
   state.row = undefined;
+  state.role = "owner";
+  state.linkedIds.clear();
   state.suppression = false;
   state.candidates = [];
   state.inbound.clear();
@@ -263,6 +271,49 @@ it("captures demo messages once, even with externally enabled delivery settings"
     expect.objectContaining({ status: "captured", externalDelivery: false }),
   );
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("explicit SMS capture stays local after live delivery is enabled and retries do not duplicate it", async () => {
+  signalWire();
+  state.linkedIds.add("job-capture");
+  const message = { to, body: "Fictional portal https://works.example.test/p/test-token", customerKey: "job:job-capture", customerName: "Fictional customer", idempotencyKey: "explicit-capture-1" };
+  const results = await Promise.all([request(app).post("/communications/sms/capture").send(message), request(app).post("/communications/sms/capture").send(message)]);
+  expect(results.map(result => result.status).sort()).toEqual([200, 201]);
+  expect(results[0].body).toEqual(results[1].body);
+  expect(results[0].body).toMatchObject({ status: "captured", customerKey: "job:job-capture", body: message.body, providerMessageId: expect.stringMatching(/^demo:/) });
+  expect(state.capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ externalDelivery: false, body: message.body }));
+  expect(state.authorizeSms).not.toHaveBeenCalled();
+  expect(state.recheckSms).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  await request(app).post("/communications/sms/capture").send({ ...message, body: "Changed after capture" }).expect(409);
+  expect(state.capture).toHaveBeenCalledTimes(1);
+});
+
+it.each(["owner", "sales"] as const)("allows %s to capture without a provider or recipient consent grant", async (role) => {
+  state.role = role;
+  vi.stubEnv("COMMS_SMS_DELIVERY_MODE", "capture");
+  const capability = await request(app).get("/communications/sms/status").expect(200);
+  expect(capability.body).toMatchObject({ captureAvailable: true, serverSendAvailable: false });
+  await request(app).post("/communications/sms/capture").send({ to, body: "A private rehearsal", idempotencyKey: "capture-permission-1" }).expect(201);
+  expect(state.authorizeSms).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(["operations", "installer"] as const)("denies %s capture access", async (role) => {
+  state.role = role;
+  await request(app).post("/communications/sms/capture").send({ to, body: "Denied", idempotencyKey: "capture-denied-1" }).expect(403);
+  expect(state.capture).not.toHaveBeenCalled();
+});
+
+it.each([{ leadId: "missing-lead" }, { customerKey: "job:missing-job" }, { customerKey: "quote:missing-quote" }])("rejects missing or other-workspace capture record links: %j", async (link) => {
+  await request(app).post("/communications/sms/capture").send({ to, body: "Not linked", idempotencyKey: "capture-link-1", ...link }).expect(404);
+  expect(state.capture).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("requires an idempotency identifier for an explicit capture", async () => {
+  await request(app).post("/communications/sms/capture").send({ to, body: "Missing key" }).expect(400);
+  expect(state.capture).not.toHaveBeenCalled();
 });
 
 it("submits one send per idempotency key and rejects a changed message using that key", async () => {

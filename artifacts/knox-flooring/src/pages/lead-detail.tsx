@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { customerReviewUrlError } from "@workspace/domain";
 import { useUrlState } from "@/hooks/use-url-state";
 import { useLeadConversion } from "@/hooks/use-lead-conversion";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
@@ -283,13 +284,16 @@ export default function LeadDetail() {
     }
   };
 
-  const reviewMessage = `Hi ${lead.customerName}, thank you for choosing ${
+  const configuredReviewUrl = settings.customerReviewUrl?.trim();
+  const reviewUrl = configuredReviewUrl && !customerReviewUrlError(configuredReviewUrl) ? configuredReviewUrl : null;
+  const reviewMessage = reviewUrl ? `Hi ${lead.customerName}, thank you for choosing ${
     settings.companyName || "Knox Flooring"
-  }! We'd love it if you could share your experience with a quick review: ${
-    settings.website ? `https://${settings.website.replace(/^https?:\/\//, "")}/review` : "[your review link]"
-  }. It really helps our small business. Thank you! — ${settings.ownerName || "The Knox Flooring Team"}`;
+  }! We'd love it if you could share your experience with a quick review:\n${
+    reviewUrl
+  }\n\nIt really helps our small business. Thank you! — ${settings.ownerName || "The Knox Flooring Team"}` : "";
 
   const copyReview = async () => {
+    if (!reviewUrl) return;
     try {
       await navigator.clipboard.writeText(reviewMessage);
       toast({ title: "Review message copied" });
@@ -803,12 +807,16 @@ export default function LeadDetail() {
               review. Nothing is sent automatically.
             </DialogDescription>
           </DialogHeader>
-          <Textarea readOnly value={reviewMessage} rows={6} className="text-sm" />
+          {reviewUrl ? <Textarea aria-label="Review message" readOnly value={reviewMessage} rows={6} className="text-sm" /> : (
+            <p role="status" className="rounded border bg-muted/30 p-3 text-sm">
+              Ask the owner to add a valid Customer review URL in Settings → Company Profile before copying a review message.
+            </p>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setReviewOpen(false)}>
               Close
             </Button>
-            <Button onClick={copyReview}>
+            <Button onClick={copyReview} disabled={!reviewUrl}>
               <Copy className="w-4 h-4 mr-2" /> Copy Message
             </Button>
           </DialogFooter>

@@ -41,6 +41,7 @@ import demoRouter from "./demo";
 import aiEstimatesRouter from "./ai-estimates";
 import aiOperationsRouter from "./ai-operations";
 import integrationHealthRouter from "./integration-health";
+import recordHistoryRouter from "./record-history";
 
 import customersRouter from "./customers";
 import customerImportsRouter from "./customer-imports";
@@ -82,6 +83,7 @@ router.use(demoRouter);
 router.use(aiEstimatesRouter);
 router.use(aiOperationsRouter);
 router.use(integrationHealthRouter);
+router.use(recordHistoryRouter);
 router.use(customersRouter);
 router.use(customerImportsRouter);
 router.use(legacyHistoryRouter);

@@ -1,8 +1,10 @@
 import { DepositEditor, type DepositEditState } from "@/components/proposals/DepositEditor";
+import { openProposalPrint } from "@/components/proposals/proposal-print";
 import { DataBoundary } from "@/components/layout/DataBoundary";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { useCommunications, useStore } from "@/hooks/use-store";
+import { useAuth } from "@/contexts/auth";
 import { useToast } from "@/hooks/use-toast";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { Card, CardContent, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
@@ -99,13 +101,13 @@ function formatDate(iso?: string) {
 }
 
 export default function Proposals() {
+  const { user } = useAuth();
   const {
     queryState,
     proposals,
     jobs,
     products,
     salespeople,
-    updateProposalStatus,
     updateProposal,
     convertProposal,
     settings,
@@ -115,22 +117,33 @@ export default function Proposals() {
 
   const [selectedQuery, setSelectedQuery] = useUrlState<string>("proposal", "");
   const selectedId = selectedQuery || null;
+  const [openedProposal, setOpenedProposal] = useState<Proposal | null>(null);
+  const [lineDrafts, setLineDrafts] = useState<Record<string, string>>({});
+  const [termsDraft, setTermsDraft] = useState<string | null>(null);
+  const [editError, setEditError] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const editBusyRef = useRef(false);
+  const [reloadEpoch, setReloadEpoch] = useState(0);
+  const [addProductId, setAddProductId] = useState("");
+  const [addQty, setAddQty] = useState("1");
+  const otherDirty = Object.keys(lineDrafts).length > 0 || termsDraft !== null || Boolean(addProductId);
   const [depositEdit, setDepositEdit] = useState<DepositEditState & { proposalId: string | null }>({ proposalId: null, dirty: false, busy: false });
   const activeDepositEdit = depositEdit.proposalId === selectedId ? depositEdit : { dirty: false, busy: false };
   const depositEditRef = useRef<DepositEditState>(activeDepositEdit);
-  depositEditRef.current = activeDepositEdit;
-  const canLeaveDeposit = useCallback(() => !depositEditRef.current.busy && (!depositEditRef.current.dirty || window.confirm("Discard your unsaved deposit changes?")), []);
-  const confirmDepositDiscard = useUnsavedChanges(activeDepositEdit.dirty || activeDepositEdit.busy, canLeaveDeposit);
+  depositEditRef.current = { dirty: activeDepositEdit.dirty || otherDirty, busy: activeDepositEdit.busy || editBusy };
+  const canLeaveDeposit = useCallback(() => !depositEditRef.current.busy && (!depositEditRef.current.dirty || window.confirm("Discard your unsaved proposal changes?")), []);
+  const confirmDepositDiscard = useUnsavedChanges(activeDepositEdit.dirty || activeDepositEdit.busy || otherDirty || editBusy, canLeaveDeposit);
   const onDepositEditStateChange = useCallback((state: DepositEditState) => {
-    depositEditRef.current = state;
+    depositEditRef.current = { dirty: state.dirty || otherDirty, busy: state.busy || editBusy };
     setDepositEdit({ proposalId: selectedId, ...state });
-  }, [selectedId]);
+  }, [selectedId, otherDirty, editBusy]);
   const setSelectedId = (id: string | null) => {
     if (id === selectedId || !confirmDepositDiscard()) return;
     // Clear the guard synchronously after confirmation so the query navigation
     // for this same close/switch cannot ask a second time.
     depositEditRef.current = { dirty: false, busy: false };
     setDepositEdit({ proposalId: id, dirty: false, busy: false });
+    setLineDrafts({}); setTermsDraft(null); setAddProductId(""); setAddQty("1"); setEditError("");
     setSelectedQuery(id ?? "");
   };
   const [search, setSearch] = useUrlState<string>("q", "");
@@ -140,10 +153,38 @@ export default function Proposals() {
   const [converting, setConverting] = useState(false);
   const [quoteEmailOpen, setQuoteEmailOpen] = useState(false);
   const [smsQuoteId, setSmsQuoteId] = useState<string | null>(null);
-  const [addProductId, setAddProductId] = useState("");
-  const [addQty, setAddQty] = useState(1);
+  const latestProposal = proposals.find((p) => p.id === selectedId) ?? null;
+  // A refetched list must not replace the version against which this editor's
+  // line arrays and terms were composed. Only a successful save or explicit
+  // reload advances the open editor's baseline.
+  const selected = openedProposal?.id === selectedId ? openedProposal : latestProposal;
+  useEffect(() => {
+    if (!selectedId) setOpenedProposal(null);
+    else if (openedProposal?.id !== selectedId && latestProposal) setOpenedProposal(latestProposal);
+  }, [selectedId, latestProposal, openedProposal?.id]);
 
-  const selected = proposals.find((p) => p.id === selectedId) ?? null;
+  const saveProposal = async (record: Proposal, patch: Partial<Proposal>) => {
+    if (editBusyRef.current) throw new Error("Wait for the current proposal save to finish.");
+    editBusyRef.current = true; setEditBusy(true); setEditError("");
+    try {
+      const saved = await updateProposal(record.id, { ...patch, revision: patch.revision ?? record.revision });
+      if (record.id === selectedId) setOpenedProposal(saved ?? { ...record, ...patch, revision: (record.revision ?? 0) + 1 });
+      return saved;
+    } catch (cause) {
+      setEditError(cause instanceof Error ? cause.message : "Proposal changes were not saved. Your draft is still here.");
+      throw cause;
+    } finally { editBusyRef.current = false; setEditBusy(false); }
+  };
+  const reloadProposal = async () => {
+    if (!confirmDepositDiscard()) return;
+    try {
+      const result = await queryState.proposals.refetch();
+      const current = result.data?.find(p => p.id === selectedId);
+      if (!current) throw new Error("This proposal could not be reloaded. Your draft is still here.");
+      setOpenedProposal(current as Proposal); setLineDrafts({}); setTermsDraft(null); setAddProductId(""); setAddQty("1");
+      setEditError(""); setDepositEdit({ proposalId: selectedId, dirty: false, busy: false }); setReloadEpoch(epoch => epoch + 1);
+    } catch (cause) { setEditError(cause instanceof Error ? cause.message : "Reload failed. Your draft is still here."); }
+  };
   const quoteMessages = useCommunications(selected ? { customerKey: `quote:${selected.id}` } : {});
   const quoteReadyToShare = selected && ["Sent", "Viewed"].includes(selected.status) && Boolean(selected.shareToken);
   const selectedJob = selected && jobs.find((job) => job.id === (selected.convertedJobId ?? selected.jobId));
@@ -165,7 +206,7 @@ export default function Proposals() {
 
   const enableQuoteLink = async (p: Proposal) => {
     try {
-    await updateProposalStatus(p.id, "Sent");
+    await saveProposal(p, { status: "Sent" });
     toast({
       title: "Customer link is ready",
       description: "Open the quote to email or copy the link.",
@@ -177,6 +218,10 @@ export default function Proposals() {
     if (!selected || !addProductId) return;
     const product = products.find((p) => p.id === addProductId);
     if (!product) return;
+    const quantity = Number(addQty);
+    if (!addQty.trim() || !Number.isFinite(quantity) || quantity <= 0) {
+      setEditError("Enter a quantity greater than zero. No item was added."); return;
+    }
     if (selected.lineItems.some((li) => li.productId === product.id)) {
       toast({ title: "Already added", description: `${product.name} is already on this quote.` });
       return;
@@ -188,35 +233,43 @@ export default function Proposals() {
       category: product.category,
       sku: product.sku,
       unit: product.unit,
-      quantity: Number(addQty) || 1,
+      quantity,
       unitPrice: product.price,
     };
-    await updateProposal(selected.id, { lineItems: [...selected.lineItems, item] });
-    setAddProductId("");
-    setAddQty(1);
+    try {
+      await saveProposal(selected, { lineItems: [...selected.lineItems, item] });
+      setAddProductId(""); setAddQty("1");
+    } catch { /* The rejected selection and quantity remain available. */ }
   };
 
   const handleRemoveLineItem = async (itemId: string) => {
     if (!selected) return;
-    await updateProposal(selected.id, {
+    try { await saveProposal(selected, {
       lineItems: selected.lineItems.filter((li) => li.id !== itemId),
-    });
+    }); } catch { /* Show the conflict without deleting the open line. */ }
   };
 
-  const handleUpdateQty = async (itemId: string, qty: number) => {
+  const handleUpdateQty = async (itemId: string, raw: string) => {
     if (!selected) return;
-    await updateProposal(selected.id, {
+    const qty = Number(raw);
+    if (!raw.trim() || !Number.isFinite(qty) || qty <= 0) { setEditError("Enter a quantity greater than zero. Your change has not been saved."); return; }
+    if (selected.lineItems.find(item => item.id === itemId)?.quantity === qty) {
+      setLineDrafts(drafts => { const next = { ...drafts }; delete next[itemId]; return next; }); return;
+    }
+    try { await saveProposal(selected, {
       lineItems: selected.lineItems.map((li) =>
-        li.id === itemId ? { ...li, quantity: Number(qty) || 0 } : li,
+        li.id === itemId ? { ...li, quantity: qty, ...(li.lineTotal === undefined ? {} : { lineTotal: Math.round(qty * li.unitPrice * 100) / 100 }) } : li,
       ),
     });
+      setLineDrafts(drafts => { const next = { ...drafts }; delete next[itemId]; return next; });
+    } catch { /* Preserve the exact unsaved quantity for conflict review. */ }
   };
 
   const handleSalesperson = async (value: string) => {
     if (!selected) return;
-    await updateProposal(selected.id, {
+    try { await saveProposal(selected, {
       salespersonId: value === "unassigned" ? null : value,
-    });
+    }); } catch { /* The server error and existing assignment remain visible. */ }
   };
 
   const handleConvert = async () => {
@@ -252,7 +305,7 @@ export default function Proposals() {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-foreground">Proposals</h1>
+          <h1 data-training-id="nav-proposals" className="text-3xl font-bold tracking-tight text-foreground">Proposals</h1>
           <p className="text-muted-foreground mt-1">
             Send signable quotes, track their status, and convert accepted ones into jobs.
           </p>
@@ -340,12 +393,16 @@ export default function Proposals() {
       </div>
 
       <Dialog open={!!selected} onOpenChange={(o) => !o && setSelectedId(null)}>
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto" aria-describedby={undefined} closeDisabled={activeDepositEdit.busy}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto" aria-describedby={undefined} closeDisabled={activeDepositEdit.busy || editBusy}>
           {selected && (
             <>
               <DialogHeader>
                 <DialogTitle className="sr-only">Quote for {selected.customerName}</DialogTitle>
               </DialogHeader>
+              {(editError || latestProposal && (latestProposal.revision ?? 0) > (selected.revision ?? 0)) && <div className="rounded border border-amber-300 bg-amber-50 p-3 space-y-2">
+                <p role="alert" className="text-sm text-amber-950">{editError || "This proposal changed elsewhere. Your open version and unsaved edits are kept. Reload and review the newer proposal before saving."}</p>
+                <Button type="button" variant="outline" disabled={editBusy || activeDepositEdit.busy} onClick={reloadProposal}>Reload proposal</Button>
+              </div>}
 
               {/* Letterhead */}
               <div className="flex items-start justify-between border-b pb-4">
@@ -437,18 +494,21 @@ export default function Proposals() {
                 <h3 className="font-semibold flex items-center gap-2">
                   <Wallet className="w-4 h-4 text-primary" /> Deposit & Payment Terms
                 </h3>
-                <DepositEditor key={selected.id} proposal={selected} disabled={isLocked(selected.status)} onSave={patch => updateProposal(selected.id, patch)} onEditStateChange={onDepositEditStateChange} />
+                <DepositEditor key={`${selected.id}:${reloadEpoch}`} proposal={selected} disabled={isLocked(selected.status) || editBusy} onSave={patch => saveProposal(selected, patch)} onEditStateChange={onDepositEditStateChange} />
                 {activeDepositEdit.busy && <p role="status" className="text-sm text-muted-foreground">Saving deposit. Keep this proposal open until the save finishes.</p>}
                 <div className="space-y-1">
                   <Label className="text-xs">Payment Terms</Label>
                   <SelectOrOther
-                    value={selected.paymentTerms}
+                    value={termsDraft ?? selected.paymentTerms}
                     options={PAYMENT_TERMS}
                     placeholder="Select payment terms"
                     otherPlaceholder="Custom payment terms"
-                    disabled={isLocked(selected.status)}
-                    onChange={(v) => updateProposal(selected.id, { paymentTerms: v })}
+                    disabled={isLocked(selected.status) || editBusy || activeDepositEdit.busy}
+                    onChange={setTermsDraft}
                   />
+                  {termsDraft !== null && <Button type="button" disabled={editBusy || activeDepositEdit.busy} onClick={async () => {
+                    try { await saveProposal(selected, { paymentTerms: termsDraft }); setTermsDraft(null); } catch { /* Retain rejected terms. */ }
+                  }}>Save payment terms</Button>}
                 </div>
               </section>
 
@@ -500,10 +560,14 @@ export default function Proposals() {
                         {!selected.convertedJobId && !selected.estimateSnapshot && !isLocked(selected.status) ? (
                           <Input
                             type="number"
-                            min={0}
+                            min={Number.MIN_VALUE}
                             step="any"
-                            defaultValue={li.quantity}
-                            onBlur={(e) => handleUpdateQty(li.id, Number(e.target.value))}
+                            aria-label={`Quantity for ${li.name}`}
+                            aria-invalid={lineDrafts[li.id] !== undefined && (!lineDrafts[li.id].trim() || !Number.isFinite(Number(lineDrafts[li.id])) || Number(lineDrafts[li.id]) <= 0)}
+                            disabled={editBusy || activeDepositEdit.busy}
+                            value={lineDrafts[li.id] ?? String(li.quantity)}
+                            onChange={e => setLineDrafts(drafts => ({ ...drafts, [li.id]: e.target.value }))}
+                            onBlur={(e) => { if (lineDrafts[li.id] !== undefined) void handleUpdateQty(li.id, e.target.value); }}
                             className="w-20 h-8"
                           />
                         ) : (
@@ -518,6 +582,8 @@ export default function Proposals() {
                             variant="ghost"
                             size="icon"
                             className="h-8 w-8 text-destructive shrink-0"
+                            aria-label={`Remove ${li.name}`}
+                            disabled={editBusy || activeDepositEdit.busy}
                             onClick={() => handleRemoveLineItem(li.id)}
                           >
                             <Trash2 className="w-4 h-4" />
@@ -538,7 +604,7 @@ export default function Proposals() {
                   <div className="flex flex-wrap items-end gap-2">
                     <div className="flex-1 min-w-[180px] space-y-1">
                       <Label className="text-xs">Add from catalog</Label>
-                      <Select value={addProductId} onValueChange={setAddProductId}>
+                      <Select value={addProductId} onValueChange={setAddProductId} disabled={editBusy || activeDepositEdit.busy}>
                         <SelectTrigger aria-label="Add from catalog">
                           <SelectValue placeholder="Select a product" />
                         </SelectTrigger>
@@ -558,13 +624,14 @@ export default function Proposals() {
                       <Label className="text-xs" htmlFor="proposals-field-1">Qty</Label>
                       <Input id="proposals-field-1"
                         type="number"
-                        min={0}
+                        min={Number.MIN_VALUE}
                         step="any"
                         value={addQty}
-                        onChange={(e) => setAddQty(Number(e.target.value))}
+                        disabled={editBusy || activeDepositEdit.busy}
+                        onChange={(e) => setAddQty(e.target.value)}
                       />
                     </div>
-                    <Button onClick={handleAddLineItem} disabled={!addProductId}>
+                    <Button onClick={handleAddLineItem} disabled={!addProductId || editBusy || activeDepositEdit.busy}>
                       <Plus className="w-4 h-4 mr-1.5" /> Add
                     </Button>
                   </div>
@@ -579,7 +646,7 @@ export default function Proposals() {
                 <Select
                   value={selected.salespersonId || "unassigned"}
                   onValueChange={handleSalesperson}
-                  disabled={!!selected.convertedJobId}
+                  disabled={user?.role !== "owner" || !!selected.convertedJobId || isLocked(selected.status) || editBusy || activeDepositEdit.busy}
                 >
                   <SelectTrigger className="sm:w-72">
                     <SelectValue placeholder="Unassigned" />
@@ -595,6 +662,7 @@ export default function Proposals() {
                       ))}
                   </SelectContent>
                 </Select>
+                {user?.role !== "owner" && <p className="text-xs text-muted-foreground">An owner can change the salesperson assignment.</p>}
               </section>
 
               {/* Timeline + assumptions */}
@@ -643,7 +711,7 @@ export default function Proposals() {
               {/* Actions */}
               <div className="flex flex-wrap gap-2 pt-2">
                 {selected.status === "Draft" && (
-                  <Button className="flex-1 min-w-[160px]" onClick={() => enableQuoteLink(selected)}>
+                  <Button className="flex-1 min-w-[160px]" disabled={editBusy || activeDepositEdit.busy || otherDirty || activeDepositEdit.dirty} onClick={() => enableQuoteLink(selected)}>
                     <Send className="w-4 h-4 mr-2" /> Enable customer link
                   </Button>
                 )}
@@ -688,7 +756,10 @@ export default function Proposals() {
                     </Link>
                   </Button>
                 )}
-                <Button variant="secondary" className="flex-1 min-w-[120px]" onClick={() => window.print()}>
+                <Button variant="secondary" className="flex-1 min-w-[120px]" disabled={editBusy || activeDepositEdit.busy || otherDirty || activeDepositEdit.dirty} onClick={() => {
+                  try { openProposalPrint(selected, settings); }
+                  catch (cause) { toast({ title: "Print preview could not open", description: cause instanceof Error ? cause.message : "Please try again.", variant: "destructive" }); }
+                }}>
                   <Download className="w-4 h-4 mr-2" /> Print / PDF
                 </Button>
               </div>

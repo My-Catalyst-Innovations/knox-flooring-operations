@@ -5,6 +5,8 @@ import {
   db,
   invoicesTable,
   jobCutoversTable,
+  auditEventsTable,
+  quickbooksSyncJobsTable,
   type InvoiceInsert,
   type InvoiceLineItem,
 } from "@workspace/db";
@@ -17,7 +19,8 @@ import {
   DeleteInvoiceParams,
 } from "@workspace/api-zod";
 import { stripNulls } from "../lib/strip-nulls";
-import { queueQuickBooksReview } from "../lib/quickbooks-queue";
+import { queueQuickBooksReview, quickBooksReviewRow } from "../lib/quickbooks-queue";
+import { createOnce } from "../lib/creation-request";
 import { nextDocumentNumber } from "../lib/conversions";
 import { domainRoute } from "../lib/domain-http";
 import { DomainError } from "../lib/operations-rules";
@@ -75,60 +78,70 @@ router.post(
       req.log.warn({ diagnostic: "request_validation_failed" }, "Invalid invoice body");
       throw new DomainError(400, parsed.error.message);
     }
-    const data = parsed.data,
-      now = new Date().toISOString(),
-      lineItems = data.lineItems as InvoiceLineItem[];
+    const { requestKey, ...data } = parsed.data;
+    const now = new Date().toISOString();
+    const lineItems = data.lineItems as InvoiceLineItem[];
     const payload = { ...data, lineItems };
-    const requested={lineItems,taxAmount:data.taxAmount??0,discountAmount:data.discountAmount??0,depositAmount:data.depositAmount??0,...totals(lineItems,data.taxAmount??0,data.discountAmount??0,data.depositAmount??0)};
-    const result = await db.transaction(async (tx) => {
-      const job = await lockedCutoverJob(tx, data.jobId);
-      const replay = await replayCutoverInvoice(
-        tx,
-        job,
-        req.body.requestKey,
-        payload,
-      );
-      if (replay) return { invoice: replay, replay: true };
-      await assertCutoverInvoiceCreate(
-        tx,
-        job,
-        req.body.expectedCutoverRevision,
-      );
-      const [invoice] = await tx
-        .insert(invoicesTable)
-        .values({
-          ...data,
-          id: randomUUID(),
-          customerId: job.customerId,
-          invoiceNumber: await nextDocumentNumber(tx, "invoice"),
-          ...requested,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .returning();
-      await consumeCutoverInvoice(
-        tx,
-        job,
-        invoice,
-        req.body.requestKey,
-        payload,
-        req.auth!.userId,
-        req.body.expectedCutoverRevision,
-        requested,
-      );
-      return { invoice, replay: false };
+    const taxAmount = data.taxAmount ?? 0;
+    const discountAmount = data.discountAmount ?? 0;
+    const depositAmount = data.depositAmount ?? 0;
+    const requested = {
+      lineItems,
+      taxAmount,
+      discountAmount,
+      depositAmount,
+      ...totals(lineItems, taxAmount, discountAmount, depositAmount),
+    };
+    let importedReplay = false;
+    const result = await createOnce({
+      requestKey,
+      actorUserId: req.auth!.userId,
+      operation: "invoice.create",
+      payload,
+      load: async (tx, id) =>
+        (await tx.select().from(invoicesTable).where(eq(invoicesTable.id, id)))[0],
+      create: async (tx) => {
+        const job = await lockedCutoverJob(tx, data.jobId);
+        const replay = await replayCutoverInvoice(tx, job, requestKey, payload);
+        // Preserve fingerprints from imported requests created before general invoice receipts.
+        if (replay) {
+          importedReplay = true;
+          return replay;
+        }
+        await assertCutoverInvoiceCreate(tx, job, req.body.expectedCutoverRevision);
+        const [invoice] = await tx
+          .insert(invoicesTable)
+          .values({
+            ...data,
+            id: randomUUID(),
+            customerId: job.customerId,
+            invoiceNumber: await nextDocumentNumber(tx, "invoice"),
+            ...requested,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning();
+        await consumeCutoverInvoice(
+          tx,
+          job,
+          invoice,
+          requestKey,
+          payload,
+          req.auth!.userId,
+          req.body.expectedCutoverRevision,
+          requested,
+        );
+        // The invoice, approval suggestion, and request receipt commit together.
+        await tx.insert(quickbooksSyncJobsTable).values(quickBooksReviewRow(
+          "invoice", invoice.id, "create", stripNulls(invoice),
+          invoice.taxCode ? [] : ["Confirm the QuickBooks tax code before approval"],
+        )).onConflictDoNothing();
+        return invoice;
+      },
     });
-    if (!result.replay)
-      await queueQuickBooksReview(
-        "invoice",
-        result.invoice.id,
-        "create",
-        stripNulls(result.invoice),
-        result.invoice.taxCode
-          ? []
-          : ["Confirm the QuickBooks tax code before approval"],
-      );
-    res.status(result.replay ? 200 : 201).json(await response(result.invoice));
+    const replayed = result.replayed || importedReplay;
+    res.setHeader("Idempotency-Status", replayed ? "replayed" : result.protected ? "created" : "unprotected");
+    res.status(replayed ? 200 : 201).json(await response(result.record));
   }),
 );
 router.patch(
@@ -213,6 +226,18 @@ router.patch(
         .where(eq(invoicesTable.id, current.id))
         .returning();
       if(cutoverEdit)assertCutoverInvoiceReadback(saved,next);
+      await tx.insert(auditEventsTable).values({
+        id: randomUUID(), actorUserId: req.auth!.userId,
+        action: "invoice.updated", entityType: "invoice", entityId: current.id,
+        ipAddress: req.ip ?? "", createdAt: saved.updatedAt,
+        details: {
+          beforeUpdatedAt: current.updatedAt, afterUpdatedAt: saved.updatedAt,
+          changes: Object.fromEntries(Object.keys(updates).filter(key => key !== "updatedAt").map(key => [key, {
+            before: (current as unknown as Record<string, unknown>)[key] ?? null,
+            after: (saved as unknown as Record<string, unknown>)[key] ?? null,
+          }])),
+        },
+      });
       return saved;
     });
     await queueQuickBooksReview(

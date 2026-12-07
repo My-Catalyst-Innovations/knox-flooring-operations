@@ -122,7 +122,7 @@ export function buildNotifications({
         title: `Invoice overdue: ${inv.invoiceNumber}`,
         description: `${inv.customerName} · $${inv.total.toLocaleString()} · due ${inv.dueDate || "—"}`,
         timestamp: inv.dueDate ? `${inv.dueDate}T09:00:00` : inv.updatedAt,
-        link: "/invoices",
+        link: `/invoices?invoice=${encodeURIComponent(inv.id)}`,
         severity: "critical",
       });
     } else if (inv.status === "Sent" && inv.dueDate) {
@@ -134,7 +134,7 @@ export function buildNotifications({
           title: `Invoice due soon: ${inv.invoiceNumber}`,
           description: `${inv.customerName} · $${inv.total.toLocaleString()} · due ${inv.dueDate}${diff === 0 ? " (today)" : ` (${diff}d)`}`,
           timestamp: `${inv.dueDate}T09:00:00`,
-          link: "/invoices",
+          link: `/invoices?invoice=${encodeURIComponent(inv.id)}`,
           severity: "warning",
         });
       }
@@ -169,7 +169,7 @@ export function buildNotifications({
         mat.expectedDeliveryDate ||
         mat.orderedDate ||
         `${today}T09:00:00`,
-      link: "/materials",
+      link: `/materials?jobId=${encodeURIComponent(mat.jobId)}`,
       severity: mat.status === "Damaged" ? "critical" : "warning",
     });
   }

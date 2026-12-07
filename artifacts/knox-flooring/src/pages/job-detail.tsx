@@ -1,4 +1,4 @@
-import { useStore } from "@/hooks/use-store";
+import { useStore, useCommunications } from "@/hooks/use-store";
 import { useParams, Link } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -86,6 +86,7 @@ export default function JobDetail() {
   const [costingOpen, setCostingOpen] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
   const job = jobs.find((j) => j.id === id);
+  const portalMessages = useCommunications(user?.role === "owner" || user?.role === "sales" ? { customerKey: `job:${id}` } : {});
 
   if (!job) {
     return (
@@ -102,10 +103,11 @@ export default function JobDetail() {
   const jobInvoices = invoices
     .filter((inv) => inv.jobId === job.id)
     .sort((a, b) => (b.issueDate || "").localeCompare(a.issueDate || ""));
+  const portalInvoices = jobInvoices.filter((invoice) => invoice.status !== "Draft");
 
   const linkedProposal =
     [...proposals]
-      .filter((p) => p.convertedJobId === job.id || p.jobId === job.id)
+      .filter((p) => (p.convertedJobId === job.id || p.jobId === job.id) && p.status !== "Draft" && Boolean(p.shareToken))
       .sort((a, b) => {
         const aConv = a.convertedJobId === job.id ? 1 : 0;
         const bConv = b.convertedJobId === job.id ? 1 : 0;
@@ -125,6 +127,7 @@ export default function JobDetail() {
   const paidTotal = jobInvoices.reduce((sum, invoice) => sum + recordedInvoicePayments(invoice), 0);
 
   const costing = computeCosting(job);
+  const canReadFinancials = user?.role === "owner" || (user?.role === "sales" && job.financialAccess === "full");
   const costingGaps = jobCostingGaps(job);
   const salesperson =
     salespeople.find((s) => s.id === job.salespersonId) ?? null;
@@ -255,11 +258,11 @@ export default function JobDetail() {
                     ? "Unable to load invoices"
                     : queryState.invoices.isLoading
                       ? "Loading invoices…"
-                      : jobInvoices.length === 0
+                      : portalInvoices.length === 0
                         ? "No invoices yet"
-                        : invoiceCollectionSummary(jobInvoices)
+                        : invoiceCollectionSummary(portalInvoices)
               }
-              active={jobInvoices.length > 0}
+              active={portalInvoices.length > 0}
               highlight={outstanding > 0}
             />
             <PortalTab
@@ -270,15 +273,15 @@ export default function JobDetail() {
                   ? "Open portal to view documents"
                   : queryState.invoices.isError || queryState.proposals.isError
                     ? "Unable to load documents"
-                    : linkedProposal || jobInvoices.length > 0
-                      ? `${(linkedProposal ? 1 : 0) + jobInvoices.length} document${
-                          (linkedProposal ? 1 : 0) + jobInvoices.length === 1
+                    : linkedProposal || portalInvoices.length > 0
+                      ? `${(linkedProposal ? 1 : 0) + portalInvoices.length} document${
+                          (linkedProposal ? 1 : 0) + portalInvoices.length === 1
                             ? ""
                             : "s"
                         }`
                       : "Empty"
               }
-              active={Boolean(linkedProposal) || jobInvoices.length > 0}
+              active={Boolean(linkedProposal) || portalInvoices.length > 0}
             />
           </div>
           {quotePending && (
@@ -353,7 +356,8 @@ export default function JobDetail() {
           </Card>
 
           {user?.role !== "installer" && <JobMigrationCutover key={`cutover-${job.id}`} job={job} />}
-          {user?.role !== "installer" && !job.migrationCutover && (
+          {!canReadFinancials && user?.role !== "installer" && <p role="note" className="rounded-md border bg-muted/30 p-4 text-sm text-muted-foreground">Internal job costs and margins are restricted to the owner and assigned salesperson. Operational details remain available.</p>}
+          {canReadFinancials && !job.migrationCutover && (
             <>
               {" "}
               <Card>
@@ -780,19 +784,20 @@ export default function JobDetail() {
           toNumber={job.phone}
           customerName={job.customerName}
           defaultBody={`Hi ${job.customerName}, you can follow your flooring project here.\n\n${shareUrl}`}
+          onSend={portalMessages.sendSms}
         />
       )}
-      <InvoiceDialog
+      {user?.role === "owner" && <InvoiceDialog
         open={invoiceDialogOpen}
         onOpenChange={setInvoiceDialogOpen}
         invoice={editingInvoice}
         presetJobId={editingInvoice ? undefined : job.id}
-      />
-      <JobCostingDialog
+      />}
+      {canReadFinancials && <JobCostingDialog
         open={costingOpen}
         onOpenChange={setCostingOpen}
         job={job}
-      />
+      />}
     </div>
   );
 }

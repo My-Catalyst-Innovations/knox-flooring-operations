@@ -224,6 +224,14 @@ export interface JobMaterialUpdate {
   productId?: string | null;
 }
 
+export type LaborEntryFinancialAccess = typeof LaborEntryFinancialAccess[keyof typeof LaborEntryFinancialAccess];
+
+
+export const LaborEntryFinancialAccess = {
+  full: 'full',
+  restricted: 'restricted',
+} as const;
+
 /**
  * Operational worker classification, including the canonical QuickBooks classification retained after accounting review.
  */
@@ -239,17 +247,18 @@ export const LaborEntryWorkerType = {
 } as const;
 
 export interface LaborEntry {
+  financialAccess?: LaborEntryFinancialAccess;
   id: string;
   jobId: string;
   date: string;
   crew: string;
   /** Operational worker classification, including the canonical QuickBooks classification retained after accounting review. */
-  workerType: LaborEntryWorkerType;
+  workerType?: LaborEntryWorkerType;
   workerExternalId?: string;
-  hourlyCost: number;
+  hourlyCost?: number;
   hours: number;
   notes: string;
-  accountingStatus: string;
+  accountingStatus?: string;
   createdAt: string;
   crewId?: string | null;
   bookingId?: string | null;
@@ -304,17 +313,26 @@ export interface LaborEntryUpdate {
   callbackId?: string | null;
 }
 
+export type MaterialUsageFinancialAccess = typeof MaterialUsageFinancialAccess[keyof typeof MaterialUsageFinancialAccess];
+
+
+export const MaterialUsageFinancialAccess = {
+  full: 'full',
+  restricted: 'restricted',
+} as const;
+
 export interface MaterialUsage {
+  financialAccess?: MaterialUsageFinancialAccess;
   id: string;
   jobId: string;
   material: string;
   quantity: number;
-  cost: number;
-  vendorName: string;
+  cost: number | null;
+  vendorName?: string;
   vendorExternalId?: string;
   expenseAccountExternalId?: string;
   transactionDate?: string;
-  accountingStatus: string;
+  accountingStatus?: string;
   notes: string;
   createdAt: string;
   productId?: string | null;
@@ -487,11 +505,24 @@ export interface ErrorEnvelope {
   error: string;
 }
 
+/**
+ * Restricted internal financial values are unavailable, never zero.
+ */
+export type JobFinancialAccess = typeof JobFinancialAccess[keyof typeof JobFinancialAccess];
+
+
+export const JobFinancialAccess = {
+  full: 'full',
+  restricted: 'restricted',
+} as const;
+
 export type JobEstimateSnapshot = { [key: string]: unknown } | null;
 
 export type JobCompletionChecklist = {[key: string]: boolean};
 
 export interface Job {
+  /** Restricted internal financial values are unavailable, never zero. */
+  financialAccess?: JobFinancialAccess;
   id: string;
   jobNumber: string;
   customerName: string;
@@ -634,9 +665,22 @@ export interface MaterialRecord {
   status: MaterialStatusBadge;
 }
 
+/**
+ * Customer-facing quote prices remain available; internal estimate costs may be restricted.
+ */
+export type ProposalFinancialAccess = typeof ProposalFinancialAccess[keyof typeof ProposalFinancialAccess];
+
+
+export const ProposalFinancialAccess = {
+  full: 'full',
+  restricted: 'restricted',
+} as const;
+
 export type ProposalEstimateSnapshot = { [key: string]: unknown } | null;
 
 export interface Proposal {
+  /** Customer-facing quote prices remain available; internal estimate costs may be restricted. */
+  financialAccess?: ProposalFinancialAccess;
   id: string;
   jobId?: string;
   customerName: string;
@@ -712,7 +756,7 @@ export interface ProposalUpdate {
   customerId?: string | null;
   siteId?: string | null;
   /** @minimum 1 */
-  revision?: number;
+  revision: number;
 }
 
 export interface PublicQuote {
@@ -786,9 +830,21 @@ export interface Invoice {
   customerId?: string | null;
 }
 
+export type RestrictedInvoiceReferenceFinancialAccess = typeof RestrictedInvoiceReferenceFinancialAccess[keyof typeof RestrictedInvoiceReferenceFinancialAccess];
+
+
+export const RestrictedInvoiceReferenceFinancialAccess = {
+  restricted: 'restricted',
+} as const;
+
+export interface RestrictedInvoiceReference {
+  id: string;
+  financialAccess: RestrictedInvoiceReferenceFinancialAccess;
+}
+
 export interface ConvertProposalResult {
   job: Job;
-  invoice: Invoice;
+  invoice: Invoice | RestrictedInvoiceReference;
   materialsCreated: number;
 }
 
@@ -1000,6 +1056,13 @@ export interface Lead {
 }
 
 export interface InvoiceInput {
+  /**
+     * Stable key for one intended creation. Retry the identical body after an uncertain response. Imported jobs require a UUID. Omitted keys retain legacy unprotected creation behavior.
+     * @minLength 16
+     * @maxLength 128
+     * @pattern ^[A-Za-z0-9_-]+$
+     */
+  requestKey?: string;
   jobId: string;
   jobNumber?: string;
   customerName: string;
@@ -1123,6 +1186,12 @@ export interface ProductUpdate {
 }
 
 export interface LeadInput {
+  /**
+     * Stable unique key for this creation attempt. Reuse the identical body on retry; omitted keys retain legacy non-idempotent behavior.
+     * @minLength 16
+     * @maxLength 128
+     */
+  requestKey?: string;
   customerName: string;
   phone?: string;
   email?: string;
@@ -1232,6 +1301,8 @@ export interface Settings {
   phone: string;
   email: string;
   website: string;
+  /** Optional exact HTTPS customer review destination; blank disables review-message copying. */
+  customerReviewUrl?: string;
   defaultWasteFactor: number;
   defaultLaborRateLVP: number;
   defaultLaborRateHardwood: number;
@@ -1276,6 +1347,12 @@ export interface Task {
 }
 
 export interface TaskInput {
+  /**
+     * Stable unique key for this creation attempt. Reuse the identical body on retry; omitted keys retain legacy non-idempotent behavior.
+     * @minLength 16
+     * @maxLength 128
+     */
+  requestKey?: string;
   title: string;
   description?: string;
   assigneeId?: string | null;
@@ -1560,6 +1637,8 @@ export interface SettingsUpdate {
   phone?: string;
   email?: string;
   website?: string;
+  /** Optional exact HTTPS customer review destination; blank disables review-message copying. */
+  customerReviewUrl?: string;
   defaultWasteFactor?: number;
   defaultLaborRateLVP?: number;
   defaultLaborRateHardwood?: number;
@@ -2257,6 +2336,14 @@ export type UpdateEstimateDraftBody = {
   inputs?: UpdateEstimateDraftBodyInputs;
   /** @minimum 1 */
   revision: number;
+};
+
+export type DiscardEstimateDraftBody = {
+  /**
+     * Last acknowledged revision; null only permits discarding an as-yet absent draft identifier.
+     * @minimum 1
+     */
+  revision: number | null;
 };
 
 export type ConvertEstimateDraftBodyTarget = typeof ConvertEstimateDraftBodyTarget[keyof typeof ConvertEstimateDraftBodyTarget];

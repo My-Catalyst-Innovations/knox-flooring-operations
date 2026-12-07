@@ -7,7 +7,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { z } from "zod";
-import { outlookEventSnapshotSchema } from "./outlook-review";
+import { outlookEventSnapshotSchema, outlookSnapshotSelection } from "./outlook-review";
 
 const graphOrigin = "https://graph.microsoft.com";
 const connectLifetimeMs = 10 * 60_000;
@@ -465,7 +465,7 @@ export function outlookGraph(accessToken: string, fetchImpl = fetch) {
       ),
     async readInstallation(calendarId: string, eventId: string) {
       try {
-        return await read(`${eventPath(calendarId, eventId)}?$select=id,changeKey,subject,start,end,isCancelled,isAllDay,type`, outlookEventSnapshotSchema,
+        return await read(`${eventPath(calendarId, eventId)}?$select=${outlookSnapshotSelection}`, outlookEventSnapshotSchema,
           { headers: { Prefer: 'IdType="ImmutableId", outlook.timezone="UTC"' } });
       } catch (error) {
         if (!(error instanceof OutlookError) || error.status !== 404) throw error;

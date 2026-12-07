@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   officeLayout: vi.fn(),
   store: vi.fn(),
   queries: [] as string[],
+  trainingQueries: [] as string[],
   operation: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
@@ -72,6 +73,14 @@ vi.mock("@/pages/dashboard", () => ({
 vi.mock("@/lib/platform-client", () => ({
   platformRequest: async () => ({ enabled: false }),
 }));
+vi.mock("@workspace/api-client-react", async (original) => ({
+  ...(await original<any>()),
+  customFetch: async (path: string) => {
+    state.trainingQueries.push(path);
+    if (path === "/api/demo/training/status") return { enabled: true, practice: { enabled: false, url: null }, missions: [], lessons: [], pageGuides: [], runs: [], preferences: { voiceEnabled: false, captionsEnabled: true, welcomeDismissed: true }, narration: { provider: "Unavailable" } };
+    throw new Error(`Unexpected installer fetch: ${path}`);
+  },
+}));
 vi.mock("@/lib/operations", async (original) => ({
   ...(await original<any>()),
   operation: (...args: any[]) => state.operation(...args),
@@ -93,7 +102,7 @@ vi.mock("@/lib/operations", async (original) => ({
               ],
               hasMore: false,
             }
-          : {
+          : /^\/jobs\/assigned-job\/(labor|photos|material-observations|completion-requests)$/.test(path) ? [] : {
               job: {
                 id: "assigned-job",
                 jobNumber: "J-1",
@@ -158,6 +167,7 @@ function open(path: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   state.queries = [];
+  state.trainingQueries = [];
   state.user = installer;
   state.operation.mockResolvedValue({ demoAccessEnabled: false });
   state.login.mockImplementation(async () => setUser(installer));
@@ -182,9 +192,10 @@ it.each(["/", "/jobs", "/tasks?create=1", "/settings", "/unknown"])(
   async (path) => {
     const location = open(path);
     expect(
-      await screen.findByRole("heading", { name: "Work guides" }),
+      await screen.findByRole("heading", { name: "My work" }),
     ).toBeVisible();
     expect(location.history?.at(-1)).toBe("/work-guides");
+    expect(location.history).toHaveLength(1);
     expect(state.officeLayout).not.toHaveBeenCalled();
     expect(state.store).not.toHaveBeenCalled();
     expect(
@@ -194,6 +205,8 @@ it.each(["/", "/jobs", "/tasks?create=1", "/settings", "/unknown"])(
       "href",
       "/profile",
     );
+    expect(screen.getByRole("link", { name: "My work" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "My profile" })).not.toHaveAttribute("aria-current");
   },
 );
 it("preserves an explicitly selected job on an old job URL and never requests the legacy full job", async () => {
@@ -215,7 +228,7 @@ it("sends a successful real sign-in to installer work rather than mounting the o
   });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   expect(
-    await screen.findByRole("heading", { name: "Work guides" }),
+    await screen.findByRole("heading", { name: "My work" }),
   ).toBeVisible();
   expect(state.login).toHaveBeenCalledWith(
     "staff@example.invalid",
@@ -241,7 +254,7 @@ it("keeps own profile functional outside the office store and returns to safe wo
   expect(state.queries.every((query) => query === "/auth/profile")).toBe(true);
   fireEvent.click(screen.getByRole("link", { name: "My work" }));
   expect(
-    await screen.findByRole("heading", { name: "Work guides" }),
+    await screen.findByRole("heading", { name: "My work" }),
   ).toBeVisible();
 });
 it("uses effective installer preview and offers an explicit exit without granting office access", async () => {
@@ -273,7 +286,7 @@ it("keeps safe work-order URLs outside the office layout and never forwards stal
     location.navigate("/work-guides?job=assigned-job&order=office-order"),
   );
   expect(
-    await screen.findByRole("heading", { name: "Work guides" }),
+    await screen.findByRole("heading", { name: "My work" }),
   ).toBeVisible();
   expect(state.queries.some((query) => query.includes("order="))).toBe(false);
   expect(state.officeLayout).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import { PublicLoadError } from "@/components/layout/PublicLoadError";
+import { CompanyOfficeAddress } from "@/components/layout/CompanyOfficeAddress";
 import { SellingQuoteLines } from "@/components/jobs/SellingQuoteLines";
 import { useEffect } from "react";
 import { useParams } from "wouter";
@@ -113,12 +114,13 @@ export default function PublicPrint() {
 function DocHeader({ job, title }: { job: PublicJob; title: string }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-6 border-b border-t-4 border-t-primary p-5 sm:p-8">
-      <div>
+      <div className="min-w-0 max-w-full flex-1 basis-64">
         <CompanyBrand
           companyName={job.company.companyName}
           companyLogoUrl={job.company.companyLogoUrl}
         />
         <div className="text-sm text-muted-foreground mt-1 space-y-0.5">
+          <CompanyOfficeAddress address={job.company.address} />
           {job.company.phone && <div>{job.company.phone}</div>}
           {job.company.email && <div>{job.company.email}</div>}
           {job.company.website && <div>{job.company.website}</div>}

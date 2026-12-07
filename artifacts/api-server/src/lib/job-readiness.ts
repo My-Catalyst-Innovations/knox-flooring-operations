@@ -347,6 +347,18 @@ export async function updateJobWithReadiness(
     .set({ ...updates, revision: current.revision + 1, updatedAt: now })
     .where(eq(jobsTable.id, jobId))
     .returning();
+  await tx.insert(auditEventsTable).values({
+    id: randomUUID(), actorUserId: actor.userId,
+    action: "job.updated", entityType: "job", entityId: jobId, createdAt: now,
+    details: {
+      beforeRevision: current.revision, afterRevision: job.revision,
+      effectiveRole: actor.previewRole ?? actor.actualRole,
+      changes: Object.fromEntries(Object.keys(updates).map(key => [key, {
+        before: (current as unknown as Record<string, unknown>)[key] ?? null,
+        after: (job as unknown as Record<string, unknown>)[key] ?? null,
+      }])),
+    },
+  });
   return job;
 }
 import { assertCutoverJobEdit, assertCutoverOperationalTransition } from "./job-cutover";

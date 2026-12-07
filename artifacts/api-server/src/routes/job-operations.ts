@@ -48,6 +48,7 @@ import {
   JOB_STAGES,
 } from "../lib/job-readiness";
 import { convertLead } from "../lib/conversions";
+import { financialScope, presentJobFinancials } from "../lib/financial-access";
 
 const router = Router();
 const jobUpdateFields = {
@@ -79,9 +80,8 @@ router.post(
       z.object({ revision: revision.optional() }),
       req.body ?? {},
     );
-    res.json(
-      await db.transaction((tx) => convertLead(tx, id(req), data.revision)),
-    );
+    const access = await financialScope(req);
+    res.json(presentJobFinancials(await db.transaction((tx) => convertLead(tx, id(req), data.revision)), access));
   }),
 );
 router.get(
@@ -177,6 +177,7 @@ router.get(
 router.post(
   "/jobs/:id/transition",
   domainRoute(async (req, res) => {
+    const access = await financialScope(req);
     const data = parse(
       z.object({
         revision,
@@ -186,7 +187,7 @@ router.post(
       }),
       req.body,
     );
-    res.json(
+    res.json(presentJobFinancials(
       await db.transaction((tx) =>
         updateJobWithReadiness(
           tx,
@@ -201,8 +202,8 @@ router.post(
           data.revision,
           data.overrideReason,
         ),
-      ),
-    );
+      ), access,
+    ));
   }),
 );
 router.put(

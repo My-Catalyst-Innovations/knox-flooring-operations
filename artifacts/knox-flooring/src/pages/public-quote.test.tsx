@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   failed: false,
   noData: false,
+  printKind: "quote",
 }));
 const quote = {
   revision: 1,
@@ -43,7 +44,7 @@ const quote = {
     website: "",
   },
 };
-vi.mock("wouter", () => ({ useParams: () => ({ token: "public-token" }) }));
+vi.mock("wouter", () => ({ useParams: () => ({ token: "public-token", kind: mocks.printKind, invoiceId: mocks.printKind === "invoice" ? "invoice-1" : undefined }) }));
 vi.mock("@/components/jobs/StagePhotos", () => ({
   photoSrc: (path: string) => path,
 }));
@@ -70,7 +71,7 @@ vi.mock("@workspace/api-client-react", () => ({
           status: "Proposal Sent",
           stageHistory: [],
           photos: [],
-          invoices: [],
+          invoices: [{ id: "invoice-1", invoiceNumber: "INV-1", status: "Sent", lineItems: [], subtotal: 100, total: 100, depositAmount: 0, paidAmount: 0, balanceAmount: 100, taxAmount: 0, discountAmount: 0, notes: "" }],
           quote,
           company: quote.company,
         },
@@ -92,14 +93,36 @@ vi.mock("@tanstack/react-query", async (importOriginal) => ({
 }));
 import PublicQuote from "./public-quote";
 import PublicStatus from "./public-status";
+import PublicPrint from "./public-print";
 beforeEach(() => {
   mocks.failed = false;
   mocks.noData = false;
+  mocks.printKind = "quote";
+  quote.company.address = "";
   mocks.accept.mockReset();
   mocks.decline.mockReset();
   mocks.refresh.mockReset();
 });
 afterEach(cleanup);
+
+describe("saved company office address on customer documents", () => {
+  const surfaces = ["quote", "portal", "quote-print", "invoice-print"] as const;
+  function documentFor(kind: typeof surfaces[number]) {
+    mocks.printKind = kind === "invoice-print" ? "invoice" : "quote";
+    return kind === "quote" ? <PublicQuote /> : kind === "portal" ? <PublicStatus /> : <PublicPrint />;
+  }
+  it.each(surfaces)("renders the existing public office address as escaped text on %s", kind => {
+    quote.company.address = '909 Office Lane\nSuite <script>not executable</script>, Knoxville';
+    const view = render(documentFor(kind));
+    expect(screen.getByLabelText("Company office address").textContent).toBe(quote.company.address);
+    expect(view.container.querySelector("script")).toBeNull();
+  });
+  it.each(surfaces)("does not invent an office address on %s when the setting is blank", kind => {
+    quote.company.address = "  \n ";
+    render(documentFor(kind));
+    expect(screen.queryByLabelText("Company office address")).not.toBeInTheDocument();
+  });
+});
 
 describe("loaded public quote refresh failures", () => {
   it.each(["quote", "portal"])(

@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DemoCenter } from "./DemoCenter";
 import type { TrainingStatus } from "./training-types";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { InstallerNavigation } from "@/components/layout/InstallerNavigation";
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), navigate: vi.fn(), location: "/", switchPersona: vi.fn(), user: { role: "owner" as "owner" | "sales" | "operations" | "installer", actualRole: "owner" as "owner" | undefined, previewRole: null as null | "sales" } }));
-vi.mock("@workspace/api-client-react", () => ({ customFetch: mocks.api }));
-vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate] }));
+vi.mock("@workspace/api-client-react", async importOriginal => ({ ...(await importOriginal<typeof import("@workspace/api-client-react")>()), customFetch: mocks.api }));
+vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate], Link: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: mocks.user, switchPersona: mocks.switchPersona }) }));
 
 const preferences = { userId: "owner", voiceEnabled: false, captionsEnabled: true as const, welcomeDismissed: true };
@@ -26,7 +27,7 @@ function status(kind: "info" | "action" = "info"): TrainingStatus {
 function installApi(kind: "info" | "action" = "info") {
   mocks.api.mockImplementation((path: string, options?: RequestInit) => {
     if (path === "/api/demo/status") return Promise.resolve(status(kind));
-    if (path.endsWith("/start")) return Promise.resolve({ id: "run-1", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "active", currentStep: 0, voiceEnabled: false, checkpoints: [], startedAt: "now", updatedAt: "now" });
+    if (path.endsWith("/start")) return Promise.resolve({ id: "run-1", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "active", currentStep: 0, voiceEnabled: JSON.parse(String(options?.body)).voiceEnabled, checkpoints: [], startedAt: "now", updatedAt: "now" });
     if (path.endsWith("/verify")) return Promise.resolve({ id: "run-1", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "completed", currentStep: 0, voiceEnabled: false, checkpoints: ["executive-dashboard"], startedAt: "now", updatedAt: "now", complete: true });
     if (path === "/api/demo/preferences" && options?.method === "PUT") return Promise.resolve(preferences);
     throw new Error(`Unexpected request: ${path}`);
@@ -55,9 +56,107 @@ function narrationResponse(provider = "ElevenLabs", fallback = false) {
   } });
 }
 
+function mockTrainingGeometry(isVisible: (element: HTMLElement) => boolean) {
+  const rect = new DOMRect(20, 80, 240, 40);
+  vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+    return (isVisible(this) ? [rect] : []) as unknown as DOMRectList;
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return isVisible(this) ? rect : new DOMRect();
+  });
+  return rect;
+}
+
 describe("DemoCenter", () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.location = "/"; mocks.switchPersona.mockReset(); mocks.user.role = "owner"; mocks.user.actualRole = "owner"; mocks.user.previewRole = null; });
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it("states the personal reset scope and sends nothing after cancellation", async () => {
+    installApi(); const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(<DemoCenter />); await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: "Reset my training" }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("only your mission progress and training preferences"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Other users and all saved practice and business records will stay unchanged"));
+    expect(mocks.api.mock.calls.some(([path]) => path === "/api/demo/training/reset")).toBe(false);
+  });
+
+  it("keeps failed resets visible and restores the invitation only after successful reset", async () => {
+    installApi(); const original = mocks.api.getMockImplementation()!;
+    let failure = true, reset = false;
+    mocks.api.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === "/api/demo/training/reset") { if (failure) throw new Error("Reset was not saved. Try again."); reset = true; return { ok: true }; }
+      if (path === "/api/demo/status" && reset) return { ...status(), preferences: { ...preferences, welcomeDismissed: false } };
+      return original(path, options);
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<DemoCenter />); await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: "Reset my training" }));
+    expect(await screen.findByText("Reset was not saved. Try again.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+    failure = false;
+    fireEvent.click(screen.getByRole("button", { name: "Reset my training" }));
+    expect(await screen.findByRole("button", { name: "Not now" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "Training Center" })).toBeNull();
+  });
+
+  it.each(["preview", "production"])("does not offer personal practice reset in %s", async kind => {
+    installApi(); if (kind === "preview") mocks.user.previewRole = "sales";
+    else mocks.api.mockResolvedValue({ ...status(), practice: { enabled: false, url: null } });
+    render(<DemoCenter />); await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    await screen.findByRole("dialog", { name: "Training Center" });
+    expect(screen.queryByRole("button", { name: "Reset my training" })).toBeNull();
+  });
+
+  it("exposes Installer Training in its own shell, persists invitation dismissal and loads only the scoped status endpoint", async () => {
+    mocks.user.role = "installer"; mocks.user.actualRole = undefined; mocks.location = "/work-guides";
+    let dismissed = false;
+    const installerMission = { ...mission, key: "installer", role: "installer" as const, name: "Installer Mission" };
+    mocks.api.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === "/api/demo/training/status") return { ...status(), missions: [], lessons: [installerMission], runs: [], pageGuides: [], practice: { enabled: false, url: null }, preferences: { ...preferences, welcomeDismissed: dismissed } };
+      if (path === "/api/demo/preferences") { dismissed = JSON.parse(String(options?.body)).welcomeDismissed; return { ...preferences, welcomeDismissed: dismissed }; }
+      throw new Error(`Unexpected installer request ${path}`);
+    });
+    const first = render(<InstallerNavigation />);
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(dismissed).toBe(true)); first.unmount();
+    render(<InstallerNavigation />);
+    await waitFor(() => expect(mocks.api.mock.calls.filter(([path]) => path === "/api/demo/training/status")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: "Not now" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Training" }));
+    expect(await screen.findByText("Training Center")).toBeVisible();
+    expect(screen.getByText("Installer Mission")).toBeVisible();
+    expect(mocks.api.mock.calls.some(([path]) => path === "/api/demo/status")).toBe(false);
+    expect(mocks.api.mock.calls.some(([path]) => String(path).endsWith("/start"))).toBe(false);
+  });
+
+  it.each(["Escape", "Close"])("returns first-use Explore Training focus to the persistent launcher after %s", async closeAction => {
+    mocks.api.mockResolvedValue({ ...status(), preferences: { ...preferences, welcomeDismissed: false } });
+    mockTrainingGeometry(element => element.dataset.trainingLauncher === "true");
+    render(<><button data-training-launcher="true" style={{ display: "none" }}>Hidden desktop training</button><button data-training-launcher="true">Training</button><DemoCenter /></>);
+    const invitation = await screen.findByRole("button", { name: "Explore Training" });
+    invitation.focus(); fireEvent.click(invitation);
+    const center = await screen.findByRole("dialog", { name: "Training Center" });
+    await waitFor(() => expect(invitation).not.toBeInTheDocument());
+    if (closeAction === "Escape") fireEvent.keyDown(center, { key: "Escape" });
+    else fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Training Center" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Training" })).toHaveFocus());
+    expect(mocks.api.mock.calls.some(([path]) => String(path).endsWith("/start"))).toBe(false);
+  });
+
+  it("preserves the exact persistent launcher for an explicitly opened Training Center", async () => {
+    installApi(); mockTrainingGeometry(element => element.dataset.trainingLauncher === "true");
+    render(<><button data-training-launcher="true">Other training entry</button><button data-training-launcher="true" onClick={() => window.dispatchEvent(new Event("knox:demo-center"))}>Open Training Center</button><DemoCenter /></>);
+    await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    const launcher = screen.getByRole("button", { name: "Open Training Center" });
+    launcher.focus(); fireEvent.click(launcher);
+    const center = await screen.findByRole("dialog", { name: "Training Center" });
+    fireEvent.keyDown(center, { key: "Escape" });
+    await waitFor(() => expect(launcher).toHaveFocus());
+  });
 
   it("opens from the persistent Training control and completes an informational step", async () => {
     installApi();
@@ -70,6 +169,26 @@ describe("DemoCenter", () => {
     fireEvent.click(screen.getByRole("button", { name: /complete mission/i }));
     await waitFor(() => expect(mocks.api).toHaveBeenCalledWith(expect.stringMatching(/verify$/), expect.objectContaining({ method: "POST" })));
     expect(await screen.findByText("Training Center")).toBeInTheDocument();
+  });
+
+  it.each([
+    { name: "informational walkthrough", actionIds: [], checkpoints: ["executive-dashboard"], expected: "Walkthrough finished" },
+    { name: "missing saved actions", actionIds: ["practice-lead", "practice-proposal"], checkpoints: ["executive-dashboard", "unrelated-action"], expected: "Walkthrough finished · Saved practice actions still need verification" },
+    { name: "one of two persisted actions", actionIds: ["practice-lead", "practice-proposal"], checkpoints: ["executive-dashboard", "practice-lead"], expected: "Walkthrough finished · 1 of 2 saved actions verified" },
+    { name: "all persisted actions", actionIds: ["practice-lead", "practice-proposal"], checkpoints: ["executive-dashboard", "practice-lead", "practice-proposal"], expected: "Walkthrough finished · 2 saved actions verified" },
+    { name: "single persisted action", actionIds: ["practice-lead"], checkpoints: ["practice-lead"], expected: "Walkthrough finished · 1 saved action verified" },
+    { name: "skipped steps remain explicit", actionIds: ["practice-lead"], checkpoints: ["executive-dashboard:skipped", "practice-lead"], expected: "Finished with skipped steps — restart to practice" },
+  ])("reports only the persisted validation scope for $name", async ({ actionIds, checkpoints, expected }) => {
+    const training = status();
+    training.missions[0].steps.push(...actionIds.map(id => ({ ...mission.steps[0], id, kind: "action" as const })));
+    training.runs = [{ id: "completed-run", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "completed", currentStep: training.missions[0].steps.length - 1, voiceEnabled: false, checkpoints, startedAt: "now", updatedAt: "now" }];
+    mocks.api.mockResolvedValue(training);
+    render(<DemoCenter />);
+    await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    expect(await screen.findByText(expected)).toBeVisible();
+    expect(screen.queryByText("Completed and verified")).not.toBeInTheDocument();
+    expect(mocks.api.mock.calls.some(([path]) => String(path).endsWith("/verify"))).toBe(false);
   });
 
   it("asks the server to verify a saved practice record without supplying a client interaction result", async () => {
@@ -124,6 +243,19 @@ describe("DemoCenter", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("returns a reader to the original document position when closing the guide", async () => {
+    installApi();
+    const position = vi.spyOn(window, "scrollY", "get").mockReturnValue(240);
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Dashboard page guide" }));
+    await screen.findByRole("dialog", { name: "Dashboard Page Guide" });
+    position.mockReturnValue(0);
+    fireEvent.click(screen.getByRole("button", { name: "Close guide" }));
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ left: 0, top: 240, behavior: "instant" }));
+    expect(screen.getByRole("button", { name: "Open Dashboard page guide" })).toHaveFocus();
+  });
+
   it("uses the customer detail guide and its visible page target rather than a missing sidebar link", async () => {
     const training = status();
     training.pageGuides = [
@@ -173,6 +305,80 @@ describe("DemoCenter", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Close guide" }));
     expect(screen.getByRole("button", { name: "Open Dashboard page guide" })).toHaveFocus();
+  });
+
+  it("highlights the visible Today anchor when the first matching desktop link is hidden", async () => {
+    installApi();
+    mockTrainingGeometry((element) => element.tagName === "H1");
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    render(<><nav hidden><button data-training-id="nav-dashboard">Desktop Today</button></nav><h1 data-training-id="nav-dashboard">Today</h1><DemoCenter /></>);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Dashboard page guide" }));
+    expect(document.querySelector(".ring-sky-400")).toHaveStyle({ left: "14px", top: "74px", width: "252px", height: "52px" });
+    expect(scroll.mock.instances).toContain(screen.getByRole("heading", { name: "Today" }));
+    expect(scroll.mock.instances).not.toContain(screen.getByText("Desktop Today"));
+  });
+
+  it("does not falsely recover a hidden DOM target when Retry is pressed", async () => {
+    installApi();
+    mockTrainingGeometry(() => false);
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    render(<><button hidden data-training-id="nav-dashboard">Hidden Today</button><DemoCenter /></>);
+    const trigger = await screen.findByRole("button", { name: "Open Dashboard page guide" });
+    vi.useFakeTimers();
+    fireEvent.click(trigger);
+    await act(async () => { vi.advanceTimersByTime(8001); });
+    expect(screen.getByRole("status")).toHaveTextContent("The page highlight is unavailable");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(document.querySelector(".ring-sky-400")).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(12000); });
+    expect(screen.getByRole("status")).toHaveTextContent("The page highlight is unavailable");
+    expect(screen.getByText("Daily priorities")).toBeVisible();
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Open Dashboard page guide" })).toHaveFocus();
+  });
+
+  it("restarts missing-target recovery when resizing hides a previously visible control", async () => {
+    installApi();
+    let targetVisible = true;
+    mockTrainingGeometry((element) => element.dataset.trainingId === "nav-dashboard" && targetVisible);
+    render(<><button data-training-id="nav-dashboard">Today</button><DemoCenter /></>);
+    const trigger = await screen.findByRole("button", { name: "Open Dashboard page guide" });
+    vi.useFakeTimers();
+    fireEvent.click(trigger);
+    expect(document.querySelector(".ring-sky-400")).not.toBeNull();
+    targetVisible = false;
+    fireEvent.resize(window);
+    expect(document.querySelector(".ring-sky-400")).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(8001); });
+    expect(screen.getByRole("status")).toHaveTextContent("The page highlight is unavailable");
+    targetVisible = true;
+    fireEvent.resize(window);
+    expect(document.querySelector(".ring-sky-400")).not.toBeNull();
+    expect(screen.queryByText(/The page highlight is unavailable/)).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(8001); });
+    expect(screen.queryByText(/The page highlight is unavailable/)).toBeNull();
+  });
+
+  it("keeps captions and explicit skip available when a mission control stays hidden", async () => {
+    installApi();
+    mockTrainingGeometry(() => false);
+    render(<><button hidden data-training-id="nav-dashboard">Hidden Today</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    const start = await screen.findByRole("button", { name: /start silently/i });
+    vi.useFakeTimers();
+    fireEvent.click(start);
+    await act(async () => {});
+    expect(screen.getByRole("dialog", { name: "Your command center" })).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(8001); });
+    expect(screen.getByRole("dialog", { name: "This control is not available" })).toBeInTheDocument();
+    expect(screen.getByText("Owner priorities")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Exit training" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Skip safely" }));
+    await act(async () => {});
+    expect(mocks.api).toHaveBeenCalledWith("/api/demo/missions/executive/verify", expect.objectContaining({
+      body: JSON.stringify({ runId: "run-1", stepId: "executive-dashboard", skipped: true }),
+    }));
   });
 
   it("closes stale contextual help after navigating to another page", async () => {
@@ -239,6 +445,38 @@ describe("DemoCenter", () => {
     expect(audio.audio).not.toHaveBeenCalled();
     expect(screen.queryByText(/OpenAI backup narrator/)).not.toBeInTheDocument();
     expect(screen.queryByText(/temporarily unavailable/i)).not.toBeInTheDocument();
+  });
+
+  it.each(["pending", "playing"])("stops %s narration when a same-step restart returns the saved mute preference", async audioStatus => {
+    const run = { id: "run-1", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "active", currentStep: 0, voiceEnabled: true, checkpoints: [], startedAt: "now", updatedAt: "now" };
+    mocks.api.mockImplementation(async (path: string) => {
+      if (path === "/api/demo/status") return status();
+      if (path.endsWith("/start")) return run;
+      if (path.endsWith("/restart")) return { ...run, voiceEnabled: false };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    let reply!: (response: Response) => void;
+    const fetchMock = vi.fn((_url: string, _options: RequestInit) => audioStatus === "playing"
+      ? Promise.resolve(narrationResponse())
+      : new Promise<Response>(resolve => { reply = resolve; }));
+    const audio = installAudio(fetchMock);
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: "Start with Voice" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    if (audioStatus === "playing") await waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    expect(await screen.findByRole("button", { name: "Turn on narration" })).toBeVisible();
+    expect(screen.getByText("Your command center")).toBeVisible();
+    if (audioStatus === "playing") expect(audio.pause).toHaveBeenCalledTimes(1);
+    else {
+      expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true);
+      await act(async () => { reply(narrationResponse()); });
+      expect(audio.play).not.toHaveBeenCalled();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("ignores narration from an old step and aborts its prefetch after advancing", async () => {
@@ -372,7 +610,7 @@ describe("DemoCenter", () => {
     panel.scrollTop = 250;
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     const nextPanel = await screen.findByRole("dialog", { name: "Next step heading" });
-    expect(nextPanel.scrollTop).toBe(0);
+    await waitFor(() => expect(nextPanel.scrollTop).toBe(0));
   });
 
 });

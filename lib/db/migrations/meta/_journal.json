@@ -232,6 +232,20 @@
       "when": 1796061600000,
       "tag": "0032_reviewed_opening_cost",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796651584609,
+      "tag": "0033_creation_request_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796659684611,
+      "tag": "0034_customer_review_url",
+      "breakpoints": true
     }
   ]
 }

@@ -1,3 +1,4 @@
+import { calendarCoordinate, easternInput, easternInstant, easternCandidates, savedOccurrence, type TimeOccurrence } from "@/lib/business-calendar";
 import { useUnsavedForm } from "@/hooks/use-unsaved-changes";
 import { TaskStaffAssignment } from "./TaskStaffAssignment";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -35,11 +36,8 @@ const selectStyle = "h-11 w-full rounded-lg border bg-background px-3 text-sm";
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const jobDragType = "application/x-catalyst-installation-job";
 const localDate = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const localTime = (iso: string) => {
-  const d = new Date(iso);
-  return `${localDate(d)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-};
+  `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+const localTime = easternInput;
 const dateInZone = (iso: string, zone: string) =>
   new Intl.DateTimeFormat("en-CA", {
     timeZone: zone,
@@ -69,7 +67,7 @@ export function InstallationSchedule({
     "operations",
   ]);
   const refresh = useRefreshOperations();
-  const [date, setDate] = useUrlState<string>("date", localDate(new Date()));
+  const [date, setDate] = useUrlState<string>("date", localDate(calendarCoordinate()));
   const [crewFilter, setCrewFilter] = useUrlState<string>("crew", "all");
   const [showCancelled, setShowCancelled] = useUrlState<string>(
     "cancelled",
@@ -89,6 +87,8 @@ export function InstallationSchedule({
     crewId: "",
     startAt: "",
     endAt: "",
+    startOccurrence: "" as TimeOccurrence,
+    endOccurrence: "" as TimeOccurrence,
     plannedLaborHours: "",
     notes: "",
     status: "Confirmed",
@@ -110,11 +110,11 @@ export function InstallationSchedule({
   const bookingChanges = useUnsavedForm(bookingOpen, bookingForm);
   const openedBookingRequest = useRef<string | null>(null);
   const requestedDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
-    ? new Date(`${date}T12:00:00`)
-    : new Date();
+    ? new Date(`${date}T12:00:00Z`)
+    : calendarCoordinate();
   const cursor = Number.isFinite(requestedDate.getTime())
     ? requestedDate
-    : new Date();
+    : calendarCoordinate();
   const bookingDate = localDate(cursor);
   const requestedJob = requestedJobId
     ? jobs.find((job) => job.id === requestedJobId)
@@ -147,10 +147,10 @@ export function InstallationSchedule({
         : "");
   const days = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(cursor);
-    d.setDate(d.getDate() + i);
+    d.setUTCDate(d.getUTCDate() + i);
     return localDate(d);
   });
-  const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const browserZone = "America/New_York";
   const visibleBookings = (bookings.data ?? []).filter(
     (b) =>
       (showCancelled === "yes" || b.status === "Confirmed") &&
@@ -182,6 +182,8 @@ export function InstallationSchedule({
             ...b,
             startAt: localTime(b.startAt),
             endAt: localTime(b.endAt),
+            startOccurrence: savedOccurrence(b.startAt),
+            endOccurrence: savedOccurrence(b.endAt),
             plannedLaborHours: String(b.plannedLaborHours),
           }
         : {
@@ -189,6 +191,8 @@ export function InstallationSchedule({
             crewId: crewFilter === "all" ? "" : crewFilter,
             startAt: `${day}T08:00`,
             endAt: `${day}T09:00`,
+            startOccurrence: "" as TimeOccurrence,
+            endOccurrence: "" as TimeOccurrence,
             plannedLaborHours: "",
             notes: "",
             status: "Confirmed",
@@ -298,13 +302,14 @@ export function InstallationSchedule({
           throw new Error(
             "Choose a job and crew, enter start and end times, and planned person-hours.",
           );
+        const { startOccurrence, endOccurrence, ...savedBooking } = bookingForm;
         await operation(
           `/bookings${editingBooking ? `/${editingBooking.id}` : ""}`,
           editingBooking ? "PATCH" : "POST",
           {
-            ...bookingForm,
-            startAt: new Date(bookingForm.startAt).toISOString(),
-            endAt: new Date(bookingForm.endAt).toISOString(),
+            ...savedBooking,
+            startAt: easternInstant(bookingForm.startAt, startOccurrence).toISOString(),
+            endAt: easternInstant(bookingForm.endAt, endOccurrence).toISOString(),
             plannedLaborHours: Number(bookingForm.plannedLaborHours),
             ...(editingBooking ? { revision: editingBooking.revision } : {}),
           },
@@ -346,17 +351,17 @@ export function InstallationSchedule({
           {new Date(b.startAt).toLocaleTimeString([], {
             hour: "numeric",
             minute: "2-digit",
-            timeZone: c?.timezone,
+            timeZone: browserZone,
           })}
           –
           {new Date(b.endAt).toLocaleTimeString([], {
             hour: "numeric",
             minute: "2-digit",
-            timeZone: c?.timezone,
+            timeZone: browserZone,
           })}{" "}
           · {quantity(b.plannedLaborHours)} person-hours
         </p>
-        <p className="mt-1 text-xs text-muted-foreground">{c?.timezone}</p>
+        <p className="mt-1 text-xs text-muted-foreground">Knoxville Eastern time · crew capacity uses {c?.timezone ?? browserZone}</p>
         {b.notes && (
           <p className="mt-2 whitespace-pre-wrap text-sm">{b.notes}</p>
         )}
@@ -404,7 +409,7 @@ export function InstallationSchedule({
     <div className="space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
+          <h1 data-training-id={crewView ? "nav-schedule" : "nav-calendar"} className="text-2xl font-semibold tracking-tight">
             {crewView ? "Crews & capacity" : "Installations"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -509,7 +514,7 @@ export function InstallationSchedule({
           aria-label="Previous seven days"
           onClick={() => {
             const d = new Date(cursor);
-            d.setDate(d.getDate() - 7);
+            d.setUTCDate(d.getUTCDate() - 7);
             setDate(localDate(d));
           }}
         >
@@ -521,7 +526,7 @@ export function InstallationSchedule({
           aria-label="Next seven days"
           onClick={() => {
             const d = new Date(cursor);
-            d.setDate(d.getDate() + 7);
+            d.setUTCDate(d.getUTCDate() + 7);
             setDate(localDate(d));
           }}
         >
@@ -536,7 +541,7 @@ export function InstallationSchedule({
             onChange={(e) => setDate(e.target.value)}
           />
         </label>
-        <Button variant="ghost" onClick={() => setDate(localDate(new Date()))}>
+        <Button variant="ghost" onClick={() => setDate(localDate(calendarCoordinate()))}>
           Today
         </Button>
         <select
@@ -637,11 +642,7 @@ export function InstallationSchedule({
                 const dayBookings = visibleBookings
                   .filter(
                     (b) =>
-                      dateInZone(
-                        b.startAt,
-                        crews.data?.find((c) => c.id === b.crewId)?.timezone ??
-                          browserZone,
-                      ) === day,
+                      dateInZone(b.startAt, browserZone) === day,
                   )
                   .sort((a, b) => a.startAt.localeCompare(b.startAt));
                 return (
@@ -671,7 +672,7 @@ export function InstallationSchedule({
                         id={`installation-day-${day}`}
                         className="font-semibold"
                       >
-                        {new Date(`${day}T12:00:00`).toLocaleDateString([], {
+                        {new Date(`${day}T12:00:00Z`).toLocaleDateString([], { timeZone: "UTC",
                           weekday: "short",
                           month: "short",
                           day: "numeric",
@@ -917,7 +918,7 @@ export function InstallationSchedule({
                   type="datetime-local"
                   value={bookingForm.startAt}
                   onChange={(e) =>
-                    setBookingForm({ ...bookingForm, startAt: e.target.value })
+                    setBookingForm({ ...bookingForm, startAt: e.target.value, startOccurrence: "" })
                   }
                 />
               </label>
@@ -927,7 +928,7 @@ export function InstallationSchedule({
                   type="datetime-local"
                   value={bookingForm.endAt}
                   onChange={(e) =>
-                    setBookingForm({ ...bookingForm, endAt: e.target.value })
+                    setBookingForm({ ...bookingForm, endAt: e.target.value, endOccurrence: "" })
                   }
                 />
               </label>
@@ -983,6 +984,7 @@ export function InstallationSchedule({
                 {error}
               </p>
             )}
+            {(["start", "end"] as const).map(field => easternCandidates(bookingForm[`${field}At`]).length > 1 && <label key={field} className="block space-y-1 text-sm">{field === "start" ? "Start" : "End"} repeated Eastern hour<select className={selectStyle} value={bookingForm[`${field}Occurrence`]} onChange={event => setBookingForm(current => ({ ...current, [`${field}Occurrence`]: event.target.value as TimeOccurrence }))}><option value="">Choose an occurrence</option><option value="earlier">First occurrence (before clocks move back)</option><option value="later">Second occurrence (after clocks move back)</option></select></label>)}
             <Button onClick={() => save("booking")}>
               {busy ? "Checking capacity…" : "Save booking"}
             </Button>

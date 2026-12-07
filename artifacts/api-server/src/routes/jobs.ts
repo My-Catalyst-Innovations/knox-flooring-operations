@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { randomBytes, randomUUID } from "node:crypto";
-import { eq, getTableColumns, sql } from "drizzle-orm";
-import { db, jobsTable, materialUsageTable, type JobInsert, type StageEvent } from "@workspace/db";
+import { eq } from "drizzle-orm";
+import { db, jobsTable, type JobInsert, type StageEvent } from "@workspace/db";
 import {
   ListJobsResponse,
   CreateJobBody,
@@ -20,28 +20,12 @@ import { DomainError } from "../lib/operations-rules";
 import { nextDocumentNumber } from "../lib/conversions";
 import { ensureCustomer, validateCustomerLinks } from "../lib/estimate-service";
 import { deleteUnreferencedJob } from "../lib/job-deletion";
-import { reviewedLaborCostCentsSql } from "../lib/quickbooks-job-cost";
+import { selectJobsWithMaterialCost } from "../lib/job-financial-query";
 import { jobCutoverMoneyKeys, jobMigrationCutover } from "../lib/job-cutover";
 import { assertJobFields, requireEditRevision } from "../lib/edit-preconditions";
+import { assertJobFinancialEdit, financialScope, presentJobFinancials, privateJobFinancialFields } from "../lib/financial-access";
 
 const router: IRouter = Router();
-
-function selectJobsWithMaterialCost() {
-  const laborCents=reviewedLaborCostCentsSql(sql.raw("labor_entries.hours"),sql.raw("labor_entries.hourly_cost"));
-  const usageCost = db.select({
-    total: sql<number | null>`round(sum(${materialUsageTable.cost}::numeric), 2)::double precision`.as("total"),
-  })
-    .from(materialUsageTable)
-    .where(eq(materialUsageTable.jobId, jobsTable.id))
-    .as("usage_cost");
-  return db.select({
-    ...getTableColumns(jobsTable),
-    trackedMaterialCost: usageCost.total,
-    trackedLaborCost: sql<number|null>`(SELECT (COALESCE(sum(CASE WHEN EXISTS(SELECT 1 FROM job_expenses WHERE related_labor_entry_id=labor_entries.id) THEN 0 ELSE ${laborCents} END),0) / 100)::double precision FROM labor_entries WHERE job_id=${jobsTable.id} AND cost_reviewed=true HAVING count(*)>0)`,
-    unpricedLaborCount: sql<number>`(SELECT count(*)::integer FROM labor_entries WHERE job_id=${jobsTable.id} AND cost_reviewed=false)`,
-    trackedExpenseCost: sql<number>`(SELECT (COALESCE(sum(amount_cents),0)::numeric / 100)::double precision FROM job_expenses WHERE job_id=${jobsTable.id})`,
-  }).from(jobsTable).leftJoinLateral(usageCost, sql`true`);
-}
 
 function nextJobNumber(existing: string[]): string {
   const nums = existing
@@ -58,10 +42,11 @@ function generateShareToken(): string {
 function preserveJobNulls(job: typeof jobsTable.$inferSelect) {
   return { ...stripNulls(job), ...Object.fromEntries(jobCutoverMoneyKeys.map(key => [key,job[key]])) };
 }
-router.get("/jobs", domainRoute(async (_req, res): Promise<void> => {
+router.get("/jobs", domainRoute(async (req, res): Promise<void> => {
+  const access = await financialScope(req);
   const jobs = await selectJobsWithMaterialCost();
   const parsed=ListJobsResponse.parse(jobs.map(preserveJobNulls));
-  res.json(await Promise.all(parsed.map(async(job,index)=>({...job,trackedLaborCost:jobs[index].trackedLaborCost,trackedExpenseCost:jobs[index].trackedExpenseCost,unpricedLaborCount:jobs[index].unpricedLaborCount,migrationCutover:await jobMigrationCutover(db,jobs[index])}))));
+  res.json(await Promise.all(parsed.map(async(job,index)=>presentJobFinancials({...job,trackedMaterialCost:jobs[index].trackedMaterialCost,trackedLaborCost:jobs[index].trackedLaborCost,trackedExpenseCost:jobs[index].trackedExpenseCost,unpricedLaborCount:jobs[index].unpricedLaborCount,migrationCutover:await jobMigrationCutover(db,jobs[index])},access))));
 }));
 
 router.post(
@@ -75,6 +60,14 @@ router.post(
     }
 
     assertJobFields(parsed.data);
+    const access = await financialScope(req);
+    if (access.role === "sales") {
+      if (parsed.data.salespersonId && parsed.data.salespersonId !== access.salespersonId) throw new DomainError(403, "Create work for your own sales assignment; the owner can reassign it afterward.");
+      parsed.data.salespersonId = access.salespersonId;
+    }
+    if (access.role !== "owner" && !(access.role === "sales" && access.salespersonId) && privateJobFinancialFields.some(key => Number((parsed.data as Record<string, unknown>)[key] ?? 0) !== 0)) {
+      throw new DomainError(403, "An owner or linked salesperson must enter internal job costs and margins.");
+    }
     const now = new Date().toISOString();
     const job = await db.transaction(async (tx) => {
       const customerId = await ensureCustomer(tx, parsed.data);
@@ -111,7 +104,7 @@ router.post(
     await queueQuickBooksReview("project", job.id, "create", stripNulls(job), [
       "Customer must be linked before this project is approved",
     ]);
-    res.status(201).json(GetJobResponse.parse(stripNulls(job)));
+    res.status(201).json(presentJobFinancials(GetJobResponse.parse(stripNulls(job)), access));
   }),
 );
 
@@ -129,7 +122,7 @@ router.get("/jobs/:id", domainRoute(async (req, res): Promise<void> => {
     res.status(404).json({ error: "Job not found" });
     return;
   }
-  res.json({...GetJobResponse.parse(preserveJobNulls(job)),trackedLaborCost:job.trackedLaborCost,trackedExpenseCost:job.trackedExpenseCost,unpricedLaborCount:job.unpricedLaborCount,migrationCutover:await jobMigrationCutover(db,job)});
+  res.json(presentJobFinancials({...GetJobResponse.parse(preserveJobNulls(job)),trackedMaterialCost:job.trackedMaterialCost,trackedLaborCost:job.trackedLaborCost,trackedExpenseCost:job.trackedExpenseCost,unpricedLaborCount:job.unpricedLaborCount,migrationCutover:await jobMigrationCutover(db,job)}, await financialScope(req)));
 }));
 
 router.patch(
@@ -144,6 +137,7 @@ router.patch(
     }
     assertJobFields(parsed.data);
     const { revision, ...updates } = parsed.data;
+    const access = await financialScope(req);
     if (
       req.auth!.role === "installer" &&
       [
@@ -172,6 +166,7 @@ router.patch(
         .from(jobsTable)
         .where(eq(jobsTable.id, params.id))
         .for("update");
+      if (current) assertJobFinancialEdit(access, current, updates);
       await validateCustomerLinks(
         tx,
         updates.customerId === undefined
@@ -189,7 +184,7 @@ router.patch(
     });
     const migrationCutover=await jobMigrationCutover(db,job);
     if(!migrationCutover)await queueQuickBooksReview("project", job.id, "update", stripNulls(job));
-    res.json({...UpdateJobResponse.parse(preserveJobNulls(job)),migrationCutover});
+    res.json(presentJobFinancials({...UpdateJobResponse.parse(preserveJobNulls(job)),migrationCutover}, access));
   }),
 );
 

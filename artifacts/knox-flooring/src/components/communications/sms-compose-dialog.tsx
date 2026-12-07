@@ -35,6 +35,8 @@ interface SmsComposeDialogProps {
     body: string;
     customerName?: string;
     idempotencyKey: string;
+    /** Use the capture-only endpoint; never substitute provider delivery. */
+    captureOnly?: boolean;
   }) => Promise<Communication>;
 }
 
@@ -45,6 +47,7 @@ const noRoles: string[] = [];
 
 interface SmsProviderStatus {
   serverSendAvailable: boolean;
+  captureAvailable?: boolean;
   mode: "capture" | "allowlist" | "live";
   readiness?: string;
   detail?: string;
@@ -97,6 +100,7 @@ export function SmsComposeDialog({
   const canPrepareOnDevice = Boolean(
     recipient && preference?.permission.canDeviceShare,
   );
+  const canCapture = Boolean(onSend && user && serverRoles.includes(user.role) && provider?.captureAvailable && provider.mode === "capture");
   const canShare =
     typeof navigator !== "undefined" && typeof navigator.share === "function";
   const hasMessage = Boolean(body.trim());
@@ -152,10 +156,10 @@ export function SmsComposeDialog({
     }
   };
 
-  const handleSend = async () => {
+  const handleSend = async (captureOnly = false) => {
     if (
       !onSend ||
-      !canSendFromCompany ||
+      !(captureOnly ? canCapture : canSendFromCompany) ||
       pending.current ||
       !recipient ||
       !hasMessage
@@ -165,27 +169,29 @@ export function SmsComposeDialog({
     setSending(true);
     try {
       const input = { to: recipient, body, customerName };
-      const fingerprint = JSON.stringify(input);
+      const fingerprint = JSON.stringify({ ...input, captureOnly });
       if (attempt.current?.fingerprint !== fingerprint)
         attempt.current = { fingerprint, key: crypto.randomUUID() };
       const result = await onSend({
         ...input,
         idempotencyKey: attempt.current.key,
+        ...(captureOnly ? { captureOnly: true } : {}),
       });
+      if (captureOnly && result.status !== "captured") throw new Error("Capture was not confirmed. Retry this same message to check its saved result.");
       const failed = result.status === "failed";
       const unconfirmed =
         result.status === "unknown" ||
         (result.status === "queued" && !result.providerMessageId);
       toast({
         title: communicationStatus(result),
-        description: result.errorMessage ?? undefined,
+        description: captureOnly ? "Saved in Demo Outbox. No text was sent." : result.errorMessage ?? undefined,
         ...(failed || unconfirmed ? { variant: "destructive" as const } : {}),
       });
       if (!unconfirmed) attempt.current = null;
       if (!failed && !unconfirmed) onOpenChange(false);
     } catch (err) {
       toast({
-        title: "Text submission not confirmed",
+        title: captureOnly ? "Text capture not confirmed" : "Text submission not confirmed",
         description: err instanceof Error ? err.message : undefined,
         variant: "destructive",
       });
@@ -208,7 +214,7 @@ export function SmsComposeDialog({
             <MessageSquare className="w-5 h-5" /> Compose text
           </DialogTitle>
           <DialogDescription>
-            {customerName
+            {canCapture ? "Save a practice message in Demo Outbox. Nothing will be sent to the recipient." : customerName
               ? `Prepare a message for ${customerName}, then finish sending on your device.`
               : "Prepare a message, then finish sending on your device."}
           </DialogDescription>
@@ -330,12 +336,15 @@ export function SmsComposeDialog({
           )}
         </div>
         <DialogFooter className="gap-2 sm:items-center">
+          {canCapture && <Button type="button" onClick={() => void handleSend(true)} disabled={!recipient || !hasMessage || sending || sharing}>
+            {sending ? "Saving capture…" : "Capture in Demo Outbox"}
+          </Button>}
           {canSendFromCompany && (
             <div className="flex flex-1 flex-wrap items-center gap-2">
               <Button
                 type="button"
                 variant="secondary"
-                onClick={handleSend}
+                onClick={() => void handleSend()}
                 disabled={!recipient || !hasMessage || sending || sharing}
               >
                 {sending

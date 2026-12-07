@@ -29,7 +29,7 @@ import { logger } from "./logger";
 import { audit } from "./auth";
 import { assertRevision } from "./operations-rules";
 import { assertCrewBookingAvailability } from "./booking-availability";
-import { acceptedOutlookSchedule, detectOutlookReview, matchesLocalOutlookSchedule, sameOutlookVersion, type OutlookEventSnapshot, type OutlookReviewKind } from "./outlook-review";
+import { acceptedOutlookSchedule, detectOutlookReview, matchesLocalOutlookSchedule, sameOutlookVersion, outlookReviewDiagnostics, type OutlookEventSnapshot, type OutlookReviewKind } from "./outlook-review";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Connection = typeof outlookCalendarConnectionTable.$inferSelect;
@@ -493,14 +493,15 @@ export async function queueUpcomingOutlookBookings() {
   });
 }
 
-async function saveOutlookReview(tx: Transaction, bookingId: string, kind: OutlookReviewKind, previous: OutlookEventSnapshot | null, remote: OutlookEventSnapshot | null) {
+async function saveOutlookReview(tx: Transaction, bookingId: string, kind: OutlookReviewKind, previous: OutlookEventSnapshot | null, remote: OutlookEventSnapshot | null,
+  context: { source: string; providerStatus?: number; localRevision?: number; syncedRevision?: number } = { source: "review_check" }) {
   const [existing] = await tx.select().from(outlookBookingReviewsTable).where(eq(outlookBookingReviewsTable.bookingId, bookingId));
   if (existing?.status === "pending" && existing.kind === kind && sameOutlookVersion(existing.remoteSnapshot, remote)) return;
   const fields = { kind, status: "pending" as const, previousSnapshot: previous, remoteSnapshot: remote,
     detectedAt: nowIso(), resolvedAt: null, resolvedBy: null, resolution: null, note: null };
   await tx.insert(outlookBookingReviewsTable).values({ bookingId, ...fields }).onConflictDoUpdate({ target: outlookBookingReviewsTable.bookingId,
     set: { ...fields, revision: (existing?.revision ?? 0) + 1 } });
-  await audit("outlook.external_change_detected", { entityType: "crew_booking", entityId: bookingId, details: { kind } }, tx);
+  await audit("outlook.external_change_detected", { entityType: "crew_booking", entityId: bookingId, details: { kind, ...context, diagnostics: outlookReviewDiagnostics(previous, remote) } }, tx);
 }
 
 async function syncOneOutlookBooking(bookingId: string) {
@@ -514,6 +515,7 @@ async function syncOneOutlookBooking(bookingId: string) {
       .innerJoin(jobsTable, eq(jobsTable.id, crewBookingsTable.jobId)).innerJoin(crewsTable, eq(crewsTable.id, crewBookingsTable.crewId))
       .where(and(eq(outlookBookingSyncTable.bookingId, bookingId), eq(outlookBookingSyncTable.accountId, connection.accountId)));
     if (!row || (row.sync.retryAt && row.sync.retryAt > nowIso())) return;
+    let providerStage: "read" | "create" | "update" | "delete" = "read";
     try {
       await withGraph(tx, config, connection, async (graph) => {
         const { calendarId, generation } = row.sync;
@@ -526,7 +528,8 @@ async function syncOneOutlookBooking(bookingId: string) {
         const local = { ...row.booking, jobNumber: row.jobNumber };
         const kind = eventId ? detectOutlookReview(row.sync.externalSnapshot, remote, local) : null;
         if (review?.status === "pending" || kind) {
-          await saveOutlookReview(tx, bookingId, kind ?? review!.kind, row.sync.externalSnapshot, remote);
+          await saveOutlookReview(tx, bookingId, kind ?? review!.kind, row.sync.externalSnapshot, remote,
+            { source: review?.status === "pending" ? "pending_review_refresh" : "preflight", localRevision: row.booking.revision, syncedRevision: row.sync.syncedRevision });
           return;
         }
         if (row.booking.revision <= row.sync.syncedRevision) {
@@ -536,6 +539,7 @@ async function syncOneOutlookBooking(bookingId: string) {
         const cancelled = row.booking.status === "Cancelled";
         const event = { jobNumber: row.jobNumber, crewName: row.crewName, startAt: row.booking.startAt, endAt: row.booking.endAt };
         let next: OutlookEventSnapshot | null = null;
+        providerStage = cancelled ? "delete" : remote ? "update" : "create";
         if (cancelled) { if (remote) await graph.deleteReviewedInstallation(calendarId, remote.id, remote.etag); }
         else next = remote ? await graph.updateReviewedInstallation(calendarId, remote.id, event, remote.etag, true)
           : await graph.createReviewedInstallation(calendarId, key, event);
@@ -547,7 +551,8 @@ async function syncOneOutlookBooking(bookingId: string) {
       if (error instanceof OutlookError && [404, 412].includes(error.status) && row.sync.eventId) {
         try {
           const remote = await withGraph(tx, config, connection, (graph) => graph.readInstallation(row.sync.calendarId, row.sync.eventId!));
-          await saveOutlookReview(tx, bookingId, remote ? "edited" : "deleted", row.sync.externalSnapshot, remote);
+          await saveOutlookReview(tx, bookingId, remote ? "edited" : "deleted", row.sync.externalSnapshot, remote,
+            { source: `provider_${providerStage}_rejected`, providerStatus: error.status, localRevision: row.booking.revision, syncedRevision: row.sync.syncedRevision });
           return;
         } catch (readError) { error = readError; }
       }
@@ -571,7 +576,7 @@ export async function listOutlookBookingReviews() {
   return { reviews: rows.map(({ review, booking, jobNumber, crewName }) => ({ bookingId: booking.id, jobNumber, crewName,
     bookingRevision: booking.revision, reviewRevision: review.revision, kind: review.kind, detectedAt: review.detectedAt,
     local: { startAt: booking.startAt, endAt: booking.endAt, status: booking.status, plannedLaborHours: booking.plannedLaborHours },
-    previous: review.previousSnapshot, remote: review.remoteSnapshot })) };
+    previous: review.previousSnapshot, remote: review.remoteSnapshot, diagnostics: outlookReviewDiagnostics(review.previousSnapshot, review.remoteSnapshot) })) };
 }
 
 export async function resolveOutlookBookingReview(bookingId: string, input: {
@@ -595,7 +600,8 @@ export async function resolveOutlookBookingReview(bookingId: string, input: {
     assertRevision(booking.revision, input.bookingRevision);
     const remote = sync.eventId ? await graph.readInstallation(sync.calendarId, sync.eventId) : null;
     if (!sameOutlookVersion(review.remoteSnapshot, remote)) {
-      await saveOutlookReview(tx, bookingId, remote ? "edited" : "deleted", sync.externalSnapshot, remote);
+      await saveOutlookReview(tx, bookingId, remote ? "edited" : "deleted", sync.externalSnapshot, remote,
+        { source: "resolution_recheck", localRevision: booking.revision, syncedRevision: sync.syncedRevision });
       throw new DomainError(409, "Outlook changed again. Review the latest event before choosing an action.");
     }
     const now = nowIso();
@@ -637,7 +643,8 @@ export async function resolveOutlookBookingReview(bookingId: string, input: {
       } catch (error) {
         if (error instanceof OutlookError && [404, 412].includes(error.status) && sync.eventId) {
           const latest = await graph.readInstallation(sync.calendarId, sync.eventId);
-          await saveOutlookReview(tx, bookingId, latest ? "edited" : "deleted", sync.externalSnapshot, latest);
+          await saveOutlookReview(tx, bookingId, latest ? "edited" : "deleted", sync.externalSnapshot, latest,
+            { source: "resolution_write_rejected", providerStatus: error.status, localRevision: booking.revision, syncedRevision: sync.syncedRevision });
           throw new DomainError(409, "Outlook changed while saving. Review its latest version.");
         }
         throw error;

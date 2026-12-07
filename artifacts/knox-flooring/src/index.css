@@ -4,6 +4,26 @@
 
 @custom-variant dark (&:is(.dark *));
 
+@media (max-width: 639px) {
+  /* Mobile lessons scroll targets to the top. Leave the 4rem sticky header
+     and a 1rem gutter clear so the highlighted control still receives taps. */
+  [data-training-id] {
+    scroll-margin-top: 5rem;
+  }
+}
+
+@media (min-width: 640px) and (max-height: 600px) {
+  /* At browser zoom the Installer page can be wide but short. Keep its guide
+     readable and let the real work controls scroll completely above it. */
+  body:has(main > [data-training-id="installer-work"]) [aria-labelledby="training-step-title"] {
+    max-height: 45vh;
+  }
+
+  body:has([aria-labelledby="training-step-title"]) main:has(> [data-training-id="installer-work"]) {
+    padding-bottom: calc(45vh + 2rem);
+  }
+}
+
 @theme inline {
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));

@@ -8,6 +8,7 @@ import {
   jobMaterialsTable,
   materialsTable,
   invoicesTable,
+  auditEventsTable,
   type ProposalInsert,
   type JobInsert,
   type JobMaterialInsert,
@@ -33,8 +34,17 @@ import { domainRoute } from "../lib/domain-http";
 import { ensureCustomer, validateCustomerLinks } from "../lib/estimate-service";
 import { assertRevision, DomainError } from "../lib/operations-rules";
 import { proposalDepositError } from "@workspace/domain";
+import { assertFinancialAssignmentChange, financialScope, presentConversionInvoice, presentJobFinancials, presentProposalFinancials } from "../lib/financial-access";
+import { requireEditRevision } from "../lib/edit-preconditions";
 
 const router: IRouter = Router();
+
+function assertLineQuantities(items: ProposalInsert["lineItems"]) {
+  for (const item of items ?? []) {
+    if (!Number.isFinite(item.quantity) || item.quantity <= 0)
+      throw new DomainError(400, `Enter a quantity greater than zero for ${item.name || "each quoted item"}.`);
+  }
+}
 
 function generateShareToken(): string {
   return randomBytes(12).toString("hex");
@@ -67,9 +77,10 @@ export function depositAmountFor(proposal: {
   return 0;
 }
 
-router.get("/proposals", async (_req, res): Promise<void> => {
+router.get("/proposals", async (req, res): Promise<void> => {
+  const access = await financialScope(req);
   const proposals = await db.select().from(proposalsTable);
-  res.json(ListProposalsResponse.parse(proposals.map(stripNulls)));
+  res.json(ListProposalsResponse.parse(proposals.map(stripNulls)).map(proposal => presentProposalFinancials(proposal, access)));
 });
 
 router.post(
@@ -84,7 +95,13 @@ router.post(
 
     const depositError = proposalDepositError({ depositType: parsed.data.depositType ?? "none", depositValue: parsed.data.depositValue ?? 0, estimatedPrice: parsed.data.estimatedPrice });
     if (depositError) throw new DomainError(400, depositError);
+    assertLineQuantities(parsed.data.lineItems);
     const now = new Date().toISOString();
+    const access = await financialScope(req);
+    if (access.role === "sales") {
+      if (parsed.data.salespersonId && parsed.data.salespersonId !== access.salespersonId) throw new DomainError(403, "Create a proposal for your own sales assignment; the owner can reassign it afterward.");
+      parsed.data.salespersonId = access.salespersonId ?? undefined;
+    }
     const values: ProposalInsert = {
       ...parsed.data,
       id: randomUUID(),
@@ -108,7 +125,7 @@ router.post(
       stripNulls(proposal),
       ["Customer must be reconciled before this estimate is approved"],
     );
-    res.status(201).json(UpdateProposalResponse.parse(stripNulls(proposal)));
+    res.status(201).json(presentProposalFinancials(UpdateProposalResponse.parse(stripNulls(proposal)), access));
   }),
 );
 
@@ -116,12 +133,17 @@ router.patch(
   "/proposals/:id",
   domainRoute(async (req, res) => {
     const params = UpdateProposalParams.parse(req.params);
+    // Missing preconditions cannot be treated as permission to overwrite the
+    // current row. Validate before parsing so callers receive a useful 428.
+    requireEditRevision(req.body?.revision);
     const parsed = UpdateProposalBody.strict().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.message });
       return;
     }
     const { revision, ...data } = parsed.data;
+    const access = await financialScope(req);
+    assertLineQuantities(data.lineItems);
     const proposal = await db.transaction(async (tx) => {
       const [current] = await tx
         .select()
@@ -130,6 +152,7 @@ router.patch(
         .for("update");
       if (!current) throw new DomainError(404, "Proposal not found");
       assertRevision(current.revision, revision);
+      assertFinancialAssignmentChange(access, current, data);
       const depositError = proposalDepositError({ ...current, ...data });
       if (depositError) throw new DomainError(400, depositError);
       if (["Accepted", "Declined"].includes(current.status))
@@ -175,6 +198,18 @@ router.patch(
         .set(updates)
         .where(eq(proposalsTable.id, current.id))
         .returning();
+      await tx.insert(auditEventsTable).values({
+        id: randomUUID(), actorUserId: req.auth!.userId,
+        action: "proposal.updated", entityType: "proposal", entityId: current.id,
+        ipAddress: req.ip ?? "", createdAt: now,
+        details: {
+          beforeRevision: current.revision, afterRevision: row.revision,
+          changes: Object.fromEntries(Object.keys(data).map(key => [key, {
+            before: (current as unknown as Record<string, unknown>)[key] ?? null,
+            after: (row as unknown as Record<string, unknown>)[key] ?? null,
+          }])),
+        },
+      });
       return row;
     });
     await queueQuickBooksReview(
@@ -184,13 +219,14 @@ router.patch(
       stripNulls(proposal),
       ["Customer must be reconciled before approval"],
     );
-    res.json(UpdateProposalResponse.parse(stripNulls(proposal)));
+    res.json(presentProposalFinancials(UpdateProposalResponse.parse(stripNulls(proposal)), access));
   }),
 );
 
 router.post(
   "/proposals/:id/convert",
   domainRoute(async (req, res) => {
+    const access = await financialScope(req);
     const result = await db.transaction((tx) =>
       convertProposal(tx, String(req.params.id),{expectedCutoverRevision:req.body?.expectedCutoverRevision,actorUserId:req.auth!.userId}),
     );
@@ -199,7 +235,7 @@ router.post(
         invoice: stripNulls(result.invoice),
         materialsCreated: result.materialsCreated,
       });
-    res.json({...response,job:{...response.job,migrationCutover:await jobMigrationCutover(db,result.job)},invoice:{...response.invoice,...("invoiceFinancialFingerprint"in await presentCutoverInvoice(db,result.invoice)?{invoiceFinancialFingerprint:(await presentCutoverInvoice(db,result.invoice)).invoiceFinancialFingerprint}:{})}});
+    res.json({...response,job:presentJobFinancials({...response.job,migrationCutover:await jobMigrationCutover(db,result.job)},access),invoice:presentConversionInvoice({...response.invoice,...("invoiceFinancialFingerprint"in await presentCutoverInvoice(db,result.invoice)?{invoiceFinancialFingerprint:(await presentCutoverInvoice(db,result.invoice)).invoiceFinancialFingerprint}:{})},access)});
   }),
 );
 

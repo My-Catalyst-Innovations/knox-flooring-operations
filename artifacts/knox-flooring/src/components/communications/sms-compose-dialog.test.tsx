@@ -205,7 +205,7 @@ it("makes an enabled company test send an explicit action and retains an unconfi
   expect(onSend.mock.calls[0][0]).toEqual(onSend.mock.calls[1][0]);
 });
 
-it("does not surface a company action for device-only forms or capture mode", () => {
+it("does not surface provider delivery for device-only forms or capture mode", () => {
   queryWithProvider({ serverSendAvailable: true, mode: "capture" });
   const existing = composer();
   expect(
@@ -229,6 +229,44 @@ it("does not surface a company action for device-only forms or capture mode", ()
     screen.queryByRole("button", { name: "Send from company number" }),
   ).not.toBeInTheDocument();
   expect(useOperation).toHaveBeenCalledWith("/communications/sms/status", []);
+});
+
+it("captures a practice message without a live sender or recipient consent grant", async () => {
+  useOperation.mockImplementation((path: string) => path.startsWith("/sms-preferences/")
+    ? { data: undefined, refetch: vi.fn() }
+    : { data: { serverSendAvailable: false, captureAvailable: true, mode: "capture" } });
+  const onSend = vi.fn().mockResolvedValue({ status: "captured", providerMessageId: "demo:practice-message" });
+  composer(onSend, "Fictional portal https://works.example.test/p/practice");
+  expect(screen.queryByRole("button", { name: "Send from company number" })).toBeNull();
+  expect(screen.getByText(/Nothing will be sent to the recipient/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Capture in Demo Outbox" }));
+  await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith({
+    to: "+18655550123", body: "Fictional portal https://works.example.test/p/practice", customerName: "Test customer", idempotencyKey: expect.any(String), captureOnly: true,
+  }));
+  expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Captured in demo", description: "Saved in Demo Outbox. No text was sent." }));
+});
+
+it("keeps the same capture request after an interrupted response and blocks double submission", async () => {
+  queryWithProvider({ serverSendAvailable: false, captureAvailable: true, mode: "capture" });
+  let reject!: (error: Error) => void;
+  const onSend = vi.fn().mockImplementationOnce(() => new Promise((_resolve, rejectRequest) => { reject = rejectRequest; })).mockResolvedValue({ status: "captured" });
+  composer(onSend);
+  const capture = screen.getByRole("button", { name: "Capture in Demo Outbox" });
+  fireEvent.click(capture);
+  fireEvent.click(capture);
+  expect(onSend).toHaveBeenCalledTimes(1);
+  reject(new Error("Connection interrupted"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Capture in Demo Outbox" })).toBeEnabled());
+  expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Text capture not confirmed" }));
+  fireEvent.click(screen.getByRole("button", { name: "Capture in Demo Outbox" }));
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+  expect(onSend.mock.calls[0][0]).toEqual(onSend.mock.calls[1][0]);
+});
+
+it("does not offer capture when recovery or role policy disables it", () => {
+  queryWithProvider({ serverSendAvailable: false, captureAvailable: false, mode: "capture" });
+  composer();
+  expect(screen.queryByRole("button", { name: "Capture in Demo Outbox" })).toBeNull();
 });
 
 it.each([

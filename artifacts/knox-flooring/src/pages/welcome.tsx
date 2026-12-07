@@ -20,6 +20,7 @@ export default function Welcome() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pendingLabel, setPendingLabel] = useState("Signing in…");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [companyAccountsEnabled, setCompanyAccountsEnabled] = useState(false);
@@ -50,6 +51,7 @@ export default function Welcome() {
       setError("Passwords do not match.");
       return;
     }
+    setPendingLabel(settingPassword ? "Saving password…" : "Signing in…");
     setBusy(true); setError(""); setMessage("");
     try {
       if (inviteToken) {
@@ -67,6 +69,7 @@ export default function Welcome() {
     finally { setBusy(false); }
   };
   const enterDemoSystem = async () => {
+    setPendingLabel("Opening demo…");
     setBusy(true); setError(""); setMessage("");
     try { await enterDemo(); setLocation("/"); }
     catch (error) { setError(error instanceof Error ? error.message : "Unable to enter the demo"); }
@@ -74,6 +77,7 @@ export default function Welcome() {
   };
   const sendReset = async () => {
     if (!email) { setError("Enter your email first."); return; }
+    setPendingLabel("Sending reset link…");
     setBusy(true); setError(""); setMessage("");
     try { setMessage(await forgot(email)); }
     catch (error) { setError(error instanceof Error ? error.message : "Unable to send reset email"); }
@@ -92,7 +96,8 @@ export default function Welcome() {
             {!settingPassword && <div className="space-y-2"><Label htmlFor="email">Email</Label><Input id="email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} className="h-11 bg-white" /></div>}
             <div className="space-y-2"><div className="flex items-center justify-between"><Label htmlFor="password">{settingPassword ? "New password" : "Password"}</Label>{!settingPassword && <button type="button" disabled={busy} onClick={() => void sendReset()} className="min-h-8 text-xs text-primary hover:underline">Forgot password?</button>}</div><PasswordInput key={settingPassword ? "new" : "current"} id="password" passwordLabel={settingPassword ? "new password" : "password"} required minLength={inviteToken ? 12 : undefined} maxLength={inviteToken ? 256 : undefined} autoComplete={settingPassword ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} className="h-11 bg-white" /></div>
             {inviteToken && <div className="space-y-2"><Label htmlFor="confirm-invite-password">Confirm password</Label><PasswordInput id="confirm-invite-password" passwordLabel="password confirmation" required autoComplete="new-password" minLength={12} maxLength={256} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="h-11 bg-white" /></div>}
-            <Button type="submit" className="w-full" disabled={busy}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <>{inviteToken ? "Set password" : settingPassword ? "Set new password" : "Sign in"}<ArrowRight className="h-4 w-4" /></>}</Button>
+            <Button type="submit" className="w-full" disabled={busy} aria-busy={busy}>{busy ? <><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />{pendingLabel}</> : <>{inviteToken ? "Set password" : settingPassword ? "Set new password" : "Sign in"}<ArrowRight aria-hidden="true" className="h-4 w-4" /></>}</Button>
+            <span role="status" aria-live="polite" className="sr-only">{busy ? pendingLabel : ""}</span>
           </form>
           {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}{message && <p role="status" className="mt-4 text-sm text-emerald-700">{message}</p>}
           {inviteToken && <Button type="button" variant="link" className="mt-2 px-0" disabled={busy} onClick={() => { setError(""); showSignIn(); }}>Back to sign in</Button>}

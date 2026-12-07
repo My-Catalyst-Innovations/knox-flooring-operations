@@ -10,8 +10,12 @@ export type InvoiceAccountingState = {
   invoiceNumber: string; customerName: string; enabled: boolean; connected: boolean;
   company: string | null; environment: string | null; realmId: string | null;
   providerUrl: string | null; lastSyncedAt: string | null;
+  paymentReview?: string | null;
+  payment?: { paidAmount: number; balanceAmount: number; paidAt: string | null; reference: string | null } | null;
   queue: Array<{ id: string; status: string; action: string; lastError: string | null; warnings: string[]; updatedAt: string }>;
 };
+
+const paymentMoney = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
 function AccountingPanel({ invoiceId }: { invoiceId: string }) {
   const query = useOperation<InvoiceAccountingState>(`/quickbooks/invoices/${encodeURIComponent(invoiceId)}/accounting`, ["owner"]);
@@ -29,6 +33,15 @@ function AccountingPanel({ invoiceId }: { invoiceId: string }) {
     <p>{state.connected ? `${state.company} · ${state.environment === "sandbox" ? "Intuit sandbox — test accounting" : "QuickBooks production company"}` : "QuickBooks is disconnected. No export will run."}</p>
     {!state.enabled && <p className="text-sm text-muted-foreground">Owner accounting review must be enabled for the connected company. <Link className="underline" href="/settings">Open QuickBooks settings</Link> to check connection and readiness.</p>}
     {state.providerUrl && <p><a className="text-primary underline" href={state.providerUrl} target="_blank" rel="noopener noreferrer">Open invoice in QuickBooks {state.environment === "sandbox" ? "sandbox" : "Online"}</a>{state.lastSyncedAt && <span className="block text-xs text-muted-foreground">Last synchronized {new Date(state.lastSyncedAt).toLocaleString()}</span>}</p>}
+    {state.paymentReview && <p role="alert" className="text-sm text-destructive">{state.paymentReview}</p>}
+    {state.payment && <dl aria-label="Recorded payment and balance" className="grid grid-cols-2 gap-3 rounded-lg border p-3 text-sm">
+      <div><dt>Payment recorded</dt><dd>{paymentMoney.format(state.payment.paidAmount)}</dd></div>
+      <div><dt>Balance due</dt><dd>{paymentMoney.format(state.payment.balanceAmount)}</dd></div>
+      {state.payment.paidAmount > 0 && <>
+        <div><dt>Payment date</dt><dd>{state.payment.paidAt?.slice(0, 10) ?? "Unavailable"}</dd></div>
+        <div><dt>Payment reference</dt><dd className="break-words">{state.payment.reference ?? "Unavailable"}</dd></div>
+      </>}
+    </dl>}
     {state.queue.length === 0 && <p>No accounting request is saved for this invoice. Save the invoice before reviewing its export.</p>}
     {state.queue.map(row => <section key={row.id} className="space-y-2 rounded-lg border p-3">
       <p className="font-medium capitalize">{row.action} invoice · {row.status.replaceAll("_", " ")}</p>

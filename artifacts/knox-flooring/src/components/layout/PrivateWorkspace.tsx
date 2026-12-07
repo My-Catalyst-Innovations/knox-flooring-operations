@@ -18,11 +18,13 @@ export function PrivateWorkspace({ children }: { children: ReactNode }) {
       </Route>
       <Route path="/jobs/:id">
         {(params) => (
-          <Redirect to={`/work-guides?job=${encodeURIComponent(params.id)}`} />
+          <Redirect to={`/work-guides?job=${encodeURIComponent(params.id)}`} replace />
         )}
       </Route>
       <Route>
-        <Redirect to="/work-guides" />
+        {/* Role redirects replace the refused destination. A nested route may
+            briefly see /work-guides during Back; pushing it would erase Forward. */}
+        <Redirect to="/work-guides" replace />
       </Route>
     </Switch>
   );

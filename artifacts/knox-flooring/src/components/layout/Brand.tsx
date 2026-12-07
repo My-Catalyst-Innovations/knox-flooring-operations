@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 
 export function ProductBrand({ dark = false }: { dark?: boolean }) {
   return (
@@ -39,16 +39,18 @@ export function CompanyBrand({
   className?: string;
 }) {
   const name = companyName || "Your company";
+  const [failedLogo, setFailedLogo] = useState<string | null>(null);
   const logo =
     companyLogoUrl ||
     (name === "Knoxville Flooring Center" ? "/kfc-logo.png" : null);
   return (
-    <div className={`flex min-w-0 items-center gap-3 ${className}`}>
-      {logo ? (
+    <div className={`flex min-w-0 max-w-full flex-col items-start gap-3 sm:flex-row sm:flex-wrap sm:items-center ${className}`}>
+      {logo && failedLogo !== logo ? (
         <img
           src={logo}
-          alt=""
-          className="h-10 w-12 shrink-0 rounded border border-border bg-white object-contain p-1"
+          alt={`${name} logo`}
+          onError={() => setFailedLogo(logo)}
+          className="h-auto max-h-24 w-56 max-w-full shrink-0 bg-white object-contain object-left"
         />
       ) : (
         <span

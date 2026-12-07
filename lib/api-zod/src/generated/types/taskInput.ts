@@ -8,6 +8,12 @@
 import type { TaskStatus } from './taskStatus';
 
 export interface TaskInput {
+  /**
+     * Stable unique key for this creation attempt. Reuse the identical body on retry; omitted keys retain legacy non-idempotent behavior.
+     * @minLength 16
+     * @maxLength 128
+     */
+  requestKey?: string;
   title: string;
   description?: string;
   assigneeId?: string | null;

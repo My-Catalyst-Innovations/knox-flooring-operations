@@ -34,7 +34,7 @@ export function requireRole(...roles: AppRole[]) {
 
 export function requireOwner(req: Request, res: Response, next: NextFunction) {
   if (req.auth?.actualRole !== "owner" || req.auth.previewRole) {
-    res.status(403).json({ error: "Exit role preview to use owner controls" });
+    res.status(403).json({ error: req.auth?.actualRole === "owner" && req.auth.previewRole ? "Exit role preview to use owner controls" : "Owner access is required to use these controls" });
     return;
   }
   next();
@@ -50,5 +50,5 @@ const ROLE_PREFIXES: Record<AppRole, string[]> = {
 export function enforceRoleAccess(req: Request, res: Response, next: NextFunction) {
   const role = req.auth!.role;
   if (role === "owner" || ROLE_PREFIXES[role].some((prefix) => req.path === prefix || req.path.startsWith(`${prefix}/`))) { next(); return; }
-  res.status(403).json({ error: `This area is unavailable in ${role} preview` });
+  res.status(403).json({ error: req.auth?.previewRole ? `This area is unavailable in ${role} preview` : `This area is unavailable for your ${role} role` });
 }

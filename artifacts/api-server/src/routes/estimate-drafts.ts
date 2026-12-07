@@ -10,6 +10,7 @@ import {
   customersTable,
   customerSitesTable,
   jobsTable,
+  auditEventsTable,
 } from "@workspace/db";
 import { requireRole } from "../middlewares/auth";
 import { domainRoute, parse, revision, id } from "../lib/domain-http";
@@ -18,8 +19,10 @@ import { estimateInputSchema, reviewedEstimate } from "../lib/estimate-service";
 import { insertSnapshotJob } from "../lib/conversions";
 import { sellingQuoteLines } from "../lib/quote-lines";
 import type { EstimateSnapshot } from "@workspace/domain";
+import { financialScope } from "../lib/financial-access";
 
 const router = Router();
+const discardAuditId = (draftId: string) => `estimate-discard:${draftId}`;
 router.use("/estimate-drafts", requireRole("owner", "sales"));
 const draftInput = z.object({
   id: z.string().uuid().optional(),
@@ -63,6 +66,8 @@ router.post(
           sql`select pg_advisory_xact_lock(hashtext(${"draft:" + data.id}))`,
         );
       if (data.id) {
+        const [discarded] = await tx.select().from(auditEventsTable).where(eq(auditEventsTable.id, discardAuditId(data.id)));
+        if (discarded) throw new DomainError(discarded.actorUserId === req.auth!.userId ? 410 : 404, "This draft was discarded. Start a new estimate instead of retrying its old save.");
         const [existing] = await tx
           .select()
           .from(estimateDraftsTable)
@@ -153,9 +158,38 @@ router.patch(
     res.json(result);
   }),
 );
+router.delete(
+  "/estimate-drafts/:id",
+  domainRoute(async (req, res) => {
+    const draftId = parse(z.string().uuid(), id(req));
+    if (!Object.hasOwn(req.body ?? {}, "revision")) throw new DomainError(428, "Reload the draft before discarding it.");
+    // Null means the client has never received a saved revision. It can only
+    // discard an absent draft, never an existing or concurrently saved version.
+    const data = parse(z.object({ revision: revision.nullable() }), req.body);
+    await db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"draft:" + draftId}))`);
+      const [discarded] = await tx.select().from(auditEventsTable).where(eq(auditEventsTable.id, discardAuditId(draftId)));
+      if (discarded) {
+        if (discarded.actorUserId !== req.auth!.userId) throw new DomainError(404, "Draft not found");
+        return;
+      }
+      const [current] = await tx.select().from(estimateDraftsTable).where(eq(estimateDraftsTable.id, draftId)).for("update");
+      if (current && current.ownerUserId !== req.auth!.userId) throw new DomainError(404, "Draft not found");
+      if (current) {
+        if (current.state !== "Draft" || current.convertedProposalId || current.convertedJobId) throw new DomainError(409, "Converted estimates preserve the linked document and cannot be discarded.");
+        if (data.revision === null) throw new DomainError(409, "The draft was saved but its response was not confirmed. Reload the saved version and review it before discarding.");
+        assertRevision(current.revision, data.revision);
+      } else if (data.revision !== null) throw new DomainError(404, "Draft not found");
+      await tx.insert(auditEventsTable).values({ id: discardAuditId(draftId), actorUserId: req.auth!.userId, action: "estimate.discarded", entityType: "estimate_draft", entityId: draftId, ipAddress: req.ip ?? "", details: { revision: current?.revision ?? null, wasSaved: Boolean(current) }, createdAt: new Date().toISOString() });
+      if (current) await tx.delete(estimateDraftsTable).where(eq(estimateDraftsTable.id, draftId));
+    });
+    res.status(204).end();
+  }),
+);
 router.post(
   "/estimate-drafts/:id/convert",
   domainRoute(async (req, res) => {
+    const access = await financialScope(req);
     const data = parse(
       z.object({ revision, target: z.enum(["proposal", "job"]) }),
       req.body,
@@ -226,13 +260,14 @@ router.post(
       let proposalId: string | undefined;
       let jobId: string | undefined;
       if (data.target === "job") {
-        const job = await insertSnapshotJob(tx, snapshot);
+        const job = await insertSnapshotJob(tx, snapshot, access.role === "sales" ? { salespersonId: access.salespersonId } : {});
         jobId = job.id;
       } else {
         const [proposal] = await tx
           .insert(proposalsTable)
           .values({
             id: randomUUID(),
+            salespersonId: access.role === "sales" ? access.salespersonId : undefined,
             customerId: snapshot.inputs.customerId,
             siteId: snapshot.inputs.siteId,
             customerName: snapshot.inputs.customerName,

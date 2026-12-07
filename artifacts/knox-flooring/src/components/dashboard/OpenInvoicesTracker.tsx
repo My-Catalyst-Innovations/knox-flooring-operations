@@ -1,4 +1,4 @@
-import { formatBusinessDate } from "@workspace/domain";
+import { formatBusinessDate, invoiceSubtotal } from "@workspace/domain";
 import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { useStore } from "@/hooks/use-store";
@@ -7,13 +7,9 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { Search, Receipt } from "lucide-react";
 import type { Invoice, InvoiceStatus } from "@/lib/types";
-import { invoiceBalance, invoiceDueStatus } from "@/lib/invoices";
+import { invoiceBalance, invoiceDueStatus, OUTSTANDING_STATUSES } from "@/lib/invoices";
 
-const currency = (n: number) =>
-  `$${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-
-/** Billed invoices with a remaining customer balance count as open A/R. */
-const OPEN_STATUSES: InvoiceStatus[] = ["Sent", "Partial", "Overdue"];
+const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format;
 
 const STATUS_STYLES: Record<InvoiceStatus, string> = {
   Draft: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
@@ -56,7 +52,7 @@ export function OpenInvoicesTracker() {
   const openInvoices = useMemo(() => {
     const q = search.trim().toLowerCase();
     return invoices
-      .filter((inv) => OPEN_STATUSES.includes(inv.status))
+      .filter((inv) => OUTSTANDING_STATUSES.includes(inv.status) && invoiceBalance(inv) > 0)
       .filter((inv) => {
         if (q === "") return true;
         return (
@@ -69,7 +65,7 @@ export function OpenInvoicesTracker() {
       .sort((a, b) => (b.issueDate || "").localeCompare(a.issueDate || ""));
   }, [invoices, search, repByJob]);
 
-  const openTotal = openInvoices.reduce((acc, inv) => acc + invoiceBalance(inv), 0);
+  const openTotal = invoiceSubtotal(openInvoices.map(inv => ({ quantity: 1, unitPrice: invoiceBalance(inv) })));
 
   return (
     <Card>

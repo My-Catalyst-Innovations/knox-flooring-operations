@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import {
@@ -18,7 +18,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { customFetch } from "@workspace/api-client-react";
+import { customFetch, sessionFetch } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
@@ -44,12 +44,45 @@ function progressFor(run: TrainingRun | undefined, steps: number) {
   return Math.round((run.currentStep / Math.max(steps, 1)) * 100);
 }
 
+function completedTrainingLabel(mission: MissionDefinition, run: TrainingRun) {
+  if (run.checkpoints.some(checkpoint => checkpoint.endsWith(":skipped"))) return "Finished with skipped steps — restart to practice";
+  const actions = mission.steps.filter(step => step.kind === "action");
+  if (!actions.length) return "Walkthrough finished";
+  // Informational checkpoints use the same API, but only an action's persisted
+  // checkpoint represents validation of a saved practice record.
+  const verified = actions.filter(step => run.checkpoints.includes(step.id)).length;
+  if (!verified) return "Walkthrough finished · Saved practice actions still need verification";
+  if (verified < actions.length) return `Walkthrough finished · ${verified} of ${actions.length} saved actions verified`;
+  return `Walkthrough finished · ${verified} saved ${verified === 1 ? "action" : "actions"} verified`;
+}
+
 function pageMatches(pathname: string, route: string) {
   const path = pathname.split(/[?#]/, 1)[0];
   if (route === "/") return path === "/";
   const segments = path.split("/").filter(Boolean);
   const pattern = route.split("/").filter(Boolean);
   return segments.length >= pattern.length && pattern.every((segment, index) => segment.startsWith(":") || segment === segments[index]);
+}
+
+function visibleTrainingTarget(targetId: string) {
+  // Responsive layouts may render a hidden desktop link and a visible page
+  // anchor for the same lesson. DOM presence alone does not make a target usable.
+  return Array.from(document.querySelectorAll<HTMLElement>(`[data-training-id="${CSS.escape(targetId)}"]`)).find((element) => {
+    const rect = element.getBoundingClientRect();
+    const style = window.getComputedStyle(element);
+    return element.getClientRects().length > 0 && rect.width > 0 && rect.height > 0
+      && style.visibility !== "hidden" && style.visibility !== "collapse" && style.display !== "none";
+  }) ?? null;
+}
+
+function canRestoreTrainingFocus(element: HTMLElement | null): element is HTMLElement {
+  if (!element?.isConnected || element === document.body || element.matches(":disabled") || !element.getClientRects().length) return false;
+  const style = window.getComputedStyle(element);
+  return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse";
+}
+
+function persistentTrainingLauncher() {
+  return Array.from(document.querySelectorAll<HTMLElement>("[data-training-launcher]")).find(canRestoreTrainingFocus) ?? null;
 }
 
 export function DemoCenter() {
@@ -62,6 +95,7 @@ export function DemoCenter() {
   const [activeGuide, setActiveGuide] = useState<PageGuide | null>(null);
   const [targetRect, setTargetRect] = useState<DOMRect | null>(null);
   const [targetMissing, setTargetMissing] = useState(false);
+  const [targetRetry, setTargetRetry] = useState(0);
   const [businessDialogOpen, setBusinessDialogOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -76,14 +110,14 @@ export function DemoCenter() {
   const audioRequestVersionRef = useRef(0);
   const lastFocusRef = useRef<HTMLElement | null>(null);
   const pageGuideTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const guideWasOpenRef = useRef(false);
+  const guideReturnRef = useRef<{ key: string; route: string; left: number; top: number } | null>(null);
   const trainingPanelRef = useRef<HTMLElement | null>(null);
   const currentRoleRef = useRef(user?.role);
   currentRoleRef.current = user?.role;
   const isActualOwner = user?.actualRole === "owner" || (!user?.actualRole && user?.role === "owner");
 
   const refresh = useCallback(async () => {
-    const next = await api<TrainingStatus>("/demo/status");
+    const next = await api<TrainingStatus>(currentRoleRef.current === "installer" ? "/demo/training/status" : "/demo/status");
     setStatus(next);
     setVoiceEnabled(next.preferences.voiceEnabled);
     const resumable = next.runs.find((run) => run.status === "active" && next.missions.some((item) => item.key === run.missionKey && item.role === currentRoleRef.current));
@@ -141,16 +175,19 @@ export function DemoCenter() {
     setAudioState("idle");
   }, []);
 
-  // The launch button is remounted after closing a guide. Restore focus only
-  // after React commits it, rather than focusing the detached original button.
-  useEffect(() => {
-    if (guideWasOpenRef.current && !activeGuide && !activeRun) {
-      const trigger = pageGuideTriggerRef.current;
-      if (trigger) trigger.focus({ preventScroll: true });
-      else if (lastFocusRef.current?.isConnected) lastFocusRef.current.focus({ preventScroll: true });
+  // Restore the remounted launcher and undo the spotlight's scroll before painting.
+  // A navigation or a role change must not restore the old page's position.
+  useLayoutEffect(() => {
+    const previous = guideReturnRef.current;
+    if (activeGuide || !previous) return;
+    guideReturnRef.current = null;
+    if (activeRun) return;
+    pageGuideTriggerRef.current?.focus({ preventScroll: true });
+    const samePage = previous.route === location && previous.key === currentGuide?.key;
+    if (samePage && (window.scrollX !== previous.left || window.scrollY !== previous.top)) {
+      window.scrollTo({ left: previous.left, top: previous.top, behavior: "instant" });
     }
-    guideWasOpenRef.current = Boolean(activeGuide);
-  }, [activeGuide, activeRun]);
+  }, [activeGuide, activeRun, currentGuide?.key, location]);
 
   useEffect(() => {
     if (activeGuide && (currentGuide?.key !== activeGuide.key || !pageMatches(location, activeGuide.route))) {
@@ -167,7 +204,7 @@ export function DemoCenter() {
     const isCurrent = () => !request.signal.aborted && requestVersion === audioRequestVersionRef.current;
     setAudioState("loading");
     try {
-      const response = await fetch(`/api/demo/audio/${encodeURIComponent(step.id)}`, { credentials: "include", cache: "no-store", signal: request.signal });
+      const response = await sessionFetch(`/api/demo/audio/${encodeURIComponent(step.id)}`, { credentials: "include", cache: "no-store", signal: request.signal });
       if (!isCurrent()) return;
       if (!response.ok) throw new Error("Narration unavailable");
       const blob = await response.blob();
@@ -221,7 +258,7 @@ export function DemoCenter() {
     const next = mission.steps[activeRun.currentStep + 1];
     if (!next) return;
     const request = new AbortController();
-    void fetch(`/api/demo/audio/${encodeURIComponent(next.id)}`, { credentials: "include", cache: "no-store", signal: request.signal }).catch(() => undefined);
+    void sessionFetch(`/api/demo/audio/${encodeURIComponent(next.id)}`, { credentials: "include", cache: "no-store", signal: request.signal }).catch(() => undefined);
     return () => request.abort();
   }, [voiceEnabled, mission?.key, activeRun?.currentStep, user?.role]);
 
@@ -229,45 +266,63 @@ export function DemoCenter() {
     if (!activeStep) { setTargetRect(null); setTargetMissing(false); return; }
     let target: HTMLElement | null = null;
     let disposed = false;
-    let missingTimer = 0;
-    let retryTimer = 0;
+    let missing = false;
+    let missingTimer: number | undefined;
+    let retryTimer: number | undefined;
+    let scrollTimer: number | undefined;
+    setTargetRect(null);
+    setTargetMissing(false);
     const update = () => {
       if (disposed || typeof document === "undefined") return;
-      target = document.querySelector<HTMLElement>(`[data-training-id="${CSS.escape(activeStep.target)}"]`);
-      if (target && target.getClientRects().length) {
+      const visibleTarget = visibleTrainingTarget(activeStep.target);
+      if (visibleTarget) {
+        const changedTarget = target !== visibleTarget;
+        target = visibleTarget;
         const next = target.getBoundingClientRect();
         setTargetRect((previous) => previous && previous.left === next.left && previous.top === next.top && previous.width === next.width && previous.height === next.height ? previous : next);
         setTargetMissing(false);
+        missing = false;
         window.clearTimeout(missingTimer);
+        missingTimer = undefined;
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+        if (changedTarget) {
+          const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          target.scrollIntoView({ block: window.innerWidth < 640 ? "start" : "center", inline: "center", behavior: reducedMotion ? "auto" : "smooth" });
+          window.clearTimeout(scrollTimer);
+          scrollTimer = window.setTimeout(update, reducedMotion ? 0 : 350);
+        }
       } else {
+        target = null;
         setTargetRect(null);
+        // Start a fresh recovery window when a previously visible target is
+        // removed or hidden, not only when the lesson first mounts.
+        if (!missing && missingTimer === undefined) missingTimer = window.setTimeout(() => {
+          missingTimer = undefined;
+          missing = true;
+          setTargetMissing(true);
+        }, 8000);
+        if (retryTimer === undefined) retryTimer = window.setTimeout(() => {
+          retryTimer = undefined;
+          update();
+        }, 250);
       }
     };
-    const discover = () => {
-      if (disposed) return;
-      update();
-      if (target) {
-        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        const compactViewport = window.innerWidth < 640;
-        target.scrollIntoView({ block: compactViewport ? "start" : "center", inline: "center", behavior: reducedMotion ? "auto" : "smooth" });
-        window.setTimeout(update, reducedMotion ? 0 : 350);
-      } else retryTimer = window.setTimeout(discover, 250);
-    };
-    missingTimer = window.setTimeout(() => setTargetMissing(true), 8000);
     const observer = new MutationObserver(update);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true });
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
-    discover();
+    update();
     return () => {
       disposed = true;
       observer.disconnect();
       window.clearTimeout(missingTimer);
       window.clearTimeout(retryTimer);
+      window.clearTimeout(scrollTimer);
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [activeStep?.id, location]);
+  }, [activeStep?.id, location, targetRetry]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -292,14 +347,19 @@ export function DemoCenter() {
     try { await savePreference({ welcomeDismissed: true }); } catch { /* The invitation remains non-blocking. */ }
   };
 
+  const adoptRun = (run: TrainingRun) => {
+    setActiveRun(run);
+    setVoiceEnabled(run.voiceEnabled);
+    if (!run.voiceEnabled) stopAudio();
+  };
+
   const startMission = async (item: MissionDefinition, withVoice: boolean) => {
     if (!status?.practice.enabled) return;
     setBusy(true); setError("");
     try {
       if (isActualOwner && item.role !== user?.role) await switchPersona(item.role === "owner" ? null : item.role);
       const run = await api<TrainingRun>(`/demo/missions/${item.key}/start`, { method: "POST", body: JSON.stringify({ voiceEnabled: withVoice }) });
-      setVoiceEnabled(withVoice);
-      setActiveRun(run);
+      adoptRun(run);
       setActiveGuide(null);
       setCenterOpen(false);
       setStatus((current) => current ? { ...current, runs: [run, ...current.runs.filter((candidate) => candidate.id !== run.id)], preferences: { ...current.preferences, voiceEnabled: withVoice, welcomeDismissed: true } } : current);
@@ -314,7 +374,7 @@ export function DemoCenter() {
     try {
       if (isActualOwner && item.role !== user?.role) await switchPersona(item.role === "owner" ? null : item.role);
       const resumed = await api<TrainingRun>(`/demo/missions/${run.missionKey}`, { method: "PUT", body: JSON.stringify({ runId: run.id, status: "active", currentStep: run.currentStep }) });
-      setActiveRun(resumed); setVoiceEnabled(resumed.voiceEnabled); setCenterOpen(false);
+      adoptRun(resumed); setCenterOpen(false);
     } catch (nextError) { setError(errorText(nextError)); }
     finally { setBusy(false); }
   };
@@ -326,7 +386,7 @@ export function DemoCenter() {
       const item = status?.missions.find((candidate) => candidate.key === run.missionKey);
       if (isActualOwner && item && item.role !== user?.role) await switchPersona(item.role === "owner" ? null : item.role);
       const restarted = await api<TrainingRun>(`/demo/missions/${run.missionKey}/restart`, { method: "POST", body: JSON.stringify({ runId: run.id }) });
-      setActiveRun(restarted); setActiveGuide(null); setCenterOpen(false);
+      adoptRun(restarted); setActiveGuide(null); setCenterOpen(false);
     } catch (nextError) { setError(errorText(nextError)); }
     finally { setBusy(false); }
   };
@@ -374,7 +434,7 @@ export function DemoCenter() {
     setBusy(true);
     try {
       const updated = await api<TrainingRun>(`/demo/missions/${activeRun.missionKey}`, { method: "PUT", body: JSON.stringify({ runId: activeRun.id, status: "active", currentStep: activeRun.currentStep - 1 }) });
-      setActiveRun(updated);
+      adoptRun(updated);
     } catch (nextError) { setError(errorText(nextError)); }
     finally { setBusy(false); }
   };
@@ -389,18 +449,17 @@ export function DemoCenter() {
   const openPageGuide = () => {
     if (!currentGuide) return;
     lastFocusRef.current = document.activeElement as HTMLElement;
+    guideReturnRef.current = { key: currentGuide.key, route: location, left: window.scrollX, top: window.scrollY };
     setActiveGuide(currentGuide);
   };
 
   const retryTarget = () => {
-    setTargetMissing(false);
-    const element = activeStep ? document.querySelector<HTMLElement>(`[data-training-id="${CSS.escape(activeStep.target)}"]`) : null;
-    if (element) { element.scrollIntoView({ block: "center" }); setTargetRect(element.getBoundingClientRect()); }
-    else window.setTimeout(() => setTargetMissing(true), 600);
+    // Reuse discovery, including visibility checks and the missing timeout.
+    setTargetRetry((attempt) => attempt + 1);
   };
 
   const resetTraining = async () => {
-    if (!window.confirm("Reset your mission history and show the first-time training invitation again?")) return;
+    if (!window.confirm("Reset only your mission progress and training preferences? Voice will be off and the training invitation will return. Other users and all saved practice and business records will stay unchanged.")) return;
     setBusy(true); setError("");
     try {
       await api("/demo/training/reset", { method: "POST" });
@@ -453,9 +512,10 @@ export function DemoCenter() {
         {mission && activeRun && <><Progress value={((activeRun.currentStep + 1) / mission.steps.length) * 100} className="mt-3 h-2" /><p className="mt-1.5 text-xs text-muted-foreground">Step {activeRun.currentStep + 1} of {mission.steps.length} · about {activeStep.seconds} seconds</p></>}
       </div>
       <div className="space-y-4 p-4">
-        {unresolvedTargetMissing ? <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+        {!activeGuide && targetMissing && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
           The page may have changed, the control may be hidden for this role, or the page is still loading. Training will never trap you here.
-        </div> : <>
+        </div>}
+        <>
           <p id="training-step-caption" className="text-sm leading-6 text-foreground">{activeStep.explanation}</p>
           <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 dark:border-sky-900 dark:bg-sky-950/30">
             <p className="text-xs font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-300">What to do</p>
@@ -465,7 +525,7 @@ export function DemoCenter() {
             {activeRun?.practiceCustomerName && <p>Practice customer <strong className="select-all text-foreground">{activeRun.practiceCustomerName}</strong></p>}
             <p>Verification checks the saved practice record.</p>
           </div>}
-        </>}
+        </>
         {activeGuide && targetMissing && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">The page highlight is unavailable. You can still read this guide, retry the highlight, or close it to continue.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void toggleVoice()} aria-label={voiceEnabled ? "Mute narration" : "Turn on narration"}>
@@ -512,8 +572,13 @@ export function DemoCenter() {
       </DialogContent>
     </Dialog>
 
-    <Dialog open={centerOpen} onOpenChange={(next) => { setCenterOpen(next); if (!next) lastFocusRef.current?.focus(); }}>
-      <DialogContent className="max-h-[88vh] max-w-4xl overflow-y-auto">
+    <Dialog open={centerOpen} onOpenChange={setCenterOpen}>
+      <DialogContent className="max-h-[88vh] max-w-4xl overflow-y-auto" onCloseAutoFocus={(event) => {
+        // The first-use Explore button unmounts with its invitation. Restore to
+        // the current visible launcher when that opener no longer exists.
+        const target = canRestoreTrainingFocus(lastFocusRef.current) ? lastFocusRef.current : persistentTrainingLauncher();
+        if (target) { event.preventDefault(); target.focus(); }
+      }}>
         <DialogHeader>
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary"><BookOpen className="h-5 w-5" /></div>
           <DialogTitle className="text-2xl">Training Center</DialogTitle>
@@ -539,7 +604,7 @@ export function DemoCenter() {
             return <article key={item.key} className={`rounded-2xl border p-4 ${index === 0 ? "md:col-span-2 border-primary/25 bg-primary/5" : "bg-card"}`}>
               <div className="flex items-center justify-between gap-3"><Badge variant={index === 0 ? "default" : "secondary"}>{item.role}</Badge><span className="flex items-center gap-1 text-xs text-muted-foreground"><Clock3 className="h-3.5 w-3.5" />{item.minutes} min</span></div>
               <h3 className="mt-3 text-base font-semibold">{item.name}</h3><p className="mt-1 text-sm leading-5 text-muted-foreground">{item.summary}</p>
-              {run && <div className="mt-3"><div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>{run.status === "completed" ? (run.checkpoints.some((checkpoint) => checkpoint.endsWith(":skipped")) ? "Finished with skipped steps — restart to practice" : "Completed and verified") : run.status === "paused" ? `Paused at step ${run.currentStep + 1}` : `${progress}% complete`}</span><span>{item.steps.length} steps</span></div><Progress value={progress} className="h-1.5" /></div>}
+              {run && <div className="mt-3"><div className="mb-1 flex justify-between gap-3 text-xs text-muted-foreground"><span>{run.status === "completed" ? completedTrainingLabel(item, run) : run.status === "paused" ? `Paused at step ${run.currentStep + 1}` : `${progress}% complete`}</span><span className="shrink-0">{item.steps.length} steps</span></div><Progress value={progress} className="h-1.5" /></div>}
               <div className="mt-4 flex flex-wrap gap-2">
                 {run && (run.status === "paused" || (run.status === "active" && (activeRun?.id !== run.id || item.role !== user?.role))) && <Button size="sm" onClick={() => void resumeMission(run)} disabled={busy}><Play className="mr-1.5 h-4 w-4" />Resume</Button>}
                 {run && (run.status === "completed" || run.status === "dismissed") && <Button size="sm" onClick={() => void restartMission(run)} disabled={busy}><RotateCcw className="mr-1.5 h-4 w-4" />Start again</Button>}

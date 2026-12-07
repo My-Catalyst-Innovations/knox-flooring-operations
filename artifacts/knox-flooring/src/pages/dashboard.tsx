@@ -94,7 +94,7 @@ export default function Dashboard() {
   const error = queryState.jobs.error || (!operations && taskQuery.error) || (sales && queryState.leads.error);
   return <div className="space-y-6" data-training-id="dashboard-priorities">
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div><p className="mb-1 text-sm text-muted-foreground">{new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long", month: "long", day: "numeric" })}</p><h1 className="text-3xl font-semibold tracking-tight">Today</h1><p className="mt-2 text-sm text-muted-foreground">{role === "sales" ? "Follow-ups, proposals, and the next customer handoff." : role === "installer" ? "Team installations and job updates for the day ahead." : "The work that needs attention, and what is coming next."}</p></div>
+      <div><p className="mb-1 text-sm text-muted-foreground">{new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long", month: "long", day: "numeric" })}</p><h1 data-training-id="nav-dashboard" className="text-3xl font-semibold tracking-tight">Today</h1><p className="mt-2 text-sm text-muted-foreground">{role === "sales" ? "Follow-ups, proposals, and the next customer handoff." : role === "installer" ? "Team installations and job updates for the day ahead." : "The work that needs attention, and what is coming next."}</p></div>
       <div className="flex flex-wrap gap-2">
         <Button asChild><Link href="/pipeline">Job workflow<ArrowRight className="h-4 w-4" /></Link></Button>
         {role !== "installer" && <Button variant="outline" asChild><Link href="/ai-operations">Open daily brief</Link></Button>}

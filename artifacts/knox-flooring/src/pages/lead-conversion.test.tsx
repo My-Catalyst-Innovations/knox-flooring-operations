@@ -74,6 +74,41 @@ afterEach(() => {
 });
 
 describe("lead conversion entry points", () => {
+  it("scrolls one measured column with buttons and keyboard, and lets Home/End reach the edges", () => {
+    window.history.replaceState({}, "", "/leads?view=board");
+    render(<QueryClientProvider client={new QueryClient()}><Leads /></QueryClientProvider>);
+    const board = screen.getByRole("region", { name: "Lead pipeline stages" });
+    const scrollBy = vi.fn();
+    const scrollTo = vi.fn();
+    Object.defineProperties(board, { scrollBy: { value: scrollBy }, scrollTo: { value: scrollTo }, scrollWidth: { value: 2000 } });
+    vi.spyOn(screen.getByRole("group", { name: "New stage" }), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 241, 400));
+    fireEvent.click(screen.getByRole("button", { name: "Scroll lead stages right" }));
+    expect(scrollBy).toHaveBeenLastCalledWith({ left: 257, behavior: "smooth" });
+    fireEvent.keyDown(board, { key: "ArrowLeft" });
+    expect(scrollBy).toHaveBeenLastCalledWith({ left: -257, behavior: "smooth" });
+    fireEvent.keyDown(board, { key: "End" });
+    expect(scrollTo).toHaveBeenLastCalledWith({ left: 2000, behavior: "auto" });
+    fireEvent.keyDown(board, { key: "Home" });
+    expect(scrollTo).toHaveBeenLastCalledWith({ left: 0, behavior: "auto" });
+    scrollBy.mockClear();
+    fireEvent.keyDown(screen.getByRole("link", { name: lead.customerName }), { key: "ArrowRight" });
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(mocks.updateLead).not.toHaveBeenCalled();
+  });
+
+  it("still opens loss confirmation before changing a dragged lead to Lost", async () => {
+    window.history.replaceState({}, "", "/leads?view=board");
+    render(<QueryClientProvider client={new QueryClient()}><Leads /></QueryClientProvider>);
+    const card = screen.getByRole("link", { name: lead.customerName }).closest("[draggable]");
+    fireEvent.dragStart(card!);
+    fireEvent.drop(screen.getByRole("group", { name: "Lost stage" }));
+    expect(await screen.findByRole("dialog", { name: /mark lead as lost/i })).toBeInTheDocument();
+    expect(mocks.updateLead).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/ }));
+    expect(mocks.updateLead).not.toHaveBeenCalled();
+    expect(card).toHaveAttribute("draggable", "true");
+  });
+
   it("uses a single revision-aware conversion from lead details and refreshes both lists before opening the job", async () => {
     window.history.replaceState({}, "", "/leads/lead-1");
     const queryClient = new QueryClient();

@@ -8,6 +8,7 @@ import { useAuth } from "@/contexts/auth";
 import { useQueryControls, useUrlState } from "@/hooks/use-url-state";
 import { operation, useOperation } from "@/lib/operations";
 import type { GuideJob, WorkGuide, WorkGuideStep } from "@/lib/work-guides";
+import { InstallerFieldwork } from "@/components/installer/InstallerFieldwork";
 
 const roles = ["owner", "operations", "installer"];
 const selectClass =
@@ -189,11 +190,10 @@ export default function WorkGuides() {
           </Button>
         </nav>
       )}
-      <header className="space-y-2">
-        <h1 className="text-2xl font-semibold">Work guides</h1>
+      <header className="space-y-2" data-training-id="installer-work">
+        <h1 className="text-2xl font-semibold">{installer ? "My work" : "Work guides"}</h1>
         <p>
-          Follow real warehouse and installation work, with progress checked
-          against saved records.
+          {installer ? "Choose your assigned job, review the scope, record your work and send a completion handoff to the office." : "Follow real warehouse and installation work, with progress checked against saved records."}
         </p>
         <p className="text-sm text-muted-foreground">
           Opening or refreshing a guide creates no business records. Existing
@@ -294,6 +294,7 @@ export default function WorkGuides() {
               {data.job.scopeOfWork || data.job.flooringType}
             </p>
             <div className="flex flex-wrap gap-2">
+              {installer && data.job.address && <Button asChild variant="outline"><a href={`https://maps.apple.com/?daddr=${encodeURIComponent([data.job.address, data.job.city].filter(Boolean).join(", "))}`} target="_blank" rel="noopener noreferrer">Directions</a></Button>}
               <Button
                 variant="outline"
                 onClick={() => void detail.refetch()}
@@ -347,10 +348,7 @@ export default function WorkGuides() {
               )}
             </section>
           )}
-          <OutcomeSteps
-            title="Installation and closeout"
-            steps={data.installation}
-          />
+          {installer && <InstallerFieldwork key={`field-${data.job.id}`} guide={data} onSaved={() => void detail.refetch()} />}
           <FieldUpdate
             key={data.job.id}
             jobId={data.job.id}
@@ -373,6 +371,7 @@ export default function WorkGuides() {
               </ol>
             </section>
           )}
+          <OutcomeSteps title="Installation and closeout" steps={data.installation} />
         </>
       )}
     </main>

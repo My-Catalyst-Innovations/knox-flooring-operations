@@ -4,6 +4,8 @@ import { useState } from "react";
 import WorkGuides from "./work-guides";
 import WorkOrder from "./work-order";
 import type { WorkGuide } from "@/lib/work-guides";
+vi.mock("@/components/demo/DemoCenter", () => ({ DemoCenter: () => null }));
+vi.mock("@/components/installer/InstallerFieldwork", () => ({ InstallerFieldwork: ({ guide }: { guide: WorkGuide }) => <section aria-label="Assigned field actions">Field actions for {guide.job.id}</section> }));
 
 const mocks = vi.hoisted(() => ({
   role: "installer",
@@ -22,6 +24,7 @@ vi.mock("@/contexts/auth", () => ({
   }),
 }));
 vi.mock("wouter", () => ({
+  useLocation: () => ["/work-guides", vi.fn()],
   useParams: () => ({ id: "job-a" }),
   Link: ({ href, children, ...props }: any) => (
     <a href={href} {...props}>
@@ -125,6 +128,8 @@ afterEach(cleanup);
 
 it("opens only scoped real-work APIs and cannot mark evidence complete by clicking through", () => {
   render(<WorkGuides />);
+  expect(screen.getByRole("button", { name: "Training" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Assigned field actions" })).toHaveTextContent("job-a");
   expect(screen.getByText(/Awaiting saved evidence/)).toBeVisible();
   expect(
     screen.queryByRole("button", { name: /complete|done/i }),

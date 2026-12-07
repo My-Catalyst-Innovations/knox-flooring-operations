@@ -24,6 +24,7 @@ export const HealthCheckResponse = zod.object({
 
 
 export const ListJobsResponseItem = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional().describe('Restricted internal financial values are unavailable, never zero.'),
   "id": zod.string(),
   "jobNumber": zod.string(),
   "customerName": zod.string(),
@@ -136,6 +137,7 @@ export const GetJobParams = zod.object({
 
 
 export const GetJobResponse = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional().describe('Restricted internal financial values are unavailable, never zero.'),
   "id": zod.string(),
   "jobNumber": zod.string(),
   "customerName": zod.string(),
@@ -248,6 +250,7 @@ export const UpdateJobBody = zod.object({
 
 
 export const UpdateJobResponse = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional().describe('Restricted internal financial values are unavailable, never zero.'),
   "id": zod.string(),
   "jobNumber": zod.string(),
   "customerName": zod.string(),
@@ -344,6 +347,7 @@ export const ListMaterialsResponse = zod.array(ListMaterialsResponseItem)
 
 
 export const ListProposalsResponseItem = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional().describe('Customer-facing quote prices remain available; internal estimate costs may be restricted.'),
   "id": zod.string(),
   "jobId": zod.string().optional(),
   "customerName": zod.string(),
@@ -475,13 +479,14 @@ export const UpdateProposalBody = zod.object({
   "salespersonId": zod.string().nullish(),
   "customerId": zod.string().nullish(),
   "siteId": zod.string().nullish(),
-  "revision": zod.number().min(1).optional()
+  "revision": zod.number().min(1)
 })
 
 
 
 
 export const UpdateProposalResponse = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional().describe('Customer-facing quote prices remain available; internal estimate costs may be restricted.'),
   "id": zod.string(),
   "jobId": zod.string().optional(),
   "customerName": zod.string(),
@@ -550,6 +555,7 @@ export const ConvertProposalParams = zod.object({
 
 export const ConvertProposalResponse = zod.object({
   "job": zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional().describe('Restricted internal financial values are unavailable, never zero.'),
   "id": zod.string(),
   "jobNumber": zod.string(),
   "customerName": zod.string(),
@@ -605,7 +611,7 @@ export const ConvertProposalResponse = zod.object({
   "eventDateSource": zod.string().nullish(),
   "completionChecklist": zod.record(zod.string(), zod.boolean()).optional()
 }),
-  "invoice": zod.object({
+  "invoice": zod.union([zod.object({
   "id": zod.string(),
   "invoiceNumber": zod.string(),
   "jobId": zod.string(),
@@ -640,7 +646,10 @@ export const ConvertProposalResponse = zod.object({
   "createdAt": zod.string(),
   "updatedAt": zod.string(),
   "customerId": zod.string().nullish()
-}),
+}),zod.object({
+  "id": zod.string(),
+  "financialAccess": zod.enum(['restricted'])
+})]),
   "materialsCreated": zod.number()
 })
 
@@ -777,7 +786,13 @@ export const ListLeadsResponse = zod.array(ListLeadsResponseItem)
 /**
  * @summary Create a lead
  */
+export const createLeadBodyRequestKeyMin = 16;
+export const createLeadBodyRequestKeyMax = 128;
+
+
+
 export const CreateLeadBody = zod.object({
+  "requestKey": zod.string().min(createLeadBodyRequestKeyMin).max(createLeadBodyRequestKeyMax).optional().describe('Stable unique key for this creation attempt. Reuse the identical body on retry; omitted keys retain legacy non-idempotent behavior.'),
   "customerName": zod.string(),
   "phone": zod.string().optional(),
   "email": zod.string().optional(),
@@ -1601,6 +1616,7 @@ export const GetSettingsResponse = zod.object({
   "phone": zod.string(),
   "email": zod.string(),
   "website": zod.string(),
+  "customerReviewUrl": zod.string().optional().describe('Optional exact HTTPS customer review destination; blank disables review-message copying.'),
   "defaultWasteFactor": zod.number(),
   "defaultLaborRateLVP": zod.number(),
   "defaultLaborRateHardwood": zod.number(),
@@ -1632,6 +1648,7 @@ export const UpdateSettingsBody = zod.object({
   "phone": zod.string().optional(),
   "email": zod.string().optional(),
   "website": zod.string().optional(),
+  "customerReviewUrl": zod.string().optional().describe('Optional exact HTTPS customer review destination; blank disables review-message copying.'),
   "defaultWasteFactor": zod.number().optional(),
   "defaultLaborRateLVP": zod.number().optional(),
   "defaultLaborRateHardwood": zod.number().optional(),
@@ -1659,6 +1676,7 @@ export const UpdateSettingsResponse = zod.object({
   "phone": zod.string(),
   "email": zod.string(),
   "website": zod.string(),
+  "customerReviewUrl": zod.string().optional().describe('Optional exact HTTPS customer review destination; blank disables review-message copying.'),
   "defaultWasteFactor": zod.number(),
   "defaultLaborRateLVP": zod.number(),
   "defaultLaborRateHardwood": zod.number(),
@@ -1827,7 +1845,15 @@ export const ListInvoicesResponse = zod.array(ListInvoicesResponseItem)
 /**
  * @summary Create an invoice
  */
+export const createInvoiceBodyRequestKeyMin = 16;
+export const createInvoiceBodyRequestKeyMax = 128;
+
+
+export const createInvoiceBodyRequestKeyRegExp = new RegExp('^[A-Za-z0-9_-]+$');
+
+
 export const CreateInvoiceBody = zod.object({
+  "requestKey": zod.string().min(createInvoiceBodyRequestKeyMin).max(createInvoiceBodyRequestKeyMax).regex(createInvoiceBodyRequestKeyRegExp).optional().describe('Stable key for one intended creation. Retry the identical body after an uncertain response. Imported jobs require a UUID. Omitted keys retain legacy unprotected creation behavior.'),
   "jobId": zod.string(),
   "jobNumber": zod.string().optional(),
   "customerName": zod.string(),
@@ -1849,6 +1875,43 @@ export const CreateInvoiceBody = zod.object({
   "issueDate": zod.string().optional(),
   "dueDate": zod.string().optional(),
   "notes": zod.string().optional(),
+  "customerId": zod.string().nullish()
+})
+
+export const CreateInvoiceResponse = zod.object({
+  "id": zod.string(),
+  "invoiceNumber": zod.string(),
+  "jobId": zod.string(),
+  "jobNumber": zod.string(),
+  "customerName": zod.string(),
+  "lineItems": zod.array(zod.object({
+  "id": zod.string(),
+  "description": zod.string(),
+  "category": zod.enum(['Labor', 'Materials', 'Add-on']),
+  "quantity": zod.number(),
+  "unitPrice": zod.number()
+}).and(zod.object({
+  "productId": zod.string().optional(),
+  "sku": zod.string().optional()
+}))),
+  "subtotal": zod.number(),
+  "taxableAmount": zod.number(),
+  "taxAmount": zod.number(),
+  "discountAmount": zod.number(),
+  "total": zod.number(),
+  "depositAmount": zod.number(),
+  "paidAmount": zod.number(),
+  "balanceAmount": zod.number(),
+  "refundedAmount": zod.number(),
+  "taxCode": zod.string(),
+  "paymentReference": zod.string(),
+  "paidAt": zod.string().optional(),
+  "status": zod.enum(['Draft', 'Sent', 'Partial', 'Paid', 'Overdue', 'Credited', 'Refunded', 'Voided']),
+  "issueDate": zod.string(),
+  "dueDate": zod.string(),
+  "notes": zod.string(),
+  "createdAt": zod.string(),
+  "updatedAt": zod.string(),
   "customerId": zod.string().nullish()
 })
 
@@ -2200,16 +2263,17 @@ export const ListLaborEntriesParams = zod.object({
 })
 
 export const ListLaborEntriesResponseItem = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional(),
   "id": zod.string(),
   "jobId": zod.string(),
   "date": zod.string(),
   "crew": zod.string(),
-  "workerType": zod.enum(['unmapped', 'employee', 'contractor', 'Employee', 'Vendor']).describe('Operational worker classification, including the canonical QuickBooks classification retained after accounting review.'),
+  "workerType": zod.enum(['unmapped', 'employee', 'contractor', 'Employee', 'Vendor']).optional().describe('Operational worker classification, including the canonical QuickBooks classification retained after accounting review.'),
   "workerExternalId": zod.string().optional(),
-  "hourlyCost": zod.number(),
+  "hourlyCost": zod.number().optional(),
   "hours": zod.number(),
   "notes": zod.string(),
-  "accountingStatus": zod.string(),
+  "accountingStatus": zod.string().optional(),
   "createdAt": zod.string(),
   "crewId": zod.string().nullish(),
   "bookingId": zod.string().nullish(),
@@ -2271,16 +2335,17 @@ export const UpdateLaborEntryBody = zod.object({
 })
 
 export const UpdateLaborEntryResponse = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional(),
   "id": zod.string(),
   "jobId": zod.string(),
   "date": zod.string(),
   "crew": zod.string(),
-  "workerType": zod.enum(['unmapped', 'employee', 'contractor', 'Employee', 'Vendor']).describe('Operational worker classification, including the canonical QuickBooks classification retained after accounting review.'),
+  "workerType": zod.enum(['unmapped', 'employee', 'contractor', 'Employee', 'Vendor']).optional().describe('Operational worker classification, including the canonical QuickBooks classification retained after accounting review.'),
   "workerExternalId": zod.string().optional(),
-  "hourlyCost": zod.number(),
+  "hourlyCost": zod.number().optional(),
   "hours": zod.number(),
   "notes": zod.string(),
-  "accountingStatus": zod.string(),
+  "accountingStatus": zod.string().optional(),
   "createdAt": zod.string(),
   "crewId": zod.string().nullish(),
   "bookingId": zod.string().nullish(),
@@ -2305,16 +2370,17 @@ export const ListMaterialUsageParams = zod.object({
 })
 
 export const ListMaterialUsageResponseItem = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional(),
   "id": zod.string(),
   "jobId": zod.string(),
   "material": zod.string(),
   "quantity": zod.number(),
-  "cost": zod.number(),
-  "vendorName": zod.string(),
+  "cost": zod.number().nullable(),
+  "vendorName": zod.string().optional(),
   "vendorExternalId": zod.string().optional(),
   "expenseAccountExternalId": zod.string().optional(),
   "transactionDate": zod.string().optional(),
-  "accountingStatus": zod.string(),
+  "accountingStatus": zod.string().optional(),
   "notes": zod.string(),
   "createdAt": zod.string(),
   "productId": zod.string().nullish(),
@@ -2381,16 +2447,17 @@ export const UpdateMaterialUsageBody = zod.object({
 })
 
 export const UpdateMaterialUsageResponse = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional(),
   "id": zod.string(),
   "jobId": zod.string(),
   "material": zod.string(),
   "quantity": zod.number(),
-  "cost": zod.number(),
-  "vendorName": zod.string(),
+  "cost": zod.number().nullable(),
+  "vendorName": zod.string().optional(),
   "vendorExternalId": zod.string().optional(),
   "expenseAccountExternalId": zod.string().optional(),
   "transactionDate": zod.string().optional(),
-  "accountingStatus": zod.string(),
+  "accountingStatus": zod.string().optional(),
   "notes": zod.string(),
   "createdAt": zod.string(),
   "productId": zod.string().nullish(),
@@ -2804,7 +2871,13 @@ export const ListTasksResponse = zod.array(ListTasksResponseItem)
 /**
  * @summary Create an internal task
  */
+export const createTaskBodyRequestKeyMin = 16;
+export const createTaskBodyRequestKeyMax = 128;
+
+
+
 export const CreateTaskBody = zod.object({
+  "requestKey": zod.string().min(createTaskBodyRequestKeyMin).max(createTaskBodyRequestKeyMax).optional().describe('Stable unique key for this creation attempt. Reuse the identical body on retry; omitted keys retain legacy non-idempotent behavior.'),
   "title": zod.string(),
   "description": zod.string().optional(),
   "assigneeId": zod.string().nullish(),
@@ -3514,6 +3587,21 @@ export const UpdateEstimateDraftResponse = zod.object({
 
 
 /**
+ * @summary Explicitly discard an owned, unconverted estimate draft
+ */
+export const DiscardEstimateDraftParams = zod.object({
+  "id": zod.coerce.string()
+})
+
+
+
+
+export const DiscardEstimateDraftBody = zod.object({
+  "revision": zod.number().min(1).nullable().describe('Last acknowledged revision; null only permits discarding an as-yet absent draft identifier.')
+})
+
+
+/**
  * @summary convert Estimate Draft
  */
 export const ConvertEstimateDraftParams = zod.object({
@@ -3569,6 +3657,7 @@ export const ConvertLeadBody = zod.object({
 
 
 export const ConvertLeadResponse = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional().describe('Restricted internal financial values are unavailable, never zero.'),
   "id": zod.string(),
   "jobNumber": zod.string(),
   "customerName": zod.string(),
@@ -3676,6 +3765,7 @@ export const TransitionJobBody = zod.object({
 
 
 export const TransitionJobResponse = zod.object({
+  "financialAccess": zod.enum(['full', 'restricted']).optional().describe('Restricted internal financial values are unavailable, never zero.'),
   "id": zod.string(),
   "jobNumber": zod.string(),
   "customerName": zod.string(),

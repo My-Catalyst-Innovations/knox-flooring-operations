@@ -1,4 +1,5 @@
 import { PublicLoadError } from "@/components/layout/PublicLoadError";
+import { CompanyOfficeAddress } from "@/components/layout/CompanyOfficeAddress";
 import { SellingQuoteLines } from "@/components/jobs/SellingQuoteLines";
 import { useEffect } from "react";
 import { ClientBrandScope, CompanyBrand } from "@/components/layout/Brand";
@@ -721,6 +722,7 @@ function ContactFooter({ job }: { job: PublicJob }) {
           Reach out to {job.company.companyName} anytime.
         </p>
         <div className="space-y-2 text-sm">
+          <CompanyOfficeAddress address={job.company.address} />
           {job.company.phone && (
             <ContactRow
               icon={<Phone className="w-4 h-4" />}

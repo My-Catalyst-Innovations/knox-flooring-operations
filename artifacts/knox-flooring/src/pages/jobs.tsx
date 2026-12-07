@@ -106,11 +106,19 @@ const emptyForm = {
 
 type FormState = typeof emptyForm;
 
+// Imported jobs may have no crew or city yet. Radix reserves the empty value
+// for clearing a selection, so it cannot be offered as a SelectItem. Preserve
+// nonblank values verbatim: option cleanup must not rewrite saved job data.
+function usableOptions(values: readonly unknown[]): string[] {
+  return [...new Set(values.filter((value): value is string => typeof value === "string" && value.trim().length > 0))];
+}
+
 export default function Jobs() {
   const { user } = useAuth();
   const { queryState, jobs, salespeople, updateJob, addJob, deleteJob } = useStore();
   const crewQuery = useOperation<Crew[]>("/crews", ["owner", "operations"]);
-  const crews = [...new Set(["Unassigned", ...(crewQuery.data ?? []).filter((crew) => crew.active).map((crew) => crew.name), ...jobs.map((job) => job.crewAssigned)])];
+  const crews = usableOptions(["Unassigned", ...(crewQuery.data ?? []).filter((crew) => crew.active).map((crew) => crew.name), ...jobs.map((job) => job.crewAssigned)]);
+  const cities = usableOptions([...CITIES, ...jobs.map((job) => job.city)]);
   const [search, setSearch] = useUrlState<string>("q", "");
   const [statusFilter, setStatusFilter] = useUrlState<string>("status", "All");
   const [cityFilter, setCityFilter] = useUrlState<string>("city", "All");
@@ -128,6 +136,9 @@ export default function Jobs() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const editingRevision = useRef<number | undefined>(undefined);
   const [form, setForm] = useState<FormState>(emptyForm);
+  const matchingReps = salespeople.filter(rep => Boolean(user?.email) && rep.email.trim().toLowerCase() === user!.email.trim().toLowerCase());
+  const assignedRepId = matchingReps.length === 1 ? matchingReps[0].id : null;
+  const canEditFinancials = user?.role === "owner" || (user?.role === "sales" && (editingId ? jobs.find(job => job.id === editingId)?.financialAccess === "full" : Boolean(assignedRepId)));
   const unsaved = useUnsavedForm(isFormOpen, form);
   const [deleteTarget, setDeleteTarget] = useState<Job | null>(null);
 
@@ -149,7 +160,7 @@ export default function Jobs() {
     const matchesSearch =
       job.customerName.toLowerCase().includes(search.toLowerCase()) ||
       job.jobNumber.toLowerCase().includes(search.toLowerCase()) ||
-      job.city.toLowerCase().includes(search.toLowerCase());
+      (job.city ?? "").toLowerCase().includes(search.toLowerCase());
     const matchesStatus = statusFilter === "All" || job.status === statusFilter;
     const matchesCity = cityFilter === "All" || job.city === cityFilter;
     const matchesCrew = crewFilter === "All" || job.crewAssigned === crewFilter;
@@ -207,21 +218,25 @@ export default function Jobs() {
     };
     try {
     if (editingId) {
+      const { laborEstimate, materialEstimate, salespersonId, ...operational } = payload;
       await updateJob(editingId, {
-        ...payload,
+        ...operational,
+        ...(user?.role === "owner" ? { salespersonId } : {}),
         revision: editingRevision.current,
-        estGrossProfit: grossProfit,
-        grossMarginPct: Number(grossMargin.toFixed(1)),
+        ...(canEditFinancials ? { laborEstimate, materialEstimate, estGrossProfit: grossProfit, grossMarginPct: Number(grossMargin.toFixed(1)) } : {}),
       });
     } else {
       await addJob({
         ...payload,
+        salespersonId: user?.role === "sales" ? assignedRepId : payload.salespersonId,
+        laborEstimate: canEditFinancials ? payload.laborEstimate : 0,
+        materialEstimate: canEditFinancials ? payload.materialEstimate : 0,
         rooms: [],
         materialStatus: "Ordered",
         scopeOfWork: "",
         estLaborHours: 0,
-        estGrossProfit: grossProfit,
-        grossMarginPct: Number(grossMargin.toFixed(1)),
+        estGrossProfit: canEditFinancials ? grossProfit : 0,
+        grossMarginPct: canEditFinancials ? Number(grossMargin.toFixed(1)) : 0,
         actualRevenue: 0,
         actualLaborCost: 0,
         actualMaterialCost: 0,
@@ -242,7 +257,7 @@ export default function Jobs() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-foreground">Jobs</h1>
+          <h1 data-training-id="nav-jobs" className="text-2xl md:text-3xl font-bold tracking-tight text-foreground">Jobs</h1>
           <p className="text-muted-foreground mt-1">Manage active flooring jobs and pipeline.</p>
         </div>
         <div className="flex flex-wrap gap-2">{user?.role === "owner" && !user.previewRole && <Button variant="outline" asChild><Link href="/active-job-imports">Import active jobs</Link></Button>}<Button onClick={openAdd} data-training-id="jobs-new">
@@ -280,7 +295,7 @@ export default function Jobs() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="All">All Cities</SelectItem>
-            {CITIES.map((c) => (
+            {cities.map((c) => (
               <SelectItem key={c} value={c}>
                 {c}
               </SelectItem>
@@ -394,7 +409,7 @@ export default function Jobs() {
                     </Select>
                   </TableCell>
                   <TableCell className="text-right font-medium whitespace-nowrap">
-                    {fmtMoney(jobForecast(job)?.revenue ?? null)}
+                    {fmtMoney(job.financialAccess === "restricted" ? job.estRevenue : jobForecast(job)?.revenue ?? null)}
                   </TableCell>
                   <TableCell className="text-right whitespace-nowrap">
                     <Button variant="ghost" size="icon" aria-label={`Edit ${job.jobNumber}`} onClick={() => openEdit(job)}>
@@ -453,7 +468,7 @@ export default function Jobs() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {CITIES.map((c) => (
+                    {cities.map((c) => (
                       <SelectItem key={c} value={c}>
                         {c}
                       </SelectItem>
@@ -500,7 +515,8 @@ export default function Jobs() {
               <div className="space-y-2">
                 <Label>Salesperson</Label>
                 <Select
-                  value={form.salespersonId || "unassigned"}
+                  value={(!editingId && user?.role === "sales" ? assignedRepId : form.salespersonId) || "unassigned"}
+                  disabled={user?.role === "sales" || (Boolean(editingId) && user?.role !== "owner")}
                   onValueChange={(v: string) =>
                     setForm({
                       ...form,
@@ -591,7 +607,7 @@ export default function Jobs() {
                 </Select>
               </div>
             </div>
-            <details className="rounded-md border p-4"><summary className="cursor-pointer text-sm font-medium">Estimated costs</summary><p className="mt-2 text-xs text-muted-foreground">Enter the costs used for your estimate. These are estimates, separate from actual job costs.</p><div className="mt-4 grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="job-labor-estimate">Estimated labor ($)</Label><Input id="job-labor-estimate" type="number" min="0" step="0.01" value={form.laborEstimate} onChange={(event) => setForm({ ...form, laborEstimate: Number(event.target.value) })} /></div><div className="space-y-2"><Label htmlFor="job-material-estimate">Estimated materials ($)</Label><Input id="job-material-estimate" type="number" min="0" step="0.01" value={form.materialEstimate} onChange={(event) => setForm({ ...form, materialEstimate: Number(event.target.value) })} /></div></div></details>
+            {canEditFinancials ? <details className="rounded-md border p-4"><summary className="cursor-pointer text-sm font-medium">Estimated costs</summary><p className="mt-2 text-xs text-muted-foreground">Enter the costs used for your estimate. These are estimates, separate from actual job costs.</p><div className="mt-4 grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="job-labor-estimate">Estimated labor ($)</Label><Input id="job-labor-estimate" type="number" min="0" step="0.01" value={form.laborEstimate} onChange={(event) => setForm({ ...form, laborEstimate: Number(event.target.value) })} /></div><div className="space-y-2"><Label htmlFor="job-material-estimate">Estimated materials ($)</Label><Input id="job-material-estimate" type="number" min="0" step="0.01" value={form.materialEstimate} onChange={(event) => setForm({ ...form, materialEstimate: Number(event.target.value) })} /></div></div></details> : <p role="note" className="rounded-md border p-4 text-sm text-muted-foreground">Internal costs and margins are restricted. You can save operational details without changing the financial record.</p>}
             <div className="space-y-2">
               <Label htmlFor="jobs-field-7">Notes</Label>
               <Textarea id="jobs-field-7" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />

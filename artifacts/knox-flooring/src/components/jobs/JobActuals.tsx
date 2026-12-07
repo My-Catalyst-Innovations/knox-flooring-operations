@@ -93,6 +93,9 @@ export function JobActuals({
   const products = productsQuery.data ?? [];
   const canEditEstimates = user?.role !== "installer" && !job.migrationCutover;
   const canUseStock = user?.role === "owner" || user?.role === "operations";
+  const canReadInternalCosts = user?.role === "owner" || (user?.role === "sales" && job.financialAccess === "full");
+  const canReadUsageCosts = canUseStock || canReadInternalCosts;
+  const canRecordUsage = user?.role !== "sales" || canReadInternalCosts;
   const [dialog, setDialog] = useState<"labor" | "usage" | "estimate" | null>(
     null,
   );
@@ -114,7 +117,8 @@ export function JobActuals({
         (summary) => summary.productId === selectedProduct?.id,
       )?.locations;
   const totalHours = entries.reduce((sum, entry) => sum + entry.hours, 0);
-  const totalCost = usage.reduce((sum, entry) => sum + entry.cost, 0);
+  const usageCostsKnown = canReadUsageCosts && usage.every(entry => typeof entry.cost === "number");
+  const totalCost = usage.reduce((sum, entry) => sum + (entry.cost ?? 0), 0);
   const callbackName = (id?: string | null) =>
     context.data?.callbacks.find((c) => c.id === id)?.reason;
   const run = async (
@@ -293,12 +297,12 @@ export function JobActuals({
               Recorded material cost
             </p>
             <p className="mt-2 text-2xl font-semibold tabular-nums">
-              {usageQuery.error ? "Unavailable" : currency(totalCost)}{" "}
+              {usageQuery.error ? "Unavailable" : usageCostsKnown ? currency(totalCost) : "Restricted"}{" "}
               <span className="text-sm font-normal text-muted-foreground">
                 /{" "}
                 {job.materialEstimate !== null && job.materialEstimate > 0
                   ? currency(job.materialEstimate) + " estimated"
-                  : job.migrationCutover ? "full-job forecast reviewed separately" : "estimate not set"}
+                  : job.financialAccess === "restricted" ? "financial estimate restricted" : job.migrationCutover ? "full-job forecast reviewed separately" : "estimate not set"}
               </span>
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -381,7 +385,7 @@ export function JobActuals({
           <Button
             size="sm"
             onClick={() => open("usage")}
-            disabled={context.isPending || !!context.error}
+            disabled={!canRecordUsage || context.isPending || !!context.error}
             data-training-id="job-log-material"
           >
             <Plus className="mr-2 h-4 w-4" />
@@ -406,7 +410,7 @@ export function JobActuals({
                   <div className="min-w-0">
                     <p className="font-medium">{entry.material}</p>
                     <p className="text-sm text-muted-foreground">
-                      {entry.movementId && entry.quantity < 0
+                      {!canReadUsageCosts || entry.cost === null || entry.cost === undefined ? `${entry.quantity} units · Cost restricted` : entry.movementId && entry.quantity < 0
                         ? `${Math.abs(entry.quantity)} returned · ${currency(entry.cost)} material credit`
                         : `${entry.quantity} units · ${currency(entry.cost)} total${entry.movementId ? " · Stock issued" : ""}`}
                     </p>
@@ -422,7 +426,7 @@ export function JobActuals({
                       </p>
                     )}
                   </div>
-                  {!entry.movementId && (
+                  {canRecordUsage && !entry.movementId && (
                     <Button
                       variant="ghost"
                       size="icon"
@@ -737,7 +741,7 @@ export function JobActuals({
               onSubmit={(e) => {
                 e.preventDefault();
                 void run(
-                  () => updateJob(job.id, { ...estimate, revision: estimateRevision.current }),
+                  () => updateJob(job.id, { estLaborHours: estimate.estLaborHours, ...(canReadInternalCosts ? { materialEstimate: estimate.materialEstimate } : {}), revision: estimateRevision.current }),
                   "Estimates updated",
                   true,
                 );
@@ -760,7 +764,7 @@ export function JobActuals({
                   }
                 />
               </div>
-              <div className="space-y-2">
+              {canReadInternalCosts && <div className="space-y-2">
                 <Label htmlFor="est-cost">Estimated material cost ($)</Label>
                 <Input
                   id="est-cost"
@@ -776,7 +780,7 @@ export function JobActuals({
                     })
                   }
                 />
-              </div>
+              </div>}
               <DialogFooter>
                 <Button disabled={busy} type="submit">
                   {busy ? "Saving…" : "Save estimates"}

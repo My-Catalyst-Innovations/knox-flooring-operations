@@ -57,10 +57,16 @@ export function planCatalogImport(
   const result = () => {
     const products = [...productsBySku.values()];
     const newProducts = products.length;
+    const openings = products.flatMap(({ details, balances }) =>
+      balances.filter(({ quantity }) => quantity > 0).map(({ quantity }) => quantity * details.cost),
+    );
+    const openingValue = openings.length && !errors.length && !rows.some(({ status }) => status === "error")
+      ? openings.reduce((total, value) => total + value, 0)
+      : null;
     const previewKey = createHash("sha256")
       .update(JSON.stringify([csv, rows, errors, products, [...matchedSkus]]))
       .digest("hex");
-    return { preview: { rows, errors, newProducts, previewKey }, products };
+    return { preview: { rows, errors, newProducts, openingValue, previewKey }, products };
   };
 
   let records: ReturnType<typeof readCsv>;

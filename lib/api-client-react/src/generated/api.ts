@@ -38,6 +38,7 @@ import type {
   CrewBooking,
   Customer,
   CustomerSite,
+  DiscardEstimateDraftBody,
   DraftConversion,
   EmailDeliveryStatus,
   Error,
@@ -7343,6 +7344,78 @@ export const useUpdateEstimateDraft = <TError = ErrorType<void>,
         TContext
       > => {
       return useMutation(getUpdateEstimateDraftMutationOptions(options));
+    }
+
+export const getDiscardEstimateDraftUrl = (id: string,) => {
+
+
+
+
+  return `/api/estimate-drafts/${id}`
+}
+
+/**
+ * @summary Explicitly discard an owned, unconverted estimate draft
+ */
+export const discardEstimateDraft = async (id: string,
+    discardEstimateDraftBody: DiscardEstimateDraftBody, options?: RequestInit): Promise<void> => {
+
+  return customFetch<void>(getDiscardEstimateDraftUrl(id),
+  {
+    ...options,
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      discardEstimateDraftBody,)
+  }
+);}
+
+
+
+
+export const getDiscardEstimateDraftMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof discardEstimateDraft>>, TError,{id: string;data: BodyType<DiscardEstimateDraftBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof discardEstimateDraft>>, TError,{id: string;data: BodyType<DiscardEstimateDraftBody>}, TContext> => {
+
+const mutationKey = ['discardEstimateDraft'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof discardEstimateDraft>>, {id: string;data: BodyType<DiscardEstimateDraftBody>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  discardEstimateDraft(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DiscardEstimateDraftMutationResult = NonNullable<Awaited<ReturnType<typeof discardEstimateDraft>>>
+    export type DiscardEstimateDraftMutationBody = BodyType<DiscardEstimateDraftBody>
+    export type DiscardEstimateDraftMutationError = ErrorType<void>
+
+    /**
+ * @summary Explicitly discard an owned, unconverted estimate draft
+ */
+export const useDiscardEstimateDraft = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof discardEstimateDraft>>, TError,{id: string;data: BodyType<DiscardEstimateDraftBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof discardEstimateDraft>>,
+        TError,
+        {id: string;data: BodyType<DiscardEstimateDraftBody>},
+        TContext
+      > => {
+      return useMutation(getDiscardEstimateDraftMutationOptions(options));
     }
 
 export const getConvertEstimateDraftUrl = (id: string,) => {

@@ -19,6 +19,8 @@ import { convertLead } from "../lib/conversions";
 import { assertRevision, DomainError } from "../lib/operations-rules";
 import { assertOwnedFile } from "../lib/file-store";
 import { requireEditRevision } from "../lib/edit-preconditions";
+import { assertLeadStageAvailable } from "../lib/lead-stage-policy";
+import { createOnce } from "../lib/creation-request";
 
 const router: IRouter = Router();
 
@@ -40,22 +42,27 @@ router.post(
 
     const now = new Date().toISOString();
 
+    const { requestKey: _requestKey, ...data } = parsed.data;
     const values: LeadInsert = {
-      ...parsed.data,
+      ...data,
       id: randomUUID(),
       createdAt: now,
       updatedAt: now,
     };
 
-    const lead = await db.transaction(async (tx) => {
+    const creation = await createOnce({ requestKey: req.body.requestKey, actorUserId: req.auth?.userId, operation: "lead.create", payload: data,
+      load: async (tx, id) => (await tx.select().from(leadsTable).where(eq(leadsTable.id, id)))[0],
+      create: async (tx) => {
+      await assertLeadStageAvailable(tx, parsed.data.stage ?? "New");
       const customerId = await ensureCustomer(tx, parsed.data);
       const [row] = await tx
         .insert(leadsTable)
         .values({ ...values, customerId })
         .returning();
       return row;
-    });
-    res.status(201).json(GetLeadResponse.parse(stripNulls(lead)));
+    }});
+    res.setHeader("Idempotency-Status", creation.protected ? (creation.replayed ? "replayed" : "created") : "legacy-unprotected");
+    res.status(201).json(GetLeadResponse.parse(stripNulls(creation.record)));
   }),
 );
 
@@ -98,6 +105,7 @@ router.patch(
         .for("update");
       if (!current) throw new DomainError(404, "Lead not found");
       assertRevision(current.revision, revision);
+      if (data.stage !== undefined) await assertLeadStageAvailable(tx, data.stage);
       if (data.documents) {
         const previousPaths = new Set(current.documents.map((document) => document.objectPath));
         for (const path of new Set(data.documents.map((document) => document.objectPath))) {

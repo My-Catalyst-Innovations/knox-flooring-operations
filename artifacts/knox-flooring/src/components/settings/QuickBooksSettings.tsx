@@ -149,7 +149,7 @@ export function QuickBooksSettings() {
 
   return <div className="space-y-4">
     <QuickBooksOAuthNotice />
-    <Card>
+    <Card id="quickbooks-integration" className="scroll-mt-24">
       <CardHeader><div className="flex items-start justify-between gap-4"><div><CardTitle className="flex items-center gap-2">QuickBooks Online {status?.connection.connected ? <CheckCircle2 className="h-5 w-5 text-emerald-600" /> : <AlertCircle className="h-5 w-5 text-amber-600" />}</CardTitle><CardDescription>Approval-based accounting synchronization. Knox remains the operational system; QuickBooks becomes the accounting authority.</CardDescription></div><Badge variant={status?.connection.connected ? "default" : "secondary"}>{status?.connection.status?.replaceAll("_", " ") ?? "Loading"}</Badge></div></CardHeader>
       <CardContent className="space-y-4">
         <QuickBooksProjectsCapability />

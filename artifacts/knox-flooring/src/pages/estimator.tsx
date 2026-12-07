@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLocation, useSearch } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
+import { useAuth } from "@/contexts/auth";
+import { leadMeasurementHref, loadMeasurementEstimate } from "@/lib/measurement-estimate";
 import {
   calculateEstimate,
   policyFromSettings,
@@ -25,6 +27,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 import {
   Plus,
   Trash2,
@@ -67,6 +70,7 @@ function productInput(p: Product): EstimateProductInput {
 }
 type Guidance = {
   mode: string;
+  fallbackReason?: string;
   scopeOfWork: string;
   wasteFactor: number;
   risks: string[];
@@ -76,11 +80,14 @@ type Guidance = {
 };
 
 export default function Estimator() {
+  const { user } = useAuth();
   const { settings, products, queryState } = useStore();
   const [, navigate] = useLocation();
   const search = useSearch();
   const requestedId = new URLSearchParams(search).get("draft");
   const createRequested = new URLSearchParams(search).get("create") === "1" && !requestedId;
+  const measurementId = createRequested ? new URLSearchParams(search).get("measurementId") : null;
+  const measurementLeadId = new URLSearchParams(search).get("leadId");
   const context = useCreateContext(search, createRequested);
   const initialFlooring = context.flooringType ?? FLOORING[0];
   const policy = useMemo(() => policyFromSettings(settings), [settings]);
@@ -106,20 +113,21 @@ export default function Estimator() {
     requestedId,
     initial,
     queryState.settings.isSuccess && (!createRequested || !context.loading),
-    createRequested ? new URLSearchParams(search).get("new") : null,
+    createRequested ? new URLSearchParams(search).get("new") || (measurementId ? `measurement:${measurementLeadId}:${measurementId}` : null) : null,
+    measurementId ? value => loadMeasurementEstimate(value, measurementLeadId, measurementId, user?.role) : undefined,
   );
-  useUnsavedChanges(!editor.loading && editor.status !== "Saved");
+  useUnsavedChanges(!editor.loading && !editor.initializationError && editor.status !== "Saved");
   const { inputs, update } = editor;
   useEffect(() => {
     if (
-      !editor.loading && editor.draft &&
+      !editor.loading && !editor.discarding && editor.draft &&
       editor.status === "Saved" &&
       editor.draft.id !== requestedId
     )
       navigate(`/estimator?draft=${encodeURIComponent(editor.draft.id)}`, {
         replace: true,
       });
-  }, [editor.loading, editor.draft?.id, editor.status, requestedId, navigate]);
+  }, [editor.loading, editor.discarding, editor.draft?.id, editor.status, requestedId, navigate]);
   const result = useMemo(() => calculateEstimate(inputs), [inputs]);
   const customers = useOperation<Customer[]>("/customers", ["owner", "sales"]);
   const drafts = useOperation<EstimateDraft[]>("/estimate-drafts", [
@@ -134,6 +142,7 @@ export default function Estimator() {
   const [aiBusy, setAiBusy] = useState(false);
   const [showDrafts, setShowDrafts] = useState(false);
   const [repriceOpen, setRepriceOpen] = useState(false);
+  const [discardOpen, setDiscardOpen] = useState(false);
   const patch = (value: Partial<EstimateInput>) =>
     update((old) => ({ ...old, ...value }));
   const readonly = editor.draft?.state === "Converted";
@@ -240,6 +249,16 @@ export default function Estimator() {
         </Button>
       </div>
     );
+  if (editor.initializationError)
+    return <section aria-labelledby="measurement-opening-error" className="space-y-4 p-6">
+      <h1 id="measurement-opening-error" className="text-xl font-semibold">Review the saved measurement</h1>
+      <p role="alert">{editor.initializationError}</p>
+      <p>No new estimate has been saved. Measurements need recorded rectangular dimensions; products and prices are selected separately.</p>
+      <div className="flex flex-wrap gap-3">
+        <Button onClick={editor.retryInitialization}>Retry measurement</Button>
+        {measurementLeadId && measurementId && <Button variant="outline" asChild><Link href={leadMeasurementHref(measurementLeadId, measurementId)}>Open and edit this measurement</Link></Button>}
+      </div>
+    </section>;
   if (editor.loading)
     return (
       <div role="status" className="flex items-center gap-3 p-8">
@@ -255,7 +274,7 @@ export default function Estimator() {
           <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-primary">
             Sales workspace
           </p>
-          <h1 className="text-3xl font-semibold">Estimates</h1>
+          <h1 data-training-id="nav-ai-quote-copilot" className="text-3xl font-semibold">Estimates</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             Measure the work. Select the right product. Review every number.
           </p>
@@ -272,13 +291,13 @@ export default function Estimator() {
             )}
             {editor.status}
           </span>
-          <Button variant="outline" onClick={() => setShowDrafts(!showDrafts)}>
+          <Button variant="outline" disabled={editor.discarding} onClick={() => setShowDrafts(!showDrafts)}>
             <FolderOpen className="mr-2 h-4 w-4" />
             Drafts
           </Button>
           <Button
             variant="outline"
-            disabled={busy || readonly}
+            disabled={busy || readonly || editor.discarding}
             onClick={() => {
               void editor
                 .persist()
@@ -288,8 +307,28 @@ export default function Estimator() {
           >
             Save now
           </Button>
+          {!readonly && <Button variant="outline" disabled={busy || aiBusy || editor.discarding} onClick={() => { setError(""); setDiscardOpen(true); }}>Discard draft</Button>}
         </div>
       </header>
+      <AlertDialog open={discardOpen} onOpenChange={open => { if (!editor.discarding) setDiscardOpen(open); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard this estimate draft?</AlertDialogTitle>
+            <AlertDialogDescription>This permanently removes this draft, including autosaved measurements and pricing choices. Other estimates, customers, proposals and jobs are preserved. Choose Keep draft to continue editing.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={editor.discarding}>Keep draft</AlertDialogCancel>
+            <AlertDialogAction disabled={editor.discarding} onClick={async event => {
+              event.preventDefault(); setError("");
+              try {
+                if (!await editor.discard()) return;
+                setDiscardOpen(false); await refresh(); setShowDrafts(true);
+                navigate(`/estimator?create=1&new=${crypto.randomUUID()}`, { replace: true });
+              } catch (e) { setDiscardOpen(false); setError(e instanceof Error ? e.message : "The draft could not be discarded. Please retry."); }
+            }}>{editor.discarding ? "Discarding…" : "Discard estimate"}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {(error || editor.error) && (
         <div
           role="alert"
@@ -297,19 +336,29 @@ export default function Estimator() {
         >
           {error || editor.error}
           {editor.status === "Conflict" && (
-            <div className="mt-3 flex gap-2">
-              <Button variant="outline" onClick={() => editor.reloadSaved()}>
+            <div className="mt-3 space-y-2">
+              {inputs.measurementSource && <p>An independent copy keeps your edited rooms and pricing but removes the measurement source link. The original saved estimate remains unchanged.</p>}
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" disabled={editor.discarding} onClick={() => { void editor.reloadSaved().catch(e => setError(e instanceof Error ? e.message : "Unable to reload saved draft.")); }}>
                 Reload saved version
               </Button>
-              <Button onClick={editor.saveCopy}>Save edits as a copy</Button>
+              <Button disabled={editor.discarding} onClick={editor.saveCopy}>Save edits as a copy</Button>
+            </div>
             </div>
           )}
         </div>
       )}
+      {editor.copyNotice && <p role="status" className="rounded-xl border bg-muted/40 p-4 text-sm">{editor.copyNotice}</p>}
+      {inputs.measurementSource && <section aria-label="Source measurement" className="space-y-1 rounded-xl border bg-muted/40 p-4 text-sm">
+        <p><strong>Measurement source:</strong> {inputs.measurementSource.label}</p>
+        <p>Copied recorded room dimensions. This estimate keeps its own editable snapshot; later measurement edits do not replace these rooms. Customer and location remain linked to the source lead. Select catalog products and prices separately.</p>
+        <Link className="font-medium text-primary underline" href={leadMeasurementHref(inputs.measurementSource.leadId, inputs.measurementSource.id)}>Open source measurement on lead</Link>
+      </section>}
       {readonly && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/50 p-4 text-sm">
           <span>
             This estimate has been converted. Its pricing snapshot is preserved.
+            {inputs.measurementSource && " A new working copy keeps rooms and pricing as an independent draft and removes the measurement source link."}
           </span>
           <Button onClick={editor.saveCopy}>Create a working copy</Button>
         </div>
@@ -324,6 +373,7 @@ export default function Estimator() {
               {drafts.data?.map((d) => (
                 <button
                   key={d.id}
+                  disabled={editor.discarding}
                   className="rounded-lg border p-3 text-left hover:bg-muted/50"
                   onClick={async () => {
                     if (
@@ -359,7 +409,7 @@ export default function Estimator() {
         </Card>
       )}
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <fieldset disabled={readonly || busy} className="min-w-0 space-y-5">
+        <fieldset disabled={readonly || busy || editor.discarding} className="min-w-0 space-y-5">
           <Card>
             <CardHeader>
               <CardTitle>
@@ -372,6 +422,7 @@ export default function Estimator() {
                 <select
                   className={selectStyle}
                   value={inputs.customerId ?? ""}
+                  disabled={Boolean(inputs.measurementSource)}
                   onChange={(e) => {
                     const c = customers.data?.find(
                       (c) => c.id === e.target.value,
@@ -396,6 +447,7 @@ export default function Estimator() {
                 Customer name
                 <Input
                   value={inputs.customerName}
+                  disabled={Boolean(inputs.measurementSource)}
                   onChange={(e) =>
                     patch({
                       customerName: e.target.value,
@@ -411,6 +463,7 @@ export default function Estimator() {
                 <EstimateSite
                   customerId={inputs.customerId}
                   value={inputs.siteId ?? ""}
+                  disabled={Boolean(inputs.measurementSource)}
                   onChange={(siteId, city) =>
                     patch({
                       siteId: siteId || undefined,
@@ -912,6 +965,7 @@ export default function Estimator() {
                   !result.valid ||
                   busy ||
                   readonly ||
+                  editor.discarding ||
                   editor.status === "Conflict"
                 }
                 onClick={() => convert("proposal")}
@@ -931,6 +985,7 @@ export default function Estimator() {
                   !result.valid ||
                   busy ||
                   readonly ||
+                  editor.discarding ||
                   editor.status === "Conflict"
                 }
                 onClick={() => convert("job")}
@@ -964,7 +1019,7 @@ export default function Estimator() {
               <Button
                 variant="outline"
                 className="w-full"
-                disabled={aiBusy || !result.rawSqFt || readonly}
+                disabled={aiBusy || !result.rawSqFt || readonly || editor.discarding}
                 onClick={requestGuidance}
                 data-training-id="estimator-ai"
               >
@@ -978,6 +1033,7 @@ export default function Estimator() {
                       ? "AI-assisted review"
                       : "Rule-based fallback"}
                   </span>
+                  {guidance.mode !== "live" && guidance.fallbackReason && <p role="status" className="rounded-lg bg-amber-500/10 p-3 text-amber-800">Fallback reason: {guidance.fallbackReason}</p>}
                   <p>{guidance.scopeOfWork}</p>
                   <ul className="list-disc space-y-1 pl-4">
                     {[...guidance.risks, ...guidance.missingInformation].map(
@@ -1014,10 +1070,12 @@ function EstimateSite({
   customerId,
   value,
   onChange,
+  disabled = false,
 }: {
   customerId: string;
   value: string;
   onChange(id: string, city?: string): void;
+  disabled?: boolean;
 }) {
   const sites = useOperation<CustomerSite[]>(`/customers/${customerId}/sites`, [
     "owner",
@@ -1029,6 +1087,7 @@ function EstimateSite({
       <select
         className={selectStyle}
         value={value}
+        disabled={disabled}
         onChange={(e) =>
           onChange(
             e.target.value,

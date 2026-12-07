@@ -1,0 +1,10 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { RecordHistory } from "./RecordHistory";
+const mocks=vi.hoisted(()=>({ role:"owner", query:vi.fn(), error:false, refetch:vi.fn() }));
+vi.mock("@/contexts/auth",()=>({useAuth:()=>({user:{role:mocks.role}})}));
+vi.mock("@/lib/operations",()=>({useOperation:(...args:unknown[])=>{mocks.query(...args);return { data:{events:[{id:"event",actor:"Practice Owner",action:"invoice.updated",entityType:"invoice",entityId:"invoice-1",createdAt:"2026-12-07T15:00:00Z",details:{beforeUpdatedAt:"one",afterUpdatedAt:"two",changes:{notes:{before:"Before note",after:"After note"}}}}]},isError:mocks.error,isLoading:false,isFetching:false,refetch:mocks.refetch };}}));
+beforeEach(()=>{vi.clearAllMocks();mocks.role="owner";mocks.error=false;});afterEach(cleanup);
+it("shows actor and changed values while filtering to the chosen record",()=>{render(<RecordHistory/>);expect(screen.getByText(/Practice Owner/)).toBeVisible();expect(screen.getByText(/Before note/)).toBeInTheDocument();fireEvent.change(screen.getByLabelText("Record ID (optional)"),{target:{value:" invoice-1 "}});fireEvent.click(screen.getByRole("button",{name:"Filter history"}));expect(mocks.query).toHaveBeenLastCalledWith("/record-history?entityId=invoice-1",["owner"]);});
+it("does not fetch or display privileged history in a staff persona",()=>{mocks.role="operations";render(<RecordHistory/>);expect(mocks.query).not.toHaveBeenCalled();expect(screen.queryByText(/Practice Owner/)).not.toBeInTheDocument();});
+it("shows a failed load with recovery instead of an empty history claim",()=>{mocks.error=true;render(<RecordHistory/>);expect(screen.getByRole("alert")).toHaveTextContent("could not load");expect(screen.queryByText(/No recorded edits/)).not.toBeInTheDocument();fireEvent.click(screen.getByRole("button",{name:"Refresh history"}));expect(mocks.refetch).toHaveBeenCalledOnce();});

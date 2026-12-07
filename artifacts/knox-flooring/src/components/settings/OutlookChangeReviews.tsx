@@ -14,6 +14,7 @@ export interface OutlookChangeReview {
   kind: "edited" | "deleted" | "unverified"; detectedAt: string;
   local: { startAt: string; endAt: string; status: string; plannedLaborHours: number };
   previous: Snapshot | null; remote: Snapshot | null;
+  diagnostics?: { classification: string; changedFields: string[]; changedVersionFields: string[]; contentComparison?: string; previousPresent: boolean; remotePresent: boolean };
 }
 const path = "/calendar/outlook/reviews";
 const date = (value: string) => Number.isFinite(Date.parse(value))
@@ -40,7 +41,7 @@ export function OutlookChangeReviews() {
   return <section aria-label="Outlook calendar changes" className="space-y-3 rounded-md border p-3 text-sm">
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-medium">Outlook calendar changes</h3>
       <Button size="sm" variant="outline" disabled={busy !== null || reviews.isFetching} onClick={() => void reviews.refetch()}>Refresh changes</Button></div>
-    <p className="text-muted-foreground">Changes made in Outlook pause automatic updates for the affected booking. Review both schedules and choose which to keep.</p>
+    <p className="text-muted-foreground">A changed or unverified Outlook event version pauses automatic updates for the affected booking. Review both schedules and choose which to keep.</p>
     {reviews.isLoading && <p role="status">Loading calendar changes…</p>}
     {reviews.error && <p role="alert">Calendar changes could not be loaded. Refresh to try again.</p>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
@@ -52,7 +53,11 @@ export function OutlookChangeReviews() {
       const canSubmit = busy === null && Boolean(notes[row.bookingId]?.trim());
       return <article key={row.bookingId} aria-label={`${row.jobNumber} calendar change`} className="space-y-3 rounded-md border bg-background p-3">
         <div><Link className="font-medium underline" href={installationBookingHref({ id: row.bookingId, startAt: row.local.startAt })}>{row.jobNumber}</Link>
-          <p>{row.crewName}</p><p className="text-muted-foreground">{removed ? "The Outlook event was removed or canceled." : row.kind === "unverified" ? "This event needs an initial schedule review." : "This event was changed in Outlook."}</p></div>
+          <p>{row.crewName}</p><p className="text-muted-foreground">{removed ? "The Outlook event was removed or canceled." : row.kind === "unverified" ? "This event needs an initial schedule review." : row.diagnostics?.classification === "provider_version_changed" ? "Microsoft reports a different event version, but the tracked title, times and status are unchanged. Other event details may have changed; this does not establish who changed it." : row.diagnostics?.classification === "tracked_fields_changed" ? "The tracked Outlook event details differ from the last synchronized version." : "The Outlook event version needs review before another update."}</p></div>
+        {Boolean(row.diagnostics?.changedFields.length) && <p>Changed fields: {row.diagnostics!.changedFields.map(field => ({ subject: "title", startAt: "start time", endAt: "end time", isCancelled: "cancellation status", isAllDay: "all-day setting", type: "event type" }[field] ?? field)).join(", ")}.</p>}
+        {row.local.status === "Cancelled" && !removed && <p className="font-medium text-amber-800 dark:text-amber-300">The app cancellation is saved. The Outlook event remains active until this review is resolved.</p>}
+        {row.local.status === "Cancelled" && row.diagnostics?.contentComparison === "unavailable" && <p>Complete event content was not verified for both saved versions. An owner must review this cancellation before the Outlook event can be deleted.</p>}
+        {row.local.status === "Cancelled" && row.diagnostics?.contentComparison === "different" && <p>Event content outside the tracked schedule changed. Review the Outlook event before confirming its deletion.</p>}
         <dl className="grid gap-3 sm:grid-cols-2"><div><dt className="font-medium">App schedule</dt><dd>{date(row.local.startAt)} → {date(row.local.endAt)}</dd><dd>{row.local.status}</dd></div>
           <div><dt className="font-medium">Outlook schedule</dt><dd>{removed ? "Removed or canceled" : row.remote ? `${date(row.remote.startAt)} → ${date(row.remote.endAt)}` : "Unavailable"}</dd>{row.remote?.subject && <dd>{row.remote.subject}</dd>}</div></dl>
         {!canUseRemote && <p>The Outlook event needs a supported start and end time before its schedule can be accepted.</p>}

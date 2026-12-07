@@ -1,10 +1,12 @@
 import { useState } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/auth";
+import { DemoCenter } from "@/components/demo/DemoCenter";
 
 /** Installer navigation intentionally never imports the global workspace store. */
 export function InstallerNavigation() {
+  const [location] = useLocation();
   const { user, logout, switchPersona } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -31,11 +33,14 @@ export function InstallerNavigation() {
         className="flex flex-wrap items-center justify-between gap-3"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <Button asChild variant="outline">
-            <Link href="/work-guides">My work</Link>
+          <Button asChild variant={location === "/work-guides" ? "secondary" : "outline"}>
+            <Link href="/work-guides" aria-current={location === "/work-guides" ? "page" : undefined}>My work</Link>
           </Button>
-          <Button asChild variant="ghost">
-            <Link href="/profile">My profile</Link>
+          <Button asChild variant={location === "/profile" ? "secondary" : "ghost"}>
+            <Link href="/profile" aria-current={location === "/profile" ? "page" : undefined}>My profile</Link>
+          </Button>
+          <Button data-training-launcher="true" variant="outline" onClick={() => window.dispatchEvent(new Event("knox:demo-center"))}>
+            Training
           </Button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -67,6 +72,7 @@ export function InstallerNavigation() {
           {error}
         </p>
       )}
+      <DemoCenter />
     </div>
   );
 }

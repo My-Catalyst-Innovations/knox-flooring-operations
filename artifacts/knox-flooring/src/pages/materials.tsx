@@ -160,7 +160,7 @@ export default function Materials() {
   return (
     <div className="space-y-5" data-training-id="materials-overview">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight">Materials</h1>
+        <h1 data-training-id="nav-materials" className="text-2xl font-semibold tracking-tight">Materials</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Track orders, delivery condition, and installation readiness.
         </p>

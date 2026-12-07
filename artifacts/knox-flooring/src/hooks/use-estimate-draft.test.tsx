@@ -11,6 +11,53 @@ beforeEach(() => { localStorage.clear(); mocks.operation.mockReset(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("recoverable estimate drafts", () => {
+  it("discards a new draft before the debounce without creating an estimate", async () => {
+    mocks.operation.mockResolvedValue(undefined);
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true));
+    await waitFor(() => expect(result.current.loading).toBe(false)); vi.useFakeTimers();
+    act(() => result.current.update({ ...initial, customerName: "Discard unsaved fixture" }));
+    await act(async () => { expect(await result.current.discard()).toBe(true); });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(mocks.operation).toHaveBeenCalledTimes(1);
+    expect(mocks.operation).toHaveBeenCalledWith(expect.stringMatching(/^\/estimate-drafts\/[a-f0-9-]{36}$/), "DELETE", { revision: null });
+    expect(localStorage.getItem("catalyst:estimate:user-one:new")).toBeNull();
+    await expect(result.current.persist()).rejects.toThrow("discarded"); unmount();
+  });
+  it("waits for an in-flight autosave and discards only its acknowledged revision", async () => {
+    let finish!: (value: unknown) => void;
+    mocks.operation.mockImplementation((_path, method) => method === "POST" ? new Promise(resolve => { finish = resolve; }) : Promise.resolve());
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => result.current.update({ ...initial, customerName: "In-flight fixture" }));
+    let saving!: Promise<unknown>, discarding!: Promise<unknown>;
+    act(() => { saving = result.current.persist(); });
+    act(() => { discarding = result.current.discard(); });
+    expect(result.current.discarding).toBe(true); expect(mocks.operation).toHaveBeenCalledTimes(1);
+    act(() => result.current.update({ ...initial, customerName: "Should not edit during discard" }));
+    expect(result.current.inputs.customerName).toBe("In-flight fixture");
+    await act(async () => { finish(draft(result.current.inputs, 4)); await saving; await discarding; });
+    expect(mocks.operation).toHaveBeenLastCalledWith("/estimate-drafts/draft-one", "DELETE", { revision: 4 });
+    expect(result.current.draft).toBeNull(); expect(result.current.status).toBe("Saved"); unmount();
+  });
+  it("preserves the draft and stops autosave after a failed discard, then safely retries", async () => {
+    mocks.operation.mockResolvedValueOnce(draft()).mockRejectedValueOnce(new Error("Discard response interrupted")).mockResolvedValueOnce(undefined);
+    const { result, unmount } = renderHook(() => useEstimateDraft("draft-one", initial, true));
+    await waitFor(() => expect(result.current.loading).toBe(false)); vi.useFakeTimers();
+    act(() => result.current.update({ ...initial, notes: "Keep until discard confirmed" }));
+    await act(async () => { await expect(result.current.discard()).rejects.toThrow("interrupted"); });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(result.current.inputs.notes).toBe("Keep until discard confirmed"); expect(result.current.status).toBe("Conflict");
+    expect(mocks.operation).toHaveBeenCalledTimes(2);
+    await act(async () => { await result.current.discard(); });
+    expect(mocks.operation.mock.calls[2]).toEqual(mocks.operation.mock.calls[1]); unmount();
+  });
+  it("does not discard a converted estimate", async () => {
+    mocks.operation.mockResolvedValue({ ...draft(), state: "Converted", convertedJobId: "job-one" });
+    const { result, unmount } = renderHook(() => useEstimateDraft("draft-one", initial, true));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await expect(result.current.discard()).rejects.toThrow("Converted estimates");
+    expect(mocks.operation).toHaveBeenCalledTimes(1); unmount();
+  });
   it("opens a distinct explicit new estimate without replacing the old recovery buffer", async () => {
     const { result, rerender, unmount } = renderHook(({ key }) => useEstimateDraft(null, initial, true, key), { initialProps: { key: "first" } });
     await waitFor(() => expect(result.current.loading).toBe(false));
@@ -81,5 +128,86 @@ describe("recoverable estimate drafts", () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(mocks.operation).toHaveBeenCalledWith("/estimate-drafts/draft-one");
     expect(result.current.inputs.notes).toBe("Pending"); expect(result.current.draft?.revision).toBe(3); unmount();
+  });
+});
+
+describe("asynchronous measurement initialization", () => {
+  const source = { ...initial, leadId: "lead-one", rooms: [{ id: "copied-room", name: "Measured room", length: 10, width: 12 }], measurementSource: { id: "measurement-one", leadId: "lead-one", label: "Saved rooms", updatedAt: "2026-12-07T12:00:00.000Z" } };
+  it("does not edit, autosave, or manually save before the selected measurement has loaded", async () => {
+    let finish!: (value: EstimateInput) => void;
+    const initialize = vi.fn(() => new Promise<EstimateInput>(resolve => { finish = resolve; }));
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true, "measurement-request", initialize));
+    await waitFor(() => expect(initialize).toHaveBeenCalledOnce());
+    expect(result.current.loading).toBe(true);
+    act(() => result.current.update({ ...initial, notes: "Must not enter before source loads" }));
+    await expect(result.current.persist()).rejects.toThrow("finish opening");
+    expect(mocks.operation).not.toHaveBeenCalled(); expect(localStorage.length).toBe(0);
+    await act(async () => finish(source));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.inputs).toEqual(source); expect(mocks.operation).not.toHaveBeenCalled(); unmount();
+  });
+  it("uses saved and recovered room snapshots without reloading their source", async () => {
+    const initialize = vi.fn().mockRejectedValue(new Error("Source was deleted"));
+    const edited = { ...source, rooms: [{ ...source.rooms[0], width: 15 }] };
+    mocks.operation.mockResolvedValue(draft(edited));
+    const saved = renderHook(() => useEstimateDraft("draft-one", initial, true, undefined, initialize));
+    await waitFor(() => expect(saved.result.current.loading).toBe(false));
+    expect(saved.result.current.inputs).toEqual(edited); expect(initialize).not.toHaveBeenCalled(); saved.unmount();
+    localStorage.setItem("catalyst:estimate:user-one:new:measurement-request", JSON.stringify({ inputs: edited, id: "pending-one" }));
+    const recovered = renderHook(() => useEstimateDraft(null, initial, true, "measurement-request", initialize));
+    await waitFor(() => expect(recovered.result.current.loading).toBe(false));
+    expect(recovered.result.current.inputs).toEqual(edited); expect(initialize).not.toHaveBeenCalled(); recovered.unmount();
+  });
+  it("retains an actionable initialization failure and retries without creating an empty draft", async () => {
+    const initialize = vi.fn().mockRejectedValueOnce(new Error("Bedroom: enter positive length and width")).mockResolvedValue(source);
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true, "measurement-request", initialize));
+    await waitFor(() => expect(result.current.initializationError).toContain("Bedroom"));
+    await expect(result.current.persist()).rejects.toThrow("Resolve the draft conflict");
+    expect(mocks.operation).not.toHaveBeenCalled();
+    act(() => result.current.retryInitialization());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.initializationError).toBe(""); expect(result.current.inputs).toEqual(source);
+    expect(initialize).toHaveBeenCalledTimes(2); expect(mocks.operation).not.toHaveBeenCalled(); unmount();
+  });
+  it("ignores late measurement responses after a different creation request is opened", async () => {
+    let firstFinish!: (value: EstimateInput) => void;
+    const first = vi.fn(() => new Promise<EstimateInput>(resolve => { firstFinish = resolve; }));
+    const secondValue = { ...source, customerName: "Second request" };
+    const second = vi.fn().mockResolvedValue(secondValue);
+    const { result, rerender, unmount } = renderHook(({ key }) => useEstimateDraft(null, initial, true, key, key === "first" ? first : second), { initialProps: { key: "first" } });
+    await waitFor(() => expect(first).toHaveBeenCalledOnce());
+    rerender({ key: "second" });
+    await waitFor(() => expect(result.current.inputs.customerName).toBe("Second request"));
+    await act(async () => firstFinish(source));
+    expect(result.current.inputs).toEqual(secondValue); expect(mocks.operation).not.toHaveBeenCalled(); unmount();
+  });
+  it("keeps the same creation ID and source snapshot after an interrupted first save", async () => {
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true, "measurement-request", async () => source));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    mocks.operation.mockRejectedValueOnce(new Error("Response interrupted")).mockImplementation(async (_path, _method, body) => draft(body.inputs));
+    await act(async () => { await expect(result.current.persist()).rejects.toThrow("interrupted"); });
+    const firstBody = mocks.operation.mock.calls[0][2];
+    await act(async () => { await result.current.persist(); });
+    expect(mocks.operation.mock.calls[1][2].id).toBe(firstBody.id);
+    expect(result.current.inputs.measurementSource).toEqual(source.measurementSource); unmount();
+  });
+  it("rescues recovered edits as an independent copy without claiming stale source provenance", async () => {
+    const edited = { ...source, customerId: "customer-one", siteId: "site-one", rooms: [{ ...source.rooms[0], width: 17 }], notes: "Recovered review" };
+    localStorage.setItem("catalyst:estimate:user-one:draft-one", JSON.stringify({ inputs: edited, revision: 1, id: "draft-one" }));
+    mocks.operation.mockResolvedValueOnce(draft(source, 2)).mockImplementation(async (_path, _method, body) => ({ ...draft(body.inputs), id: body.id }));
+    const initialize = vi.fn().mockRejectedValue(new Error("Original source no longer exists"));
+    const { result, unmount } = renderHook(() => useEstimateDraft("draft-one", initial, true, undefined, initialize));
+    await waitFor(() => expect(result.current.status).toBe("Conflict"));
+    act(() => result.current.saveCopy());
+    expect(result.current.copyNotice).toContain("measurement source link has been removed");
+    expect(result.current.inputs).toEqual({ ...edited, measurementSource: undefined });
+    await act(async () => { await result.current.persist(); });
+    expect(mocks.operation.mock.calls[1][0]).toBe("/estimate-drafts");
+    expect(mocks.operation.mock.calls[1][1]).toBe("POST");
+    expect(mocks.operation.mock.calls[1][2].id).not.toBe("draft-one");
+    expect(mocks.operation.mock.calls[1][2].inputs).not.toHaveProperty("measurementSource");
+    expect(mocks.operation.mock.calls[1][2].inputs.rooms[0].width).toBe(17);
+    expect(mocks.operation.mock.calls[1][2].inputs).toMatchObject({ customerId: "customer-one", siteId: "site-one", leadId: "lead-one", notes: "Recovered review" });
+    expect(initialize).not.toHaveBeenCalled(); expect(source.measurementSource).toBeDefined(); unmount();
   });
 });

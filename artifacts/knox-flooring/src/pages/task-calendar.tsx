@@ -1,3 +1,4 @@
+import { useCreationAttempt } from "@/hooks/use-creation-attempt";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useUnsavedForm } from "@/hooks/use-unsaved-changes";
 import { useUrlState, useQueryControls } from "@/hooks/use-url-state";
@@ -48,13 +49,14 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "@/hooks/use-toast";
+import { allDayCoordinate, calendarCoordinate, easternCandidates, easternInstant, savedOccurrence, type TimeOccurrence } from "@/lib/business-calendar";
 import { Task, Salesperson } from "@/lib/types";
 
 type ViewMode = "month" | "week" | "day" | "agenda";
 
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_START_HOUR = 7;
-const DAY_END_HOUR = 20;
+const DAY_START_HOUR = 0;
+const DAY_END_HOUR = 24;
 const HOUR_PX = 48;
 const UNASSIGNED_COLOR = "#94a3b8";
 
@@ -78,46 +80,46 @@ interface CalEntry {
 
 function sameDay(a: Date, b: Date) {
   return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
+    a.getUTCFullYear() === b.getUTCFullYear() &&
+    a.getUTCMonth() === b.getUTCMonth() &&
+    a.getUTCDate() === b.getUTCDate()
   );
 }
 
 function startOfWeek(d: Date) {
   const r = new Date(d);
-  r.setDate(d.getDate() - d.getDay());
-  r.setHours(0, 0, 0, 0);
+  r.setUTCDate(d.getUTCDate() - d.getUTCDay());
+  r.setUTCHours(0, 0, 0, 0);
   return r;
 }
 
 function addDays(d: Date, n: number) {
   const r = new Date(d);
-  r.setDate(d.getDate() + n);
+  r.setUTCDate(d.getUTCDate() + n);
   return r;
 }
 
 function startOfDay(d: Date) {
   const r = new Date(d);
-  r.setHours(0, 0, 0, 0);
+  r.setUTCHours(0, 0, 0, 0);
   return r;
 }
 
 function parseLocalDate(value: string): Date {
   const [y, m, d] = value.split("-").map(Number);
   if (!y || !m || !d) return new Date(NaN);
-  return new Date(y, m - 1, d);
+  return new Date(Date.UTC(y, m - 1, d));
 }
 
-// Format a Date for an <input type="datetime-local"> value (local time).
+// Format an Eastern calendar coordinate, independent of the device time zone.
 function toLocalInput(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
 function toDateInput(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
 interface FormState {
@@ -127,6 +129,8 @@ interface FormState {
   allDay: boolean;
   start: string;
   end: string;
+  startOccurrence: TimeOccurrence;
+  endOccurrence: TimeOccurrence;
 }
 
 const emptyForm = (start: Date, end: Date): FormState => ({
@@ -136,6 +140,8 @@ const emptyForm = (start: Date, end: Date): FormState => ({
   allDay: false,
   start: toLocalInput(start),
   end: toLocalInput(end),
+  startOccurrence: "",
+  endOccurrence: "",
 });
 
 export default function TaskCalendar() {
@@ -148,18 +154,33 @@ export default function TaskCalendar() {
   const canManageBookings = user?.role === "owner" || user?.role === "operations";
 
   const [view, setView] = useUrlState<ViewMode>("view", "agenda");
-  const [cursorValue, setCursorValue] = useUrlState<string>("date", toDateInput(new Date()));
-  const cursor = useMemo(() => { const parsed = parseLocalDate(cursorValue); return Number.isNaN(parsed.getTime()) ? startOfDay(new Date()) : parsed; }, [cursorValue]);
+  const [cursorValue, setCursorValue] = useUrlState<string>("date", toDateInput(calendarCoordinate()));
+  const cursor = useMemo(() => { const parsed = parseLocalDate(cursorValue); return Number.isNaN(parsed.getTime()) ? startOfDay(calendarCoordinate()) : parsed; }, [cursorValue]);
   const setCursor = (value: Date) => setCursorValue(toDateInput(value));
   const [statusFilter, setStatusFilter] = useUrlState<string>("status", "All");
   const [assigneeFilter, setAssigneeFilter] = useUrlState<string>("assignee", "All");
   const query = useQueryControls();
+  const periodHeading = useRef<HTMLHeadingElement>(null);
+  const pendingAgendaFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (view === "agenda" && pendingAgendaFocus.current === cursorValue) {
+      pendingAgendaFocus.current = null;
+      periodHeading.current?.focus();
+    }
+  }, [view, cursorValue]);
+  const showDayAgenda = (day: Date) => {
+    const date = toDateInput(day);
+    pendingAgendaFocus.current = date;
+    // Update date and view together, retaining filters; Back returns to the month.
+    query.update({ date, view: "agenda" }, false);
+  };
   const [saving, setSaving] = useState(false);
+  const creation = useCreationAttempt<Parameters<typeof addTask>[0]>();
   const [saveError, setSaveError] = useState("");
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(() =>
-    emptyForm(new Date(), new Date()),
+    emptyForm(calendarCoordinate(), calendarCoordinate()),
   );
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const unsaved = useUnsavedForm(isFormOpen, form);
@@ -193,8 +214,8 @@ export default function TaskCalendar() {
     const out: CalEntry[] = [];
 
     for (const t of tasks) {
-      const start = new Date(t.startAt);
-      const end = new Date(t.endAt);
+      const start = t.allDay ? allDayCoordinate(t.startAt) : calendarCoordinate(t.startAt);
+      const end = t.allDay ? allDayCoordinate(t.endAt) : calendarCoordinate(t.endAt);
       if (Number.isNaN(start.getTime())) continue;
       const rep = t.assigneeId ? repById.get(t.assigneeId) : null;
       out.push({
@@ -241,7 +262,9 @@ export default function TaskCalendar() {
 
   const entriesOnDay = (day: Date) =>
     entries
-      .filter((e) => sameDay(e.start, day))
+      .filter((e) => e.allDay
+        ? startOfDay(e.start) <= day && startOfDay(e.end) >= day
+        : e.start < addDays(day, 1) && e.end > day)
       .sort((a, b) => a.start.getTime() - b.start.getTime());
 
   const legend = useMemo(() => {
@@ -254,26 +277,26 @@ export default function TaskCalendar() {
 
   const shift = (dir: number) => {
     const d = new Date(cursor);
-    if (view === "month") d.setMonth(d.getMonth() + dir);
-    else if (view === "week" || view === "agenda") d.setDate(d.getDate() + dir * 7);
-    else d.setDate(d.getDate() + dir);
+    if (view === "month") { d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + dir); }
+    else if (view === "week" || view === "agenda") d.setUTCDate(d.getUTCDate() + dir * 7);
+    else d.setUTCDate(d.getUTCDate() + dir);
     setCursor(d);
   };
 
-  const goToday = () => setCursor(startOfDay(new Date()));
+  const goToday = () => setCursor(startOfDay(calendarCoordinate()));
 
   const title = useMemo(() => {
     if (view === "month")
-      return cursor.toLocaleDateString("en-US", {
+      return cursor.toLocaleDateString("en-US", { timeZone: "UTC",
         month: "long",
         year: "numeric",
       });
     if (view === "week" || view === "agenda") {
       const start = view === "agenda" ? cursor : startOfWeek(cursor);
       const end = addDays(start, 6);
-      return `${start.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – ${end.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`;
+      return `${start.toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric" })} – ${end.toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" })}`;
     }
-    return cursor.toLocaleDateString("en-US", {
+    return cursor.toLocaleDateString("en-US", { timeZone: "UTC",
       weekday: "long",
       month: "long",
       day: "numeric",
@@ -281,15 +304,17 @@ export default function TaskCalendar() {
     });
   }, [cursor, view]);
 
-  const today = startOfDay(new Date());
+  const today = startOfDay(calendarCoordinate());
 
   // ---- Create / edit ----
   const openCreate = (start?: Date) => {
+    if (creation.hasPending()) { setIsFormOpen(true); return; }
+    creation.reset();
     setSaveError("");
-    const s = start ?? new Date();
-    if (!start) s.setMinutes(0, 0, 0);
+    const s = start ?? calendarCoordinate();
+    if (!start) s.setUTCMinutes(0, 0, 0);
     const e = new Date(s);
-    e.setHours(e.getHours() + 1);
+    e.setUTCHours(e.getUTCHours() + 1);
     setEditingId(null);
     setForm(emptyForm(s, e));
     unsaved.reset(emptyForm(s, e));
@@ -297,11 +322,12 @@ export default function TaskCalendar() {
   };
 
   const openEdit = (task: Task) => {
+    if (creation.hasPending()) { setIsFormOpen(true); setSaveError("Confirm the previous new task with Retry Same Save before editing another task."); return; }
     if (task.bookingId) { navigate(canManageBookings ? `/calendar?booking=${encodeURIComponent(task.bookingId)}` : `/jobs/${task.relatedJobId ?? ""}`); return; }
     setSaveError("");
     setEditingId(task.id);
-    const start = new Date(task.startAt);
-    const end = new Date(task.endAt);
+    const start = task.allDay ? allDayCoordinate(task.startAt) : calendarCoordinate(task.startAt);
+    const end = task.allDay ? allDayCoordinate(task.endAt) : calendarCoordinate(task.endAt);
     const initial = {
       title: task.title,
       description: task.description,
@@ -309,6 +335,8 @@ export default function TaskCalendar() {
       allDay: task.allDay,
       start: task.allDay ? toDateInput(start) : toLocalInput(start),
       end: task.allDay ? toDateInput(end) : toLocalInput(end),
+      startOccurrence: savedOccurrence(task.startAt),
+      endOccurrence: savedOccurrence(task.endAt),
     };
     setForm(initial);
     unsaved.reset(initial);
@@ -330,10 +358,11 @@ export default function TaskCalendar() {
     if (saving) return;
     if (!form.title.trim()) { setSaveError("Enter a task title."); return; }
 
-    const startDate = form.allDay
-      ? parseLocalDate(form.start)
-      : new Date(form.start);
-    const endDate = form.allDay ? parseLocalDate(form.end) : new Date(form.end);
+    let startDate: Date, endDate: Date;
+    try {
+      startDate = easternInstant(form.start, form.startOccurrence);
+      endDate = easternInstant(form.end, form.endOccurrence);
+    } catch (error) { setSaveError(error instanceof Error ? error.message : "Choose valid Eastern dates."); return; }
     if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime())) { setSaveError("Enter a valid start and end date."); return; }
     if (endDate < startDate || (!form.allDay && endDate <= startDate)) { setSaveError("End time must be after the start time."); return; }
 
@@ -353,13 +382,13 @@ export default function TaskCalendar() {
       if (editingId) {
         await updateTask(editingId, payload);
       } else {
-        await addTask(payload);
+        if (!await creation.execute(() => payload, addTask)) return;
       }
       setIsFormOpen(false);
       setEditingId(null);
       query.update({ create: null });
       toast({ title: editingId ? "Task updated" : "Task created" });
-    } catch (error) { setSaveError(error instanceof Error ? error.message : "Could not save this task. Your changes are still here."); }
+    } catch (error) { setSaveError(editingId ? (error instanceof Error ? error.message : "Could not save this task. Your changes are still here.") : creation.errorMessage(error)); }
     finally { setSaving(false); }
   };
 
@@ -454,14 +483,14 @@ export default function TaskCalendar() {
         newEnd = new Date(newStart.getTime() + 15 * 60000);
     }
     try { await updateTask(task.id, {
-      startAt: newStart.toISOString(),
-      endAt: newEnd.toISOString(),
+      startAt: easternInstant(toLocalInput(newStart)).toISOString(),
+      endAt: easternInstant(toLocalInput(newEnd)).toISOString(),
     }); toast({ title: "Task rescheduled" }); }
     catch (error) { const element = document.getElementById(`task-block-${task.id}`); if (element) { element.style.top = `${minutesFromDayStart(drag.origStart) / 60 * HOUR_PX}px`; element.style.height = `${Math.max(15, (drag.origEnd.getTime() - drag.origStart.getTime()) / 3600000 * HOUR_PX)}px`; } toast({ title: "Task was not rescheduled", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" }); }
   };
 
   function minutesFromDayStart(d: Date): number {
-    return (d.getHours() - DAY_START_HOUR) * 60 + d.getMinutes();
+    return (d.getUTCHours() - DAY_START_HOUR) * 60 + d.getUTCMinutes();
   }
 
   // ---- Renderers ----
@@ -477,7 +506,7 @@ export default function TaskCalendar() {
         backgroundColor: `${entry.color}22`,
         borderLeft: `3px solid ${entry.color}`,
       }}
-      title={entry.title}
+      title={`${entry.title} · ${entry.task?.status ?? (entry.done ? "Done" : "Open")}`}
     >
       <span
         className={cn(
@@ -488,11 +517,12 @@ export default function TaskCalendar() {
         {entry.source === "lead" && "🏷 "}
         {entry.title}
       </span>
+      <span className="block text-[10px]">{entry.task?.status ?? (entry.done ? "Done" : "Open")} · {entry.assigneeName ?? "Unassigned"}</span>
     </button>
   );
 
   const renderMonth = () => {
-    const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+    const first = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), 1));
     const gridStart = startOfWeek(first);
     const days = Array.from({ length: 42 }, (_, i) => addDays(gridStart, i));
     return (
@@ -507,7 +537,7 @@ export default function TaskCalendar() {
         ))}
         {days.map((day) => {
           const dayEntries = entriesOnDay(day);
-          const inMonth = day.getMonth() === cursor.getMonth();
+          const inMonth = day.getUTCMonth() === cursor.getUTCMonth();
           const isToday = sameDay(day, today);
           return (
             <div
@@ -518,7 +548,7 @@ export default function TaskCalendar() {
               )}
               onDoubleClick={() => {
                 const s = new Date(day);
-                s.setHours(9, 0, 0, 0);
+                s.setUTCHours(9, 0, 0, 0);
                 openCreate(s);
               }}
             >
@@ -529,12 +559,12 @@ export default function TaskCalendar() {
                     isToday && "bg-primary text-primary-foreground",
                   )}
                 >
-                  {day.getDate()}
+                  {day.getUTCDate()}
                 </div>
                 <button
                   onClick={() => {
                     const s = new Date(day);
-                    s.setHours(9, 0, 0, 0);
+                    s.setUTCHours(9, 0, 0, 0);
                     openCreate(s);
                   }}
                   aria-label={`Add task on ${toDateInput(day)}`}
@@ -547,9 +577,15 @@ export default function TaskCalendar() {
                 <EntryChip key={entry.id} entry={entry} />
               ))}
               {dayEntries.length > 4 && (
-                <div className="text-[11px] text-muted-foreground px-1">
+                <button
+                  type="button"
+                  aria-label={`Show all ${dayEntries.length} tasks on ${day.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric", year: "numeric" })} in agenda`}
+                  className="min-h-8 w-full rounded px-1 py-1 text-left text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={(event) => { event.stopPropagation(); showDayAgenda(day); }}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                >
                   +{dayEntries.length - 4} more
-                </div>
+                </button>
               )}
             </div>
           );
@@ -581,7 +617,7 @@ export default function TaskCalendar() {
                 )}
               >
                 <div className="text-xs font-medium text-muted-foreground">
-                  {WEEKDAY_LABELS[day.getDay()]}
+                  {WEEKDAY_LABELS[day.getUTCDay()]}
                 </div>
                 <div
                   className={cn(
@@ -589,7 +625,7 @@ export default function TaskCalendar() {
                     isToday && "text-primary",
                   )}
                 >
-                  {day.getDate()}
+                  {day.getUTCDate()}
                 </div>
               </div>
             );
@@ -652,8 +688,8 @@ export default function TaskCalendar() {
                   const offsetY = ev.clientY - rect.top;
                   const mins = Math.floor(offsetY / (HOUR_PX / 60) / 30) * 30;
                   const s = new Date(day);
-                  s.setHours(DAY_START_HOUR, 0, 0, 0);
-                  s.setMinutes(mins);
+                  s.setUTCHours(DAY_START_HOUR, 0, 0, 0);
+                  s.setUTCMinutes(mins);
                   openCreate(s);
                 }}
               >
@@ -665,11 +701,13 @@ export default function TaskCalendar() {
                   />
                 ))}
                 {timed.map((entry) => {
+                  const visibleStart = new Date(Math.max(entry.start.getTime(), day.getTime()));
+                  const visibleEnd = new Date(Math.min(entry.end.getTime(), addDays(day, 1).getTime()));
                   const top =
-                    (minutesFromDayStart(entry.start) / 60) * HOUR_PX;
+                    (minutesFromDayStart(visibleStart) / 60) * HOUR_PX;
                   const durMin = Math.max(
                     15,
-                    (entry.end.getTime() - entry.start.getTime()) / 60000,
+                    (visibleEnd.getTime() - visibleStart.getTime()) / 60000,
                   );
                   const height = (durMin / 60) * HOUR_PX;
                   return (
@@ -678,7 +716,7 @@ export default function TaskCalendar() {
                       id={`task-block-${entry.id}`}
                       role="button"
                       tabIndex={0}
-                      aria-label={`${entry.title}, ${entry.start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}
+                      aria-label={`${entry.title}, ${entry.task?.status ?? "Open"}, ${entry.start.toLocaleTimeString([], { timeZone: "UTC", hour: "numeric", minute: "2-digit" })}`}
                       onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); if (entry.task) openEdit(entry.task); } }}
                       className={cn(
                         "absolute left-0.5 right-0.5 rounded px-1.5 py-0.5 text-[11px] overflow-hidden select-none",
@@ -707,6 +745,7 @@ export default function TaskCalendar() {
                         {entry.source === "lead" && "🏷 "}
                         {entry.title}
                       </div>
+                      <div className="text-[10px]">{entry.task?.status ?? (entry.done ? "Done" : "Open")}</div>
                       {entry.assigneeName && (
                         <div className="text-[10px] text-muted-foreground truncate">
                           {entry.assigneeName}
@@ -738,10 +777,23 @@ export default function TaskCalendar() {
   const renderDay = () => renderTimeGrid([cursor]);
 
   const renderAgenda = () => {
-    const first = view === "month" ? new Date(cursor.getFullYear(), cursor.getMonth(), 1) : view === "week" ? startOfWeek(cursor) : cursor;
-    const last = view === "month" ? new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1) : addDays(first, view === "day" ? 1 : 7);
-    const agenda = entries.filter((entry) => entry.start >= first && entry.start < last).sort((a, b) => a.start.getTime() - b.start.getTime());
-    return <div className="overflow-hidden rounded-lg border bg-white">{agenda.length === 0 ? <div className="p-8 text-center"><CalendarCheck className="mx-auto mb-3 h-6 w-6 text-muted-foreground" /><p className="font-medium">No tasks match this view</p><p className="mt-1 text-sm text-muted-foreground">Change the date or filters, or add a task.</p><Button variant="outline" className="mt-4" onClick={() => openCreate(cursor)}>Add task</Button></div> : agenda.map((entry, index) => <div key={entry.id}>{(index === 0 || !sameDay(entry.start, agenda[index - 1].start)) && <h3 className="border-y bg-muted/40 px-4 py-2 text-xs font-semibold first:border-t-0">{entry.start.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}</h3>}<button type="button" onClick={() => entry.task ? openEdit(entry.task) : entry.leadId && navigate(`/leads/${entry.leadId}`)} className="flex w-full gap-3 px-4 py-4 text-left hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><span className="mt-1 h-3 w-3 shrink-0 rounded-full" style={{ background: entry.color }} /><span className="min-w-0 flex-1"><span className={cn("block text-sm font-medium", entry.done && "line-through text-muted-foreground")}>{entry.title}</span><span className="mt-1 block text-xs text-muted-foreground">{entry.allDay ? "All day" : `${entry.start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}–${entry.end.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`} · {entry.assigneeName ?? (entry.assigneeId ? "Assigned" : "Unassigned")}</span><span className="mt-1 block text-xs text-muted-foreground">{entry.task?.bookingId ? "Installation booking · open schedule to edit" : entry.source === "lead" ? "Lead task · open lead to edit" : entry.task?.status ?? "Open"}</span></span></button></div>)}</div>;
+    const first = view === "month" ? new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), 1)) : view === "week" ? startOfWeek(cursor) : cursor;
+    const last = view === "month" ? new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 1)) : addDays(first, view === "day" ? 1 : 7);
+    const agenda = entries.filter(entry => entry.start < last && (entry.allDay ? startOfDay(entry.end) >= first : entry.end > first)).sort((a, b) => a.start.getTime() - b.start.getTime());
+    const visibleDay = (entry: CalEntry) => new Date(Math.max(entry.start.getTime(), first.getTime()));
+    const shortDate = (value: Date) => value.toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
+    const shortTime = (value: Date) => value.toLocaleTimeString("en-US", { timeZone: "UTC", hour: "numeric", minute: "2-digit" });
+    const range = (entry: CalEntry) => entry.allDay
+      ? sameDay(entry.start, entry.end) ? "All day" : `All day · ${shortDate(entry.start)}–${shortDate(entry.end)}`
+      : sameDay(entry.start, entry.end) ? `${shortTime(entry.start)}–${shortTime(entry.end)}` : `${shortDate(entry.start)} ${shortTime(entry.start)} – ${shortDate(entry.end)} ${shortTime(entry.end)}`;
+    return <div className="overflow-hidden rounded-lg border bg-white">{agenda.length === 0 ? <div className="p-8 text-center"><CalendarCheck className="mx-auto mb-3 h-6 w-6 text-muted-foreground" /><p className="font-medium">No tasks match this view</p><p className="mt-1 text-sm text-muted-foreground">Change the date or filters, or add a task.</p><Button variant="outline" className="mt-4" onClick={() => openCreate(cursor)}>Add task</Button></div> : agenda.map((entry, index) => <div key={entry.id}>
+      {(index === 0 || !sameDay(visibleDay(entry), visibleDay(agenda[index - 1]))) && <h3 className="border-y bg-muted/40 px-4 py-2 text-xs font-semibold first:border-t-0">{visibleDay(entry).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "short", day: "numeric" })}</h3>}
+      <button type="button" onClick={() => entry.task ? openEdit(entry.task) : entry.leadId && navigate(`/leads/${entry.leadId}`)} className="flex w-full gap-3 px-4 py-4 text-left hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><span className="mt-1 h-3 w-3 shrink-0 rounded-full" style={{ background: entry.color }} /><span className="min-w-0 flex-1">
+        <span className={cn("block text-sm font-medium", entry.done && "line-through text-muted-foreground")}>{entry.title}</span>
+        <span className="mt-1 block text-xs text-muted-foreground">{range(entry)} · {entry.assigneeName ?? (entry.assigneeId ? "Assigned" : "Unassigned")}{entry.start < first && " · Continues into this view"}</span>
+        <span className="mt-1 block text-xs text-muted-foreground">{entry.task?.bookingId ? `${entry.task.status} · Installation booking · open schedule to edit` : entry.source === "lead" ? "Lead task · open lead to edit" : entry.task?.status ?? "Open"}</span>
+      </span></button>
+    </div>)}</div>;
   };
 
   const connected = google.status?.connected ?? false;
@@ -751,7 +803,7 @@ export default function TaskCalendar() {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-foreground flex items-center gap-2">
+          <h1 data-training-id="nav-task-calendar" className="text-2xl md:text-3xl font-bold tracking-tight text-foreground flex items-center gap-2">
             Tasks &amp; follow-ups
           </h1>
           <p className="text-muted-foreground mt-1">
@@ -833,7 +885,7 @@ export default function TaskCalendar() {
           <Button variant="outline" onClick={goToday}>
             Today
           </Button>
-          <h2 className="text-lg font-semibold ml-2">{title}</h2>
+          <h2 ref={periodHeading} tabIndex={-1} className="text-lg font-semibold ml-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{title}</h2>
         </div>
 
         {/* Legend */}
@@ -857,6 +909,7 @@ export default function TaskCalendar() {
         </div>
       </div>
 
+      <p className="text-sm text-muted-foreground">All dates and times use Knoxville Eastern time (America/New_York).</p>
       <div className="flex flex-wrap gap-3 rounded-lg border bg-white p-4"><Input type="date" aria-label="Calendar date" value={toDateInput(cursor)} onChange={(event) => setCursorValue(event.target.value)} className="w-44" /><Select value={statusFilter} onValueChange={setStatusFilter}><SelectTrigger aria-label="Filter tasks by status" className="w-44"><SelectValue /></SelectTrigger><SelectContent>{["All", "Open", "Done", "Cancelled"].map((status) => <SelectItem key={status} value={status}>{status === "All" ? "All statuses" : status}</SelectItem>)}</SelectContent></Select><Select value={assigneeFilter} onValueChange={setAssigneeFilter}><SelectTrigger aria-label="Filter tasks by assignee" className="w-48"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="All">All assignees</SelectItem><SelectItem value="none">Unassigned</SelectItem>{salespeople.map((person) => <SelectItem key={person.id} value={person.id}>{person.name}</SelectItem>)}</SelectContent></Select>{(statusFilter !== "All" || assigneeFilter !== "All") && <Button variant="ghost" onClick={() => query.update({ status: null, assignee: null })}>Clear filters</Button>}</div>
       {taskQuery.isLoading ? <p role="status" className="rounded-lg border bg-white p-6 text-sm">Loading tasks…</p> : taskQuery.error ? <div role="alert" className="rounded-lg border bg-white p-6"><p className="text-sm">Tasks could not load. Your records have not changed.</p><Button variant="outline" className="mt-3" onClick={() => void taskQuery.refetch()}>Retry</Button></div> : <><div className={view === "agenda" ? "" : "md:hidden"}>{renderAgenda()}</div>{view !== "agenda" && <div className="hidden md:block">{view === "month" && renderMonth()}{view === "week" && renderWeek()}{view === "day" && renderDay()}</div>}</>}
 
@@ -869,9 +922,10 @@ export default function TaskCalendar() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{editingId ? "Edit Task" : "New Task"}</DialogTitle>
-            <DialogDescription>Set the owner and time for this task or appointment. Dates use your device timezone.</DialogDescription>
+            <DialogDescription>Set the owner and time for this task or appointment. Timed appointments use Knoxville Eastern time (America/New_York); all-day tasks keep their calendar dates.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="space-y-4">
+            <fieldset disabled={saving || creation.locked} className="space-y-4 min-w-0">
             {relatedLabel && <p className="text-sm text-muted-foreground">Linked to {relatedLabel}.</p>}
             {sourceJobId && <Button type="button" variant="outline" onClick={() => { if (unsaved.confirmDiscard()) navigate(`/jobs/${encodeURIComponent(sourceJobId)}`); }}>Open linked job</Button>}
             {sourceLeadId && <Button type="button" variant="outline" onClick={() => { if (unsaved.confirmDiscard()) navigate(`/leads/${encodeURIComponent(sourceLeadId)}`); }}>Open linked lead</Button>}
@@ -956,7 +1010,7 @@ export default function TaskCalendar() {
                   type={form.allDay ? "date" : "datetime-local"}
                   value={form.start}
                   onChange={(e) =>
-                    setForm({ ...form, start: e.target.value })
+                    setForm({ ...form, start: e.target.value, startOccurrence: "" })
                   }
                   required
                 />
@@ -966,12 +1020,14 @@ export default function TaskCalendar() {
                 <Input id="task-field-4"
                   type={form.allDay ? "date" : "datetime-local"}
                   value={form.end}
-                  onChange={(e) => setForm({ ...form, end: e.target.value })}
+                  onChange={(e) => setForm({ ...form, end: e.target.value, endOccurrence: "" })}
                   required
                 />
               </div>
             </div>
             {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
+          {(["start", "end"] as const).map(field => !form.allDay && easternCandidates(form[field]).length > 1 && <div key={field} className="space-y-2"><Label htmlFor={`${field}-occurrence`}>{field === "start" ? "Start" : "End"} repeated Eastern hour</Label><select id={`${field}-occurrence`} className="w-full rounded-md border bg-background px-3 py-2" value={form[`${field}Occurrence`]} onChange={event => setForm(current => ({ ...current, [`${field}Occurrence`]: event.target.value as TimeOccurrence }))}><option value="">Choose an occurrence</option><option value="earlier">First occurrence (before clocks move back)</option><option value="later">Second occurrence (after clocks move back)</option></select></div>)}
+            </fieldset>
             <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-between">
               <div className="flex gap-2">
                 {editingId && (
@@ -1008,7 +1064,7 @@ export default function TaskCalendar() {
                   </>
                 )}
               </div>
-              <div className="flex gap-2"><Button type="button" variant="outline" disabled={saving} onClick={() => closeForm(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Saving…" : editingId ? "Save Changes" : "Add Task"}</Button></div>
+              <div className="flex gap-2"><Button type="button" variant="outline" disabled={saving} onClick={() => closeForm(false)}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? "Saving…" : editingId ? "Save Changes" : creation.locked ? "Retry Same Save" : "Add Task"}</Button></div>
             </DialogFooter>
           </form>
         </DialogContent>
