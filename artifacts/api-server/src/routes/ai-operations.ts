@@ -183,6 +183,8 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
     }
   } else if (hasOpenAI()) {
     fallbackReason = `Daily OpenAI request limit reached (${budget?.limit ?? 100})`;
+  } else {
+    fallbackReason = "OpenAI is not configured for this workspace. This briefing is calculated from saved system records.";
   }
   const byId = new Map(orderedCandidates.map((item) => [item.id, item]));
   const selectedIds = [...new Set(analysis.priorityIds)].filter((id) => byId.has(id));

@@ -18,6 +18,16 @@ function appFor(role: string, actualRole = role) {
 beforeEach(() => { fixture.live = false; fixture.rows = {}; fixture.queries = []; vi.clearAllMocks(); });
 afterEach(() => vi.useRealTimers());
 describe("daily briefing acceptance regressions", () => {
+  it.each(["owner", "sales", "operations"])("explains missing OpenAI configuration without calling a provider for %s", async role => {
+    const response = await request(appFor(role)).post("/ai/operations-brief");
+    expect(response.status).toBe(200);
+    expect(response.body.mode).toBe("fallback");
+    expect(response.body.fallbackReason).toBe("OpenAI is not configured for this workspace. This briefing is calculated from saved system records.");
+    expect(response.body.model).toBeNull();
+    expect(fixture.ai).not.toHaveBeenCalled();
+    expect(fixture.audit).toHaveBeenCalledWith(expect.objectContaining({ status: "fallback" }));
+  });
+
   it("reconciles the actual acceptance example to cents in metrics, finance cards and fallback summary", async () => {
     fixture.rows.invoices = [
       { id: "base", invoiceNumber: "INV-BASE", status: "Sent", total: 4321, balanceAmount: 4321, dueDate: "2099-01-01" },
