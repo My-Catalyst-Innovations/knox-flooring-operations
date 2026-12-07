@@ -106,11 +106,19 @@ const emptyForm = {
 
 type FormState = typeof emptyForm;
 
+// Imported jobs may have no crew or city yet. Radix reserves the empty value
+// for clearing a selection, so it cannot be offered as a SelectItem. Preserve
+// nonblank values verbatim: option cleanup must not rewrite saved job data.
+function usableOptions(values: readonly unknown[]): string[] {
+  return [...new Set(values.filter((value): value is string => typeof value === "string" && value.trim().length > 0))];
+}
+
 export default function Jobs() {
   const { user } = useAuth();
   const { queryState, jobs, salespeople, updateJob, addJob, deleteJob } = useStore();
   const crewQuery = useOperation<Crew[]>("/crews", ["owner", "operations"]);
-  const crews = [...new Set(["Unassigned", ...(crewQuery.data ?? []).filter((crew) => crew.active).map((crew) => crew.name), ...jobs.map((job) => job.crewAssigned)])];
+  const crews = usableOptions(["Unassigned", ...(crewQuery.data ?? []).filter((crew) => crew.active).map((crew) => crew.name), ...jobs.map((job) => job.crewAssigned)]);
+  const cities = usableOptions([...CITIES, ...jobs.map((job) => job.city)]);
   const [search, setSearch] = useUrlState<string>("q", "");
   const [statusFilter, setStatusFilter] = useUrlState<string>("status", "All");
   const [cityFilter, setCityFilter] = useUrlState<string>("city", "All");
@@ -152,7 +160,7 @@ export default function Jobs() {
     const matchesSearch =
       job.customerName.toLowerCase().includes(search.toLowerCase()) ||
       job.jobNumber.toLowerCase().includes(search.toLowerCase()) ||
-      job.city.toLowerCase().includes(search.toLowerCase());
+      (job.city ?? "").toLowerCase().includes(search.toLowerCase());
     const matchesStatus = statusFilter === "All" || job.status === statusFilter;
     const matchesCity = cityFilter === "All" || job.city === cityFilter;
     const matchesCrew = crewFilter === "All" || job.crewAssigned === crewFilter;
@@ -249,7 +257,7 @@ export default function Jobs() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-foreground">Jobs</h1>
+          <h1 data-training-id="nav-jobs" className="text-2xl md:text-3xl font-bold tracking-tight text-foreground">Jobs</h1>
           <p className="text-muted-foreground mt-1">Manage active flooring jobs and pipeline.</p>
         </div>
         <div className="flex flex-wrap gap-2">{user?.role === "owner" && !user.previewRole && <Button variant="outline" asChild><Link href="/active-job-imports">Import active jobs</Link></Button>}<Button onClick={openAdd} data-training-id="jobs-new">
@@ -287,7 +295,7 @@ export default function Jobs() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="All">All Cities</SelectItem>
-            {CITIES.map((c) => (
+            {cities.map((c) => (
               <SelectItem key={c} value={c}>
                 {c}
               </SelectItem>
@@ -460,7 +468,7 @@ export default function Jobs() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {CITIES.map((c) => (
+                    {cities.map((c) => (
                       <SelectItem key={c} value={c}>
                         {c}
                       </SelectItem>

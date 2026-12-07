@@ -305,7 +305,7 @@ export default function Proposals() {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-foreground">Proposals</h1>
+          <h1 data-training-id="nav-proposals" className="text-3xl font-bold tracking-tight text-foreground">Proposals</h1>
           <p className="text-muted-foreground mt-1">
             Send signable quotes, track their status, and convert accepted ones into jobs.
           </p>

@@ -63,6 +63,16 @@ function visibleTrainingTarget(targetId: string) {
   }) ?? null;
 }
 
+function canRestoreTrainingFocus(element: HTMLElement | null): element is HTMLElement {
+  if (!element?.isConnected || element === document.body || element.matches(":disabled") || !element.getClientRects().length) return false;
+  const style = window.getComputedStyle(element);
+  return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse";
+}
+
+function persistentTrainingLauncher() {
+  return Array.from(document.querySelectorAll<HTMLElement>("[data-training-launcher]")).find(canRestoreTrainingFocus) ?? null;
+}
+
 export function DemoCenter() {
   const [location, navigate] = useLocation();
   const { user, switchPersona } = useAuth();
@@ -541,9 +551,12 @@ export function DemoCenter() {
       </DialogContent>
     </Dialog>
 
-    <Dialog open={centerOpen} onOpenChange={(next) => { setCenterOpen(next); if (!next) lastFocusRef.current?.focus(); }}>
+    <Dialog open={centerOpen} onOpenChange={setCenterOpen}>
       <DialogContent className="max-h-[88vh] max-w-4xl overflow-y-auto" onCloseAutoFocus={(event) => {
-        if (lastFocusRef.current?.isConnected) { event.preventDefault(); lastFocusRef.current.focus(); }
+        // The first-use Explore button unmounts with its invitation. Restore to
+        // the current visible launcher when that opener no longer exists.
+        const target = canRestoreTrainingFocus(lastFocusRef.current) ? lastFocusRef.current : persistentTrainingLauncher();
+        if (target) { event.preventDefault(); target.focus(); }
       }}>
         <DialogHeader>
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary"><BookOpen className="h-5 w-5" /></div>

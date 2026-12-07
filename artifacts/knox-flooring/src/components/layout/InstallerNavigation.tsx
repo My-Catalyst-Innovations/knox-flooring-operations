@@ -38,7 +38,7 @@ export function InstallerNavigation() {
           <Button asChild variant="ghost">
             <Link href="/profile">My profile</Link>
           </Button>
-          <Button variant="outline" onClick={() => window.dispatchEvent(new Event("knox:demo-center"))}>
+          <Button data-training-launcher="true" variant="outline" onClick={() => window.dispatchEvent(new Event("knox:demo-center"))}>
             Training
           </Button>
         </div>

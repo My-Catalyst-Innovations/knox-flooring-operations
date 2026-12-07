@@ -23,6 +23,7 @@ describe("training manifest", () => {
       expect(guide.summary.length).toBeGreaterThan(100);
     }
     expect(PAGE_GUIDES.find((guide) => guide.key === "customer-detail")?.route).toBe("/customers/:customerId");
+    expect(PAGE_GUIDES.find((guide) => guide.key === "messages")?.route).toBe("/communications");
     expect(PAGE_GUIDES.find((guide) => guide.key === "phone-warehouse")).toMatchObject({ route: "/inventory/phone", role: ["owner", "operations"], target: "phone-warehouse" });
     expect(PAGE_GUIDES.find((guide) => guide.key === "pipeline")?.summary).toContain("Sales, Preparation, Installation, and Closeout");
     expect(findTrainingStep("executive-pipeline")?.step.narration).toContain("installation and closeout");

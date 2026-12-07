@@ -257,7 +257,7 @@ export default function Estimator() {
           <p className="mb-1 text-xs font-semibold uppercase tracking-widest text-primary">
             Sales workspace
           </p>
-          <h1 className="text-3xl font-semibold">Estimates</h1>
+          <h1 data-training-id="nav-ai-quote-copilot" className="text-3xl font-semibold">Estimates</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             Measure the work. Select the right product. Review every number.
           </p>

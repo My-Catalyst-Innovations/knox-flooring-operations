@@ -37,9 +37,25 @@ No provider credentials or production data are part of this change. No runtime d
 
 The release suite covers authentication, concurrent updates, request replay, audit-write rollback, two-company/session separation, inventory cost conservation and backup restoration. Local provider transports remain synthetic where explicitly identified. Physical phone acceptance comes from the tester's separately recorded iPhone results, not browser emulation.
 
+## Follow-up from actual practice retesting
+
+The repaired `654bf85` release was subsequently exercised through actual owner and independent-role sessions on the existing temporary HTTPS practice environment. Shared revision 913 records **161 Pass, 45 Fail and 55 Blocked**. Fourteen originally failed cases have now passed their complete canonical checks: LED-02/05/09/10, CUS-04, EST-10, PRO-02/03/10/12, SCH-08/09, SET-04 and SEC-01. Each case retains its earlier observations and identifies the temporary practice release. Azure production and provider acceptance are not implied. Daniel's successful physical iPhone scanning remains recorded separately as INV-13.
+
+This follow-up repairs additional defects discovered in those actual retests:
+
+- Jobs tolerates empty imported crew/city values in dropdown options without rewriting saved assignments.
+- Calendar month overflow opens the full selected-day agenda, retaining filters and a browser Back path.
+- Closing first-use Training restores keyboard focus to the persistent visible launcher.
+- Messages Page Guide uses the actual communications route; page headings provide visible guide targets when desktop navigation is hidden.
+- Daily briefing balances, finance explanations and AI inputs retain cents. The actual $4,338.37 fixture previously displayed $4,338.
+
+The release requires no additional migration beyond 0033. Operator packaging uses a new guarded artifact directory and reuses the current repair database and credentials by reference. The previous 654bf85 package remains available for rollback against that same database. Do not restore the original phone backup over newer acceptance work.
+
+The current API/UI typechecks pass. The unrelated `knox-ad` package fails the repository-wide typecheck with pre-existing DOM/motion typings; it is outside the deployed application and the scoped Linux release checks. A Windows-sandbox API-suite attempt was denied loopback access; that evidence is retained separately from the successful permitted execution. Follow-up acceptance results must be recorded only after its identified build is deployed and retested.
+
 ## Remaining acceptance
 
-The shared run still has 147 Pass, 59 Fail and 55 Blocked after recording repair evidence through revision 893. Those are end-to-end acceptance cases, not unit-test counts. Do not promote a case to Pass until all of its required checks have been executed on the identified environment.
+The initial repair baseline had 147 Pass, 59 Fail and 55 Blocked. The current practice retest results are listed above; they are end-to-end acceptance cases, not unit-test counts. Do not promote a case to Pass until all of its required checks have been executed on the identified environment.
 
 - Recheck every repaired original case on the deployed candidate with applicable independent roles, mobile controls, failure recovery and preserved evidence.
 - Preserve the existing sandbox partial-payment fixture. The timestamp defect is a verified source issue, not a proven explanation for the original missing payment import. Payment history, credits, refunds, voids and deletions require separate provider verification and remaining implementation where absent.

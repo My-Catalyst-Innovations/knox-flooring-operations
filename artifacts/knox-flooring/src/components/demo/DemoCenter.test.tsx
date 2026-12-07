@@ -93,6 +93,32 @@ describe("DemoCenter", () => {
     expect(mocks.api.mock.calls.some(([path]) => String(path).endsWith("/start"))).toBe(false);
   });
 
+  it.each(["Escape", "Close"])("returns first-use Explore Training focus to the persistent launcher after %s", async closeAction => {
+    mocks.api.mockResolvedValue({ ...status(), preferences: { ...preferences, welcomeDismissed: false } });
+    mockTrainingGeometry(element => element.dataset.trainingLauncher === "true");
+    render(<><button data-training-launcher="true" style={{ display: "none" }}>Hidden desktop training</button><button data-training-launcher="true">Training</button><DemoCenter /></>);
+    const invitation = await screen.findByRole("button", { name: "Explore Training" });
+    invitation.focus(); fireEvent.click(invitation);
+    const center = await screen.findByRole("dialog", { name: "Training Center" });
+    await waitFor(() => expect(invitation).not.toBeInTheDocument());
+    if (closeAction === "Escape") fireEvent.keyDown(center, { key: "Escape" });
+    else fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Training Center" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Training" })).toHaveFocus());
+    expect(mocks.api.mock.calls.some(([path]) => String(path).endsWith("/start"))).toBe(false);
+  });
+
+  it("preserves the exact persistent launcher for an explicitly opened Training Center", async () => {
+    installApi(); mockTrainingGeometry(element => element.dataset.trainingLauncher === "true");
+    render(<><button data-training-launcher="true">Other training entry</button><button data-training-launcher="true" onClick={() => window.dispatchEvent(new Event("knox:demo-center"))}>Open Training Center</button><DemoCenter /></>);
+    await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    const launcher = screen.getByRole("button", { name: "Open Training Center" });
+    launcher.focus(); fireEvent.click(launcher);
+    const center = await screen.findByRole("dialog", { name: "Training Center" });
+    fireEvent.keyDown(center, { key: "Escape" });
+    await waitFor(() => expect(launcher).toHaveFocus());
+  });
+
   it("opens from the persistent Training control and completes an informational step", async () => {
     installApi();
     render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
@@ -480,7 +506,7 @@ describe("DemoCenter", () => {
     panel.scrollTop = 250;
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     const nextPanel = await screen.findByRole("dialog", { name: "Next step heading" });
-    expect(nextPanel.scrollTop).toBe(0);
+    await waitFor(() => expect(nextPanel.scrollTop).toBe(0));
   });
 
 });

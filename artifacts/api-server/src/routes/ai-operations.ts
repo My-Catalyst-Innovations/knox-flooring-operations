@@ -1,4 +1,4 @@
-import { easternBusinessDate, isActiveJob, isOverdueInvoice, isMaterialException, materialExceptionCount } from "@workspace/domain";
+import { easternBusinessDate, isActiveJob, isOverdueInvoice, isMaterialException, materialExceptionCount, invoiceSubtotal } from "@workspace/domain";
 import { randomUUID } from "node:crypto";
 import { Router, type IRouter } from "express";
 import { aiRequestAuditsTable, db, invoicesTable, jobsTable, leadsTable, materialsTable, proposalsTable, tasksTable } from "@workspace/db";
@@ -42,6 +42,7 @@ const briefingSchema = {
 };
 
 const urgencyWeight = { critical: 0, high: 1, normal: 2 } as const;
+const formatMoney = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format;
 
 router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"), async (req, res) => {
   const started = Date.now();
@@ -72,7 +73,7 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
       function: "Finance",
       urgency: overdue ? "critical" : "high",
       title: `${overdue ? "Collect overdue" : "Review open"} invoice ${invoice.invoiceNumber}`,
-      reason: `$${Math.round(balance).toLocaleString()} remains open${invoice.dueDate ? `; due ${invoice.dueDate}` : ""}.`,
+      reason: `${formatMoney(balance)} remains open${invoice.dueDate ? `; due ${invoice.dueDate}` : ""}.`,
       nextAction: overdue ? "Confirm the payment contact and record the next collection step." : "Confirm delivery, approval, and expected payment date.",
       href: "/invoices",
     });
@@ -84,7 +85,7 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
       function: "Sales",
       urgency: lead.followUpDate < today ? "high" : "normal",
       title: `Follow up on ${lead.flooringInterest} opportunity`,
-      reason: `${lead.stage} lead in ${lead.city || "the service area"}; approximately $${Math.round(lead.estimatedValue).toLocaleString()} potential value.`,
+      reason: `${lead.stage} lead in ${lead.city || "the service area"}; approximately ${formatMoney(lead.estimatedValue)} potential value.`,
       nextAction: "Open the lead, make contact, and schedule the next measurable commitment.",
       href: `/leads/${lead.id}`,
     });
@@ -133,7 +134,9 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
     ...(salesAccess ? { openLeads: leads.filter((lead) => !["Won", "Lost"].includes(lead.stage)).length } : {}),
     activeJobs: jobs.filter(isActiveJob).length,
     ...(ownerAccess ? {
-      openInvoiceBalance: Math.round(invoices.reduce((sum, invoice) => sum + (nonCollectibleStatuses.has(invoice.status) ? 0 : Math.max(0, invoice.balanceAmount)), 0)),
+      // Reuse the invoice cent accumulator so partial payments and small balances
+      // reconcile exactly; neither whole-dollar rounding nor floating sums apply.
+      openInvoiceBalance: invoiceSubtotal(invoices.filter(invoice => !nonCollectibleStatuses.has(invoice.status)).map(invoice => ({ quantity: 1, unitPrice: Math.max(0, invoice.balanceAmount) }))),
       overdueInvoices: invoices.filter((invoice) => isOverdueInvoice(invoice, today)).length,
     } : {}),
     materialExceptions: materialExceptionCount(jobs, materials, today),
@@ -141,7 +144,7 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
   };
   const fallback: BriefingAI = {
     executiveSummary: ownerAccess
-      ? `${metrics.openLeads} open leads, ${metrics.activeJobs} active jobs, and $${metrics.openInvoiceBalance!.toLocaleString()} in open invoicing require a coordinated sales, operations, and finance rhythm.`
+      ? `${metrics.openLeads} open leads, ${metrics.activeJobs} active jobs, and ${formatMoney(metrics.openInvoiceBalance!)} in open invoicing require a coordinated sales, operations, and finance rhythm.`
       : salesAccess
         ? `${metrics.openLeads} open leads and ${metrics.proposalsAwaitingDecision} proposals awaiting a decision need clear sales follow-ups and operational handoffs.`
         : `${metrics.activeJobs} active jobs and ${metrics.materialExceptions} material exceptions need coordinated scheduling and installation follow-through.`,

@@ -210,7 +210,7 @@ export default function Pipeline() {
     <DataBoundary query={queryState.jobs} name="jobs">
       <div className="space-y-5">
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">Job workflow</h1>
+          <h1 data-training-id="nav-pipeline" className="text-2xl font-semibold tracking-tight">Job workflow</h1>
           <div className="flex flex-wrap items-center gap-2">
             <Input className="w-60 max-w-full" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search workflow" placeholder="Search customer, job number, city" />
             <div role="group" aria-label="Workflow view" className="flex gap-1">

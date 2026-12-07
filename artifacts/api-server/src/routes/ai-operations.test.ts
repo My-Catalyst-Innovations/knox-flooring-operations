@@ -18,6 +18,51 @@ function appFor(role: string, actualRole = role) {
 beforeEach(() => { fixture.live = false; fixture.rows = {}; fixture.queries = []; vi.clearAllMocks(); });
 afterEach(() => vi.useRealTimers());
 describe("daily briefing acceptance regressions", () => {
+  it("reconciles the actual acceptance example to cents in metrics, finance cards and fallback summary", async () => {
+    fixture.rows.invoices = [
+      { id: "base", invoiceNumber: "INV-BASE", status: "Sent", total: 4321, balanceAmount: 4321, dueDate: "2099-01-01" },
+      { id: "cents", invoiceNumber: "INV-CENTS", status: "Overdue", total: 17.37, balanceAmount: 17.37, dueDate: "2020-01-01" },
+    ];
+    const response = await request(appFor("owner")).post("/ai/operations-brief");
+    expect(response.status).toBe(200);
+    expect(response.body.metrics.openInvoiceBalance).toBe(4338.37);
+    expect(response.body.executiveSummary).toContain("$4,338.37");
+    expect(response.body.priorities.find((row: { id: string }) => row.id === "invoice:cents").reason).toContain("$17.37 remains open");
+    expect(response.body.priorities.find((row: { id: string }) => row.id === "invoice:base").reason).toContain("$4,321.00 remains open");
+  });
+
+  it("sums remaining partial balances in integer cents and excludes drafts, credits and settled amounts", async () => {
+    fixture.rows.invoices = [
+      { id: "partial", invoiceNumber: "INV-PARTIAL", status: "Partial", total: 100, paidAmount: 87.63, balanceAmount: 12.37, dueDate: "2020-01-01" },
+      { id: "small-one", invoiceNumber: "INV-DIME", status: "Sent", total: 0.1, balanceAmount: 0.1 },
+      { id: "small-two", invoiceNumber: "INV-TWENTY", status: "Sent", total: 0.2, balanceAmount: 0.2 },
+      { id: "overpaid", invoiceNumber: "INV-OVERPAID", status: "Sent", total: 100, balanceAmount: -0.75 },
+      ...["Draft", "Paid", "Refunded", "Credited", "Voided"].map(status => ({ id: status, invoiceNumber: status, status, total: 999.99, balanceAmount: 999.99 })),
+    ];
+    const response = await request(appFor("owner")).post("/ai/operations-brief");
+    expect(response.status).toBe(200);
+    expect(response.body.metrics.openInvoiceBalance).toBe(12.67);
+    expect(response.body.executiveSummary).toContain("$12.67");
+    expect(response.body.priorities.map((row: { id: string }) => row.id)).toEqual(["invoice:partial", "invoice:small-one", "invoice:small-two"]);
+    expect(response.body.priorities[0].reason).toContain("$12.37 remains open");
+    expect(response.body.priorities[1].reason).toContain("$0.10 remains open");
+    expect(response.body.priorities[2].reason).toContain("$0.20 remains open");
+  });
+
+  it("passes exact amounts to the AI context and never lets narrative output replace the metric", async () => {
+    fixture.live = true;
+    fixture.rows.invoices = [{ id: "partial", invoiceNumber: "INV-PARTIAL", status: "Partial", total: 100, balanceAmount: 17.37 }];
+    fixture.rows.leads = [{ id: "l1", stage: "New", city: "Knoxville", flooringInterest: "Tile", followUpDate: "2020-01-01", estimatedValue: 25.09 }];
+    fixture.ai.mockResolvedValue({ value: { executiveSummary: "Review collections", priorityIds: ["invoice:partial"], handoffs: [], opportunities: [], risks: [], confidence: "high" }, model: "controlled-provider", usage: { inputTokens: 1, outputTokens: 1 } });
+    const response = await request(appFor("owner")).post("/ai/operations-brief");
+    expect(response.status).toBe(200);
+    expect(response.body.metrics.openInvoiceBalance).toBe(17.37);
+    const input = fixture.ai.mock.calls[0][0].input;
+    expect(input.metrics.openInvoiceBalance).toBe(17.37);
+    expect(input.candidates.find((row: { id: string }) => row.id === "invoice:partial").reason).toContain("$17.37");
+    expect(input.candidates.find((row: { id: string }) => row.id === "lead:l1").reason).toContain("$25.09");
+  });
+
   it("uses Eastern today, excludes invoiced jobs and includes delayed job-only risks", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-30T02:00:00Z")); // Nov 29 in Knoxville

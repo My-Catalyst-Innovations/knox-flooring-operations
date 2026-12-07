@@ -160,6 +160,20 @@ export default function TaskCalendar() {
   const [statusFilter, setStatusFilter] = useUrlState<string>("status", "All");
   const [assigneeFilter, setAssigneeFilter] = useUrlState<string>("assignee", "All");
   const query = useQueryControls();
+  const periodHeading = useRef<HTMLHeadingElement>(null);
+  const pendingAgendaFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (view === "agenda" && pendingAgendaFocus.current === cursorValue) {
+      pendingAgendaFocus.current = null;
+      periodHeading.current?.focus();
+    }
+  }, [view, cursorValue]);
+  const showDayAgenda = (day: Date) => {
+    const date = toDateInput(day);
+    pendingAgendaFocus.current = date;
+    // Update date and view together, retaining filters; Back returns to the month.
+    query.update({ date, view: "agenda" }, false);
+  };
   const [saving, setSaving] = useState(false);
   const creation = useCreationAttempt<Parameters<typeof addTask>[0]>();
   const [saveError, setSaveError] = useState("");
@@ -563,9 +577,15 @@ export default function TaskCalendar() {
                 <EntryChip key={entry.id} entry={entry} />
               ))}
               {dayEntries.length > 4 && (
-                <div className="text-[11px] text-muted-foreground px-1">
+                <button
+                  type="button"
+                  aria-label={`Show all ${dayEntries.length} tasks on ${day.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric", year: "numeric" })} in agenda`}
+                  className="min-h-8 w-full rounded px-1 py-1 text-left text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={(event) => { event.stopPropagation(); showDayAgenda(day); }}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                >
                   +{dayEntries.length - 4} more
-                </div>
+                </button>
               )}
             </div>
           );
@@ -783,7 +803,7 @@ export default function TaskCalendar() {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-foreground flex items-center gap-2">
+          <h1 data-training-id="nav-task-calendar" className="text-2xl md:text-3xl font-bold tracking-tight text-foreground flex items-center gap-2">
             Tasks &amp; follow-ups
           </h1>
           <p className="text-muted-foreground mt-1">
@@ -865,7 +885,7 @@ export default function TaskCalendar() {
           <Button variant="outline" onClick={goToday}>
             Today
           </Button>
-          <h2 className="text-lg font-semibold ml-2">{title}</h2>
+          <h2 ref={periodHeading} tabIndex={-1} className="text-lg font-semibold ml-2 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{title}</h2>
         </div>
 
         {/* Legend */}
