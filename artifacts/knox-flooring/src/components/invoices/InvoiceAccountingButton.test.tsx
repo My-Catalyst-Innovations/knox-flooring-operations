@@ -25,6 +25,15 @@ it("shows saved failure details and provider link without claiming approval comp
   expect(screen.getByRole("link", { name: "Open invoice in QuickBooks sandbox" })).toHaveAttribute("href", state.data.providerUrl);
   expect(screen.getByText("create invoice · failed")).toBeVisible();
 });
+it("shows recorded payment date and reference and flags unresolved provider outcomes", () => {
+  state.data.paymentReview = "QuickBooks reports a credit requiring review.";
+  state.data.payment = { paidAmount: 100, balanceAmount: 582.31, paidAt: "2026-12-01", reference: "RUN-PARTIAL" };
+  open();
+  expect(screen.getByRole("alert")).toHaveTextContent(state.data.paymentReview);
+  for (const value of ["$100.00", "$582.31", "2026-12-01", "RUN-PARTIAL"]) {
+    expect(screen.getByText(value, { exact: true })).toBeVisible();
+  }
+});
 it("refreshes a processing request without offering duplicate approval", () => {
   vi.useFakeTimers(); state.data.queue[0].status = "processing"; open();
   expect(screen.getByRole("status")).toHaveTextContent("awaiting processing");

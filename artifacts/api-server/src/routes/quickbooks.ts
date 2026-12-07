@@ -313,6 +313,9 @@ router.get("/quickbooks/invoices/:id/accounting", requireOwner, domainRoute(asyn
     environment: company?.environment ?? null, connected: company?.status === "connected", realmId: company?.realmId ?? null,
     providerUrl: providerId ? `https://${company?.environment === "sandbox" ? "sandbox.qbo" : "qbo"}.intuit.com/app/invoice?txnId=${providerId}` : null,
     lastSyncedAt: mapping?.lastSyncedAt ?? null,
+    paymentReview: providerId ? mapping?.lastError ?? null : null,
+    payment: providerId ? { paidAmount: source.paidAmount, balanceAmount: source.balanceAmount, paidAt: source.paidAt,
+      reference: source.paymentReference || null } : null,
     queue: rows.filter(row => !row.payload.demoSimulation).map(({ id, status, action, lastError, warnings, updatedAt }) => ({ id, status, action, lastError, warnings, updatedAt })),
   });
 }));
