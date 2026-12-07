@@ -32,6 +32,14 @@ it("lists tracked field differences without exposing provider version values", (
   expect(screen.getByText("Changed fields: start time, end time.")).toBeVisible();
   expect(screen.queryByText("remote-version")).not.toBeInTheDocument();
 });
+it.each(["unavailable", "different"])("explains why cancellation with %s content evidence stays held", (contentComparison) => {
+  const row = fixture(); row.local.status = "Cancelled";
+  row.diagnostics = { classification: "provider_version_changed", changedFields: [], changedVersionFields: ["etag"], contentComparison, previousPresent: true, remotePresent: true };
+  state.rows = [row]; render(<OutlookChangeReviews />);
+  expect(screen.getByText(contentComparison === "unavailable" ? /Complete event content was not verified/ : /Event content outside the tracked schedule changed/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Keep app schedule" })).toBeDisabled();
+  expect(state.operation).not.toHaveBeenCalled();
+});
 
 it("requires a note and submits the displayed booking/review versions", async () => {
   state.rows = [fixture()]; state.operation.mockResolvedValue({ resolved: true });

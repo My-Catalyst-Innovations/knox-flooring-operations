@@ -333,6 +333,18 @@ describe("Outlook Graph appointments", () => {
   const reviewedEvent = { id: "event-id", "@odata.etag": 'W/"current"', changeKey: "current", subject: "Installation JOB-123",
     start: { dateTime: "2026-11-02T13:00:00.0000000", timeZone: "UTC" }, end: { dateTime: "2026-11-02T16:00:00.0000000", timeZone: "UTC" },
     isCancelled: false, isAllDay: false, type: "singleInstance" };
+  it("selects complete deletion evidence but returns only a hash of private event content", async () => {
+    const full = { ...reviewedEvent, body: { contentType: "text", content: "PRIVATE-CONTENT" }, attendees: [], location: {}, locations: [], categories: [],
+      showAs: "busy", sensitivity: "normal", importance: "normal", isReminderOn: false, reminderMinutesBeforeStart: 15, responseRequested: true, allowNewTimeProposals: true, hideAttendees: false,
+      isOrganizer: true, organizer: { emailAddress: { address: "owner@example.invalid" } }, responseStatus: { response: "organizer" }, isDraft: false, hasAttachments: false, isOnlineMeeting: false, recurrence: null };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json(full));
+    const snapshot = await outlookGraph("access", fetchMock).readInstallation(calendarId, "event-id");
+    const selected = new URL(String(fetchMock.mock.calls[0][0])).searchParams.get("$select")!.split(",");
+    expect(selected).toEqual(expect.arrayContaining(["body", "attendees", "locations", "categories", "hasAttachments", "isOnlineMeeting", "recurrence"]));
+    expect(snapshot?.contentFingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(snapshot).not.toHaveProperty("body"); expect(snapshot).not.toHaveProperty("attendees");
+    expect(JSON.stringify(snapshot)).not.toContain("PRIVATE-CONTENT");
+  });
   it("uses UTC immutable snapshots and conditional writes, preserving a concurrent-edit rejection", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(reviewedEvent)).mockResolvedValueOnce(Response.json(reviewedEvent))
       .mockResolvedValueOnce(new Response(null, { status: 412 })).mockResolvedValueOnce(new Response(null, { status: 204 }));

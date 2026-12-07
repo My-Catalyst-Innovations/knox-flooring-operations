@@ -1,12 +1,41 @@
 import { z } from "zod";
+import { createHash } from "node:crypto";
 import { DomainError } from "./operations-rules";
 
 const utcDateTime = z.object({ dateTime: z.string(), timeZone: z.literal("UTC") });
+// Only a complete ordinary appointment can establish automatic deletion
+// evidence. Attachments/online meetings require an explicit owner review because
+// their full contents are not read here. Never persist raw body/attendee data.
+const eventContent = z.object({
+  body: z.object({ contentType: z.enum(["text", "html"]), content: z.string() }),
+  attendees: z.array(z.record(z.string(), z.unknown())),
+  location: z.record(z.string(), z.unknown()),
+  locations: z.array(z.record(z.string(), z.unknown())),
+  categories: z.array(z.string()), showAs: z.string(), sensitivity: z.string(), importance: z.string(),
+  isReminderOn: z.boolean(), reminderMinutesBeforeStart: z.number().int(),
+  responseRequested: z.boolean(), allowNewTimeProposals: z.boolean(), hideAttendees: z.boolean(),
+  isOrganizer: z.boolean(), organizer: z.record(z.string(), z.unknown()), responseStatus: z.record(z.string(), z.unknown()),
+  isDraft: z.literal(false), hasAttachments: z.literal(false), isOnlineMeeting: z.literal(false), recurrence: z.null(),
+});
+export const outlookSnapshotSelection = "id,changeKey,subject,start,end,isCancelled,isAllDay,type," + Object.keys(eventContent.shape).join(",");
+function canonicalContent(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalContent);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => [key, canonicalContent(item)]));
+  return value;
+}
+function contentFingerprint(value: unknown) {
+  const parsed = eventContent.safeParse(value);
+  return parsed.success ? createHash("sha256").update(JSON.stringify([1, canonicalContent(parsed.data)])).digest("hex") : undefined;
+}
 export const outlookEventSnapshotSchema = z.object({
   id: z.string().min(1), "@odata.etag": z.string().min(1), changeKey: z.string().min(1), subject: z.string(),
   start: utcDateTime, end: utcDateTime, isCancelled: z.boolean(), isAllDay: z.boolean(), type: z.string(),
-}).transform((event) => ({ id: event.id, etag: event["@odata.etag"], changeKey: event.changeKey, subject: event.subject,
-  startAt: graphUtc(event.start.dateTime), endAt: graphUtc(event.end.dateTime), isCancelled: event.isCancelled, isAllDay: event.isAllDay, type: event.type }));
+}).passthrough().transform((event) => {
+  const fingerprint = contentFingerprint(event);
+  return { id: event.id, etag: event["@odata.etag"], changeKey: event.changeKey, subject: event.subject,
+    startAt: graphUtc(event.start.dateTime), endAt: graphUtc(event.end.dateTime), isCancelled: event.isCancelled, isAllDay: event.isAllDay, type: event.type,
+    ...(fingerprint ? { contentFingerprint: fingerprint } : {}) };
+});
 
 export type OutlookEventSnapshot = z.output<typeof outlookEventSnapshotSchema>;
 export type OutlookReviewKind = "edited" | "deleted" | "unverified";
@@ -34,6 +63,7 @@ export function outlookReviewDiagnostics(previous: OutlookEventSnapshot | null, 
   return {
     classification: !remote ? "event_missing" : !previous ? "baseline_missing" : changedFields.length ? "tracked_fields_changed" : changedVersionFields.length ? "provider_version_changed" : "unchanged",
     changedFields, changedVersionFields,
+    contentComparison: !previous?.contentFingerprint || !remote?.contentFingerprint ? "unavailable" : previous.contentFingerprint === remote.contentFingerprint ? "same" : "different",
     // No tokens, raw version values, subject text or customer details in audits.
     previousPresent: previous !== null, remotePresent: remote !== null,
   };
@@ -45,10 +75,19 @@ export function matchesLocalOutlookSchedule(remote: OutlookEventSnapshot, local:
 }
 
 export function detectOutlookReview(previous: OutlookEventSnapshot | null, remote: OutlookEventSnapshot | null,
-  local: { jobNumber: string; startAt: string; endAt: string }): OutlookReviewKind | null {
+  local: { jobNumber: string; startAt: string; endAt: string; status?: string }): OutlookReviewKind | null {
   if (!remote) return "deleted";
-  if (!previous) return matchesLocalOutlookSchedule(remote, local) ? null : "unverified";
-  return sameOutlookVersion(previous, remote) ? null : "edited";
+  const cancelling = local.status === "Cancelled";
+  if (!previous) return !cancelling && matchesLocalOutlookSchedule(remote, local) ? null : "unverified";
+  const tracked = ["id", "subject", "startAt", "endAt", "isCancelled", "isAllDay", "type"] as const;
+  if (tracked.some(field => previous[field] !== remote[field])) return "edited";
+  if (cancelling) {
+    if (!previous.contentFingerprint || !remote.contentFingerprint) return "unverified";
+    if (previous.contentFingerprint !== remote.contentFingerprint) return "edited";
+  }
+  // A schedule-only PATCH preserves untracked content. The fresh remote eTag
+  // still guards the actual write; a 412 continues to require owner review.
+  return null;
 }
 
 export function acceptedOutlookSchedule(remote: OutlookEventSnapshot | null) {

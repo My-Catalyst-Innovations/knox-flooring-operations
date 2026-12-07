@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { check, index, integer, jsonb, pgTable, text } from "drizzle-orm/pg-core";
 import { crewBookingsTable } from "./operations";
 
-export type OutlookEventSnapshot = { id: string; etag: string; changeKey: string; subject: string; startAt: string; endAt: string; isCancelled: boolean; isAllDay: boolean; type: string };
+export type OutlookEventSnapshot = { id: string; etag: string; changeKey: string; subject: string; startAt: string; endAt: string; isCancelled: boolean; isAllDay: boolean; type: string; contentFingerprint?: string };
 
 export const outlookCalendarConnectionTable = pgTable(
   "outlook_calendar_connection",
