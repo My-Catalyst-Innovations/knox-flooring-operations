@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Proposal } from "@/lib/types";
+import { CompanyOfficeAddress } from "@/components/layout/CompanyOfficeAddress";
 
 export type ProposalPrintCompany = {
   companyName: string;
@@ -7,6 +8,7 @@ export type ProposalPrintCompany = {
   phone?: string;
   email?: string;
   website?: string;
+  address?: string;
 };
 
 // Only explicitly listed customer-document fields are rendered. Never clone the
@@ -22,6 +24,7 @@ export function ProposalPrintDocument({ proposal, company }: { proposal: Proposa
       <div className="company">
         {logo && <img className="company-logo" src={logo} alt={`${company.companyName} logo`} />}
         <div className="company-name">{company.companyName || "Your company"}</div>
+        <CompanyOfficeAddress address={company.address} />
         {company.phone && <div>{company.phone}</div>}
         {company.email && <div>{company.email}</div>}
         {company.website && <div>{company.website}</div>}

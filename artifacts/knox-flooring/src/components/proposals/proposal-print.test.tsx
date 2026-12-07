@@ -13,6 +13,18 @@ const quote = {
 const company = { companyName: "Fictional Flooring", companyLogoUrl: "https://example.invalid/logo.png", phone: "865-555-0101" };
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); document.body.innerHTML = ""; });
 
+it("includes the current office address in isolated proposal print, escaped with line wrapping, and omits blank addresses", () => {
+  const address = 'Office <img src=x onerror="alert(1)">\nSuite 2, Knoxville';
+  const html = proposalPrintHtml(quote, { ...company, companyLogoUrl: null, address });
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const office = parsed.querySelector('[aria-label="Company office address"]');
+  expect(office?.textContent).toBe(address);
+  expect(office?.getAttribute("style")).toContain("white-space:pre-line");
+  expect(office?.getAttribute("style")).toContain("overflow-wrap:anywhere");
+  expect(parsed.querySelector("img,script")).toBeNull();
+  expect(proposalPrintHtml(quote, { ...company, address: "  " })).not.toContain('aria-label="Company office address"');
+});
+
 it("renders only explicit selected customer fields and preserves stored totals without leaking private snapshot data", () => {
   const before = JSON.stringify(quote);
   document.body.textContent = "UNRELATED-CUSTOMER $999,999.00";

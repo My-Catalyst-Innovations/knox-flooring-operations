@@ -1,4 +1,5 @@
 import { PublicLoadError } from "@/components/layout/PublicLoadError";
+import { CompanyOfficeAddress } from "@/components/layout/CompanyOfficeAddress";
 import { SellingQuoteLines } from "@/components/jobs/SellingQuoteLines";
 import { useEffect } from "react";
 import { usePublicQuoteResponse } from "@/hooks/use-public-quote-response";
@@ -340,6 +341,7 @@ export default function PublicQuote() {
               Reach out to {quote.company.companyName} anytime.
             </p>
             <div className="space-y-2 text-sm">
+              <CompanyOfficeAddress address={quote.company.address} />
               {quote.company.phone && (
                 <ContactRow
                   icon={<Phone className="w-4 h-4" />}
