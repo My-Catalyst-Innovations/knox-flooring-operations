@@ -4,6 +4,14 @@
 
 @custom-variant dark (&:is(.dark *));
 
+@media (max-width: 639px) {
+  /* Mobile lessons scroll targets to the top. Leave the 4rem sticky header
+     and a 1rem gutter clear so the highlighted control still receives taps. */
+  [data-training-id] {
+    scroll-margin-top: 5rem;
+  }
+}
+
 @theme inline {
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
