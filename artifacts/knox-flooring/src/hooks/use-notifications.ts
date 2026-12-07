@@ -1,32 +1,53 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useStore } from "@/hooks/use-store";
+import { useAuth } from "@/contexts/auth";
 import {
   buildNotifications,
   type AppNotification,
 } from "@/lib/notifications";
 
-const READ_KEY = "knox.notifications.read.v1";
-const CLEARED_KEY = "knox.notifications.cleared.v1";
-
-function loadIds(key: string): Set<string> {
-  if (typeof window === "undefined") return new Set();
+function loadIds(key: string | null): Set<string> {
+  if (!key || typeof window === "undefined") return new Set();
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed as string[]) : new Set();
+    return Array.isArray(parsed) ? new Set(parsed.filter((id): id is string => typeof id === "string")) : new Set();
   } catch {
     return new Set();
   }
 }
 
-function saveIds(key: string, ids: Set<string>) {
-  if (typeof window === "undefined") return;
+function saveIds(key: string | null, ids: Set<string>) {
+  if (!key || typeof window === "undefined") return;
   try {
     window.localStorage.setItem(key, JSON.stringify(Array.from(ids)));
   } catch {
     /* storage unavailable — read-state simply won't persist */
   }
+}
+
+function useSavedNotificationIds(key: string | null) {
+  const [state, setState] = useState(() => ({ key, ids: loadIds(key) }));
+  // Read the new account's state immediately: an effect alone would briefly
+  // render the previous account's dismissals after an in-place session change.
+  const ids = useMemo(() => state.key === key ? state.ids : loadIds(key), [key, state]);
+  useEffect(() => {
+    const reload = () => setState({ key, ids: loadIds(key) });
+    const onStorage = (event: StorageEvent) => { if (event.key === key || event.key === null) reload(); };
+    reload();
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [key]);
+  const add = useCallback((additions: string[]) => {
+    if (!key) return;
+    setState((previous) => {
+      const next = new Set([...loadIds(key), ...(previous.key === key ? previous.ids : []), ...additions]);
+      saveIds(key, next);
+      return { key, ids: next };
+    });
+  }, [key]);
+  return [ids, add] as const;
 }
 
 export interface VisibleNotification extends AppNotification {
@@ -35,14 +56,15 @@ export interface VisibleNotification extends AppNotification {
 
 export function useNotifications() {
   const { leads, invoices, jobs, materials } = useStore();
-  const [readIds, setReadIds] = useState<Set<string>>(() => loadIds(READ_KEY));
-  const [clearedIds, setClearedIds] = useState<Set<string>>(() =>
-    loadIds(CLEARED_KEY),
-  );
+  const { user } = useAuth();
+  const scope = user ? JSON.stringify([user.workspaceScope || window.location.origin, user.id, user.role]) : null;
+  // Never migrate the old global keys: their owner is unknowable.
+  const [readIds, addReadIds] = useSavedNotificationIds(scope ? `knox.notifications.read.v2:${scope}` : null);
+  const [clearedIds, addClearedIds] = useSavedNotificationIds(scope ? `knox.notifications.cleared.v2:${scope}` : null);
 
   const all = useMemo(
-    () => buildNotifications({ leads, invoices, jobs, materials }),
-    [leads, invoices, jobs, materials],
+    () => user ? buildNotifications({ leads, invoices, jobs, materials }) : [],
+    [leads, invoices, jobs, materials, user],
   );
 
   // Note: read/cleared ids are persisted as-is and never auto-pruned. Pruning
@@ -63,41 +85,10 @@ export function useNotifications() {
     [notifications],
   );
 
-  const markRead = useCallback((id: string) => {
-    setReadIds((prev) => {
-      if (prev.has(id)) return prev;
-      const next = new Set(prev).add(id);
-      saveIds(READ_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const markAllRead = useCallback(() => {
-    setReadIds((prev) => {
-      const next = new Set(prev);
-      for (const n of all) next.add(n.id);
-      saveIds(READ_KEY, next);
-      return next;
-    });
-  }, [all]);
-
-  const clear = useCallback((id: string) => {
-    setClearedIds((prev) => {
-      if (prev.has(id)) return prev;
-      const next = new Set(prev).add(id);
-      saveIds(CLEARED_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const clearAll = useCallback(() => {
-    setClearedIds((prev) => {
-      const next = new Set(prev);
-      for (const n of all) next.add(n.id);
-      saveIds(CLEARED_KEY, next);
-      return next;
-    });
-  }, [all]);
+  const markRead = useCallback((id: string) => addReadIds([id]), [addReadIds]);
+  const markAllRead = useCallback(() => addReadIds(all.map((n) => n.id)), [all, addReadIds]);
+  const clear = useCallback((id: string) => addClearedIds([id]), [addClearedIds]);
+  const clearAll = useCallback(() => addClearedIds(all.map((n) => n.id)), [all, addClearedIds]);
 
   return {
     notifications,

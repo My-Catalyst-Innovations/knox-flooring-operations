@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { companyProfileError, leadStageSettingsError } from "@workspace/domain";
 import { useStore } from "@/hooks/use-store";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -25,6 +26,7 @@ import { DemoSettings } from "@/components/settings/DemoSettings";
 import { useAuth } from "@/contexts/auth";
 import { OperatingSettings } from "@/components/settings/OperatingSettings";
 import { StaffAccess } from "@/components/settings/StaffAccess";
+import { RecordHistory } from "@/components/settings/RecordHistory";
 import { CompanySetup } from "@/components/settings/CompanySetup";
 
 export default function Settings() {
@@ -60,23 +62,25 @@ export default function Settings() {
     { setDirty(true); setForm((prev) => ({ ...prev, ...updates })); };
 
   const setStage = (index: number, value: string) =>
-    setStages((prev) => prev.map((s, i) => (i === index ? value : s)));
+    { setDirty(true); setStages((prev) => prev.map((s, i) => (i === index ? value : s))); };
 
-  const addStage = () => setStages((prev) => [...prev, ""]);
+  const addStage = () => { setDirty(true); setStages((prev) => [...prev, ""]); };
 
   const removeStage = (index: number) =>
-    setStages((prev) => prev.filter((_, i) => i !== index));
+    { setDirty(true); setStages((prev) => prev.filter((_, i) => i !== index)); };
 
   const moveStage = (index: number, dir: -1 | 1) =>
-    setStages((prev) => {
+    { setDirty(true); setStages((prev) => {
       const next = [...prev];
       const target = index + dir;
       if (target < 0 || target >= next.length) return prev;
       [next[index], next[target]] = [next[target], next[index]];
       return next;
-    });
+    }); };
 
   const saveStages = async () => {
+    const error = leadStageSettingsError(stages);
+    if (error) throw new Error(error);
     const cleaned = stages.map((s) => s.trim()).filter(Boolean);
     if (cleaned.length === 0) {
       toast({
@@ -133,12 +137,14 @@ export default function Settings() {
   };
 
   const saveProfile = async () => {
+    const error = companyProfileError(form);
+    if (error) throw new Error(error);
     await updateSettings({
-      companyName: form.companyName,
-      phone: form.phone,
-      email: form.email,
-      website: form.website,
-      address: form.address,
+      companyName: form.companyName.trim(),
+      phone: form.phone.trim(),
+      email: form.email.trim(),
+      website: form.website.trim(),
+      address: form.address.trim(),
     });
     toast({ title: "Profile saved", description: "Company profile updated." });
   };
@@ -220,12 +226,7 @@ export default function Settings() {
       </Card>
 
       {saveError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">{saveError}</p>}
-      <StaffAccess />
-      <QuickBooksSettings />
-      <OutlookSettings />
-      <MicrosoftFilesSettings />
-      <DemoSettings />
-      <OperatingSettings />
+
 
       <Card>
         <CardHeader>
@@ -235,36 +236,43 @@ export default function Settings() {
         <CardContent className="space-y-4">
           <div className="grid md:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>Company Name</Label>
+              <Label htmlFor="company-name">Company Name</Label>
               <Input
+                id="company-name"
+                required
                 value={form.companyName}
                 onChange={(e) => set({ companyName: e.target.value })}
               />
             </div>
             <div className="space-y-2">
-              <Label>Phone Number</Label>
+              <Label htmlFor="company-phone">Phone Number</Label>
               <Input
+                id="company-phone"
                 value={form.phone}
                 onChange={(e) => set({ phone: e.target.value })}
               />
             </div>
             <div className="space-y-2">
-              <Label>Email</Label>
+              <Label htmlFor="company-email">Email</Label>
               <Input
+                id="company-email"
+                type="email"
                 value={form.email}
                 onChange={(e) => set({ email: e.target.value })}
               />
             </div>
             <div className="space-y-2">
-              <Label>Website</Label>
+              <Label htmlFor="company-website">Website</Label>
               <Input
+                id="company-website"
                 value={form.website}
                 onChange={(e) => set({ website: e.target.value })}
               />
             </div>
             <div className="md:col-span-2 space-y-2">
-              <Label>Address</Label>
+              <Label htmlFor="company-address">Address</Label>
               <Input
+                id="company-address"
                 value={form.address}
                 onChange={(e) => set({ address: e.target.value })}
               />
@@ -275,6 +283,15 @@ export default function Settings() {
           </Button>
         </CardContent>
       </Card>
+
+      <OperatingSettings />
+      <RecordHistory />
+
+      <StaffAccess />
+      <QuickBooksSettings />
+      <OutlookSettings />
+      <MicrosoftFilesSettings />
+      <DemoSettings />
 
       <Card>
         <CardHeader>

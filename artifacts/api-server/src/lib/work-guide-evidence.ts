@@ -268,7 +268,7 @@ export function installationGuide(input: {
       key: "photos",
       title: "Save final installation photos",
       instruction: input.installer
-        ? "Have operations save the real final walkthrough or completed-stage photos on this job. This step verifies saved team evidence, not who took the photo."
+        ? "Use Private progress photos to save the real final walkthrough or completed-stage photos. Office review is required before customer publication. This step verifies team evidence, not who took the photo."
         : "Save the actual final walkthrough or completed-stage photos on this job.",
       verified: input.finalPhotos > 0,
       evidence: `${input.finalPhotos} final walkthrough/completed-stage photo record(s) saved for this job.`,
@@ -278,7 +278,7 @@ export function installationGuide(input: {
       key: "time",
       title: "Record performed labor",
       instruction: input.installer
-        ? "Ask operations to record the actual hours against the assigned installation booking. Saved team hours are not proof of your individual hours or payroll."
+        ? "Use Labor hours to record performed crew hours against your assigned confirmed booking. Saved team hours are not proof of individual payroll."
         : "Record actual performed hours, with the correct job and confirmed crew booking. These are team records, not payroll.",
       verified: input.recordedHours > 0,
       evidence: `${input.recordedHours} hour(s) saved against the authorized confirmed booking(s).`,
@@ -288,7 +288,7 @@ export function installationGuide(input: {
       key: "closeout",
       title: "Verify the saved closeout",
       instruction: input.installer
-        ? "Operations or the owner must review the required checks and complete the job. Opening this guide never changes the job's stage."
+        ? "Mark your assigned tasks Done, review field evidence and request completion. Operations or the owner must review the handoff and approve the final job stage."
         : "Review company-required checks, resolve issues, then complete the job through its normal workflow. An owner override alone does not satisfy this guide.",
       verified: closeout,
       evidence: closeout

@@ -5,6 +5,7 @@ import {
   db,
   invoicesTable,
   jobCutoversTable,
+  auditEventsTable,
   type InvoiceInsert,
   type InvoiceLineItem,
 } from "@workspace/db";
@@ -213,6 +214,18 @@ router.patch(
         .where(eq(invoicesTable.id, current.id))
         .returning();
       if(cutoverEdit)assertCutoverInvoiceReadback(saved,next);
+      await tx.insert(auditEventsTable).values({
+        id: randomUUID(), actorUserId: req.auth!.userId,
+        action: "invoice.updated", entityType: "invoice", entityId: current.id,
+        ipAddress: req.ip ?? "", createdAt: saved.updatedAt,
+        details: {
+          beforeUpdatedAt: current.updatedAt, afterUpdatedAt: saved.updatedAt,
+          changes: Object.fromEntries(Object.keys(updates).filter(key => key !== "updatedAt").map(key => [key, {
+            before: (current as unknown as Record<string, unknown>)[key] ?? null,
+            after: (saved as unknown as Record<string, unknown>)[key] ?? null,
+          }])),
+        },
+      });
       return saved;
     });
     await queueQuickBooksReview(

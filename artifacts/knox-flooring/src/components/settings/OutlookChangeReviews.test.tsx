@@ -16,6 +16,22 @@ const fixture = (removed = false): OutlookChangeReview => ({
     startAt: "2026-11-24T15:00:00Z", endAt: "2026-11-24T17:00:00Z", isCancelled: false, isAllDay: false, type: "singleInstance" },
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); state.rows = []; });
+it("explains version-only evidence and a pending local cancellation without falsely attributing a manual edit", () => {
+  const row = fixture(); row.local.status = "Cancelled";
+  row.diagnostics = { classification: "provider_version_changed", changedFields: [], changedVersionFields: ["etag", "changeKey"], previousPresent: true, remotePresent: true };
+  state.rows = [row]; render(<OutlookChangeReviews />);
+  expect(screen.getByText(/tracked title, times and status are unchanged/)).toBeVisible();
+  expect(screen.getByText(/does not establish who changed it/)).toBeVisible();
+  expect(screen.getByText(/app cancellation is saved/)).toHaveTextContent("Outlook event remains active");
+  expect(screen.getByRole("button", { name: "Keep app schedule" })).toBeDisabled();
+  expect(state.operation).not.toHaveBeenCalled();
+});
+it("lists tracked field differences without exposing provider version values", () => {
+  const row = fixture(); row.diagnostics = { classification: "tracked_fields_changed", changedFields: ["startAt", "endAt"], changedVersionFields: ["etag"], previousPresent: true, remotePresent: true };
+  state.rows = [row]; render(<OutlookChangeReviews />);
+  expect(screen.getByText("Changed fields: start time, end time.")).toBeVisible();
+  expect(screen.queryByText("remote-version")).not.toBeInTheDocument();
+});
 
 it("requires a note and submits the displayed booking/review versions", async () => {
   state.rows = [fixture()]; state.operation.mockResolvedValue({ resolved: true });

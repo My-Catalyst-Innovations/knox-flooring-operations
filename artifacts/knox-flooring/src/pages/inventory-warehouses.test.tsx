@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Product } from "@/lib/types";
 import Inventory from "./inventory";
+const catalogQuery = vi.hoisted(() => ({ isLoading: false, error: null as Error | null, refetch: vi.fn() }));
 
 const testProduct = (id: string, name: string, sku: string): Product => ({
   id,
@@ -54,7 +55,7 @@ vi.mock("@/contexts/auth", () => ({
 vi.mock("@/hooks/use-store", () => ({
   useStore: () => ({
     products: [oak, ash],
-    queryState: { products: { isLoading: false, error: null } },
+    queryState: { products: catalogQuery },
   }),
 }));
 vi.mock("@/lib/operations", async (importOriginal) => ({
@@ -73,6 +74,26 @@ vi.mock("@/components/inventory/WarehouseSetup", () => ({
 }));
 
 afterEach(cleanup);
+beforeEach(() => { catalogQuery.error = null; catalogQuery.isLoading = false; catalogQuery.refetch.mockReset(); });
+
+it("reports unavailable catalog counts instead of empty inventory and retries without losing filters", () => {
+  window.history.replaceState({}, "", "/inventory?q=KF-OAK");
+  catalogQuery.error = new Error("503 product service unavailable");
+  const { rerender } = render(<Inventory />);
+  expect(screen.getByRole("alert")).toHaveTextContent("Counts and values are unavailable");
+  expect(screen.getByRole("button", { name: /Active products/ })).toHaveTextContent("Unavailable");
+  expect(screen.getByRole("button", { name: /Active stock at cost/ })).toHaveTextContent("Unavailable");
+  expect(screen.getByText("Product count unavailable")).toBeVisible();
+  expect(screen.queryByText("No products match this view")).not.toBeInTheDocument();
+  expect(screen.queryByText(oak.name)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Retry product catalog" }));
+  expect(catalogQuery.refetch).toHaveBeenCalledTimes(1);
+  catalogQuery.error = null;
+  rerender(<Inventory />);
+  expect(screen.getByLabelText("Search inventory")).toHaveValue("KF-OAK");
+  expect(screen.getAllByText(oak.name)).toHaveLength(2);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
 
 it("locates a SKU, shows unassigned balance, and lists products by warehouse", () => {
   window.history.replaceState({}, "", "/inventory");

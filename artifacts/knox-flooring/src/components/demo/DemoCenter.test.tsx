@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DemoCenter } from "./DemoCenter";
 import type { TrainingStatus } from "./training-types";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { InstallerNavigation } from "@/components/layout/InstallerNavigation";
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), navigate: vi.fn(), location: "/", switchPersona: vi.fn(), user: { role: "owner" as "owner" | "sales" | "operations" | "installer", actualRole: "owner" as "owner" | undefined, previewRole: null as null | "sales" } }));
 vi.mock("@workspace/api-client-react", () => ({ customFetch: mocks.api }));
-vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate] }));
+vi.mock("wouter", () => ({ useLocation: () => [mocks.location, mocks.navigate], Link: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a> }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: mocks.user, switchPersona: mocks.switchPersona }) }));
 
 const preferences = { userId: "owner", voiceEnabled: false, captionsEnabled: true as const, welcomeDismissed: true };
@@ -55,9 +56,42 @@ function narrationResponse(provider = "ElevenLabs", fallback = false) {
   } });
 }
 
+function mockTrainingGeometry(isVisible: (element: HTMLElement) => boolean) {
+  const rect = new DOMRect(20, 80, 240, 40);
+  vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+    return (isVisible(this) ? [rect] : []) as unknown as DOMRectList;
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return isVisible(this) ? rect : new DOMRect();
+  });
+  return rect;
+}
+
 describe("DemoCenter", () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.location = "/"; mocks.switchPersona.mockReset(); mocks.user.role = "owner"; mocks.user.actualRole = "owner"; mocks.user.previewRole = null; });
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it("exposes Installer Training in its own shell, persists invitation dismissal and loads only the scoped status endpoint", async () => {
+    mocks.user.role = "installer"; mocks.user.actualRole = undefined; mocks.location = "/work-guides";
+    let dismissed = false;
+    const installerMission = { ...mission, key: "installer", role: "installer" as const, name: "Installer Mission" };
+    mocks.api.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === "/api/demo/training/status") return { ...status(), missions: [], lessons: [installerMission], runs: [], pageGuides: [], practice: { enabled: false, url: null }, preferences: { ...preferences, welcomeDismissed: dismissed } };
+      if (path === "/api/demo/preferences") { dismissed = JSON.parse(String(options?.body)).welcomeDismissed; return { ...preferences, welcomeDismissed: dismissed }; }
+      throw new Error(`Unexpected installer request ${path}`);
+    });
+    const first = render(<InstallerNavigation />);
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(dismissed).toBe(true)); first.unmount();
+    render(<InstallerNavigation />);
+    await waitFor(() => expect(mocks.api.mock.calls.filter(([path]) => path === "/api/demo/training/status")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: "Not now" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Training" }));
+    expect(await screen.findByText("Training Center")).toBeVisible();
+    expect(screen.getByText("Installer Mission")).toBeVisible();
+    expect(mocks.api.mock.calls.some(([path]) => path === "/api/demo/status")).toBe(false);
+    expect(mocks.api.mock.calls.some(([path]) => String(path).endsWith("/start"))).toBe(false);
+  });
 
   it("opens from the persistent Training control and completes an informational step", async () => {
     installApi();
@@ -173,6 +207,80 @@ describe("DemoCenter", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Close guide" }));
     expect(screen.getByRole("button", { name: "Open Dashboard page guide" })).toHaveFocus();
+  });
+
+  it("highlights the visible Today anchor when the first matching desktop link is hidden", async () => {
+    installApi();
+    mockTrainingGeometry((element) => element.tagName === "H1");
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    render(<><nav hidden><button data-training-id="nav-dashboard">Desktop Today</button></nav><h1 data-training-id="nav-dashboard">Today</h1><DemoCenter /></>);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Dashboard page guide" }));
+    expect(document.querySelector(".ring-sky-400")).toHaveStyle({ left: "14px", top: "74px", width: "252px", height: "52px" });
+    expect(scroll.mock.instances).toContain(screen.getByRole("heading", { name: "Today" }));
+    expect(scroll.mock.instances).not.toContain(screen.getByText("Desktop Today"));
+  });
+
+  it("does not falsely recover a hidden DOM target when Retry is pressed", async () => {
+    installApi();
+    mockTrainingGeometry(() => false);
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    render(<><button hidden data-training-id="nav-dashboard">Hidden Today</button><DemoCenter /></>);
+    const trigger = await screen.findByRole("button", { name: "Open Dashboard page guide" });
+    vi.useFakeTimers();
+    fireEvent.click(trigger);
+    await act(async () => { vi.advanceTimersByTime(8001); });
+    expect(screen.getByRole("status")).toHaveTextContent("The page highlight is unavailable");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(document.querySelector(".ring-sky-400")).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(12000); });
+    expect(screen.getByRole("status")).toHaveTextContent("The page highlight is unavailable");
+    expect(screen.getByText("Daily priorities")).toBeVisible();
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Open Dashboard page guide" })).toHaveFocus();
+  });
+
+  it("restarts missing-target recovery when resizing hides a previously visible control", async () => {
+    installApi();
+    let targetVisible = true;
+    mockTrainingGeometry((element) => element.dataset.trainingId === "nav-dashboard" && targetVisible);
+    render(<><button data-training-id="nav-dashboard">Today</button><DemoCenter /></>);
+    const trigger = await screen.findByRole("button", { name: "Open Dashboard page guide" });
+    vi.useFakeTimers();
+    fireEvent.click(trigger);
+    expect(document.querySelector(".ring-sky-400")).not.toBeNull();
+    targetVisible = false;
+    fireEvent.resize(window);
+    expect(document.querySelector(".ring-sky-400")).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(8001); });
+    expect(screen.getByRole("status")).toHaveTextContent("The page highlight is unavailable");
+    targetVisible = true;
+    fireEvent.resize(window);
+    expect(document.querySelector(".ring-sky-400")).not.toBeNull();
+    expect(screen.queryByText(/The page highlight is unavailable/)).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(8001); });
+    expect(screen.queryByText(/The page highlight is unavailable/)).toBeNull();
+  });
+
+  it("keeps captions and explicit skip available when a mission control stays hidden", async () => {
+    installApi();
+    mockTrainingGeometry(() => false);
+    render(<><button hidden data-training-id="nav-dashboard">Hidden Today</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    const start = await screen.findByRole("button", { name: /start silently/i });
+    vi.useFakeTimers();
+    fireEvent.click(start);
+    await act(async () => {});
+    expect(screen.getByRole("dialog", { name: "Your command center" })).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(8001); });
+    expect(screen.getByRole("dialog", { name: "This control is not available" })).toBeInTheDocument();
+    expect(screen.getByText("Owner priorities")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Exit training" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Skip safely" }));
+    await act(async () => {});
+    expect(mocks.api).toHaveBeenCalledWith("/api/demo/missions/executive/verify", expect.objectContaining({
+      body: JSON.stringify({ runId: "run-1", stepId: "executive-dashboard", skipped: true }),
+    }));
   });
 
   it("closes stale contextual help after navigating to another page", async () => {

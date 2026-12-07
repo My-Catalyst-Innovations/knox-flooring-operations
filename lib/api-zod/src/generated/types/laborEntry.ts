@@ -5,20 +5,22 @@
  * API specification
  * OpenAPI spec version: 0.1.0
  */
+import type { LaborEntryFinancialAccess } from './laborEntryFinancialAccess';
 import type { LaborEntryWorkerType } from './laborEntryWorkerType';
 
 export interface LaborEntry {
+  financialAccess?: LaborEntryFinancialAccess;
   id: string;
   jobId: string;
   date: string;
   crew: string;
   /** Operational worker classification, including the canonical QuickBooks classification retained after accounting review. */
-  workerType: LaborEntryWorkerType;
+  workerType?: LaborEntryWorkerType;
   workerExternalId?: string;
-  hourlyCost: number;
+  hourlyCost?: number;
   hours: number;
   notes: string;
-  accountingStatus: string;
+  accountingStatus?: string;
   createdAt: string;
   crewId?: string | null;
   bookingId?: string | null;

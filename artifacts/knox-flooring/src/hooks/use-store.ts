@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { useAuth } from "@/contexts/auth";
 import { useOperation } from "@/lib/operations";
 import {
+  customFetch,
   useListJobs,
   useListMaterials,
   useListProposals,
@@ -255,23 +256,30 @@ export function useStore() {
   const updateProposalStatus = async (
     id: string,
     status: Proposal["status"],
-  ): Promise<void> => {
-    await updateProposalMutation.mutateAsync({
+    revision: number | undefined,
+  ): Promise<Proposal> => {
+    if (!Number.isSafeInteger(revision) || Number(revision) < 1) throw new Error("Reload this proposal before editing. Your draft has not been saved.");
+    const saved = await updateProposalMutation.mutateAsync({
       id,
-      data: { status } as ProposalUpdate,
+      data: { status, revision } as ProposalUpdate,
     });
     await invalidateProposals();
+    return saved as Proposal;
   };
 
   const updateProposal = async (
     id: string,
     updates: Partial<Proposal>,
-  ): Promise<void> => {
-    await updateProposalMutation.mutateAsync({
+  ): Promise<Proposal> => {
+    // The caller supplies its opened version. Never fill this from a refetched
+    // list: doing so would silently bless an older form with a newer revision.
+    if (!Number.isSafeInteger(updates.revision) || Number(updates.revision) < 1) throw new Error("Reload this proposal before editing. Your draft has not been saved.");
+    const saved = await updateProposalMutation.mutateAsync({
       id,
       data: updates as ProposalUpdate,
     });
     await invalidateProposals();
+    return saved as Proposal;
   };
 
   const convertProposal = async (id: string): Promise<Job> => {
@@ -289,7 +297,7 @@ export function useStore() {
   };
 
   const addLead = async (
-    leadData: Omit<Lead, "id" | "createdAt" | "updatedAt">,
+    leadData: Omit<Lead, "id" | "createdAt" | "updatedAt"> & { requestKey?: string },
   ): Promise<Lead> => {
     const newLead = await createLeadMutation.mutateAsync({
       data: leadData as LeadInput,
@@ -638,7 +646,7 @@ export function useTasks() {
     data: Omit<
       Task,
       "id" | "googleEventId" | "createdAt" | "updatedAt"
-    >,
+    > & { requestKey?: string },
   ): Promise<Task> => {
     const created = await createMutation.mutateAsync({
       data: data as TaskInput,
@@ -747,10 +755,12 @@ export function useCommunications(filter: CommunicationsFilter) {
     body: string;
     customerName?: string;
     idempotencyKey?: string;
+    captureOnly?: boolean;
   }): Promise<Communication> => {
-    const created = await sendSmsMutation.mutateAsync({
-      data: { ...input, ...params },
-    });
+    const { captureOnly, ...message } = input;
+    const created = captureOnly
+      ? await customFetch<Communication>("/api/communications/sms/capture", { method: "POST", body: JSON.stringify({ ...message, ...params }), responseType: "json" })
+      : await sendSmsMutation.mutateAsync({ data: { ...message, ...params } });
     await invalidate();
     return created as Communication;
   };

@@ -116,20 +116,25 @@ async function saveLegacyProgress(tx: TrainingTransaction, run: TrainingRun) {
   else await tx.insert(tourProgressTable).values({ id: randomUUID(), userId, missionKey, ...values });
 }
 
-router.get("/demo/status", async (req, res) => {
+const trainingStatus: RequestHandler = async (req, res) => {
+  const trainingOnly = req.path === "/demo/training/status";
   const practice = practiceAccess(req);
   const recentRuns: Promise<TrainingRun[]> = practice.enabled
     ? db.select().from(trainingRunsTable).where(eq(trainingRunsTable.userId, req.auth!.userId)).orderBy(desc(trainingRunsTable.updatedAt))
     : Promise.resolve([]);
+  const recentProgress: Promise<(typeof tourProgressTable.$inferSelect)[]> = practice.enabled
+    ? db.select().from(tourProgressTable).where(eq(tourProgressTable.userId, req.auth!.userId))
+    : Promise.resolve([]);
   const [[baseline], progress, runs, [savedPreferences]] = await Promise.all([
-    practice.enabled ? db.select().from(demoBaselinesTable).where(eq(demoBaselinesTable.active, true)).limit(1) : [],
-    practice.enabled ? db.select().from(tourProgressTable).where(eq(tourProgressTable.userId, req.auth!.userId)) : [],
+    practice.enabled && !trainingOnly ? db.select().from(demoBaselinesTable).where(eq(demoBaselinesTable.active, true)).limit(1) : [],
+    recentProgress,
     recentRuns,
     db.select().from(trainingPreferencesTable).where(eq(trainingPreferencesTable.userId, req.auth!.userId)).limit(1),
   ]);
   const role = req.auth!.role;
-  const missions = TRAINING_MISSIONS.filter((mission) => req.auth!.actualRole === "owner" || mission.role === role);
-  const pageGuides = PAGE_GUIDES.filter((guide) => guide.role.includes(role));
+  const missions = TRAINING_MISSIONS.filter((mission) => (!trainingOnly && req.auth!.actualRole === "owner") || mission.role === role);
+  const missionKeys = new Set(missions.map((mission) => mission.key));
+  const pageGuides = PAGE_GUIDES.filter((guide) => guide.role.includes(role) && (role !== "installer" || ["installer-work", "profile"].includes(guide.key)));
   res.json({
     enabled: true,
     practice,
@@ -140,12 +145,14 @@ router.get("/demo/status", async (req, res) => {
       ...mission, steps: mission.steps.map(({ id, title, explanation }) => ({ id, title, explanation })),
     })),
     pageGuides,
-    progress,
-    runs: runs.filter((run) => run.manifestVersion === TRAINING_MANIFEST_VERSION).map(publicRun),
+    progress: progress.filter((run) => missionKeys.has(run.missionKey)),
+    runs: runs.filter((run) => missionKeys.has(run.missionKey) && run.manifestVersion === TRAINING_MANIFEST_VERSION).map(publicRun),
     preferences: savedPreferences ?? { userId: req.auth!.userId, voiceEnabled: false, captionsEnabled: true, welcomeDismissed: false },
     narration: getTutorialNarrationStatus(),
   });
-});
+};
+router.get("/demo/status", trainingStatus);
+router.get("/demo/training/status", trainingStatus);
 
 router.get("/demo/outbox", async (_req, res) => {
   res.json(await db.select().from(demoOutboxTable).orderBy(desc(demoOutboxTable.createdAt)).limit(100));

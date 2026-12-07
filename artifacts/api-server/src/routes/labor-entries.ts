@@ -22,6 +22,7 @@ import {
 
 import { domainRoute } from "../lib/domain-http";
 import { validateLaborReferences } from "../lib/entry-references";
+import { jobFinancialAccess, presentLaborFinancials } from "../lib/financial-access";
 import {
   assertCostSourceEditable,
   assertLaborNotReplaced,
@@ -40,7 +41,8 @@ router.get("/jobs/:id/labor", async (req, res): Promise<void> => {
     .from(laborEntriesTable)
     .where(eq(laborEntriesTable.jobId, params.data.id));
 
-  res.json(ListLaborEntriesResponse.parse(rows.map(stripNulls)));
+  const { allowed } = await jobFinancialAccess(req, params.data.id);
+  res.json(ListLaborEntriesResponse.parse(rows.map(stripNulls)).map(row => presentLaborFinancials(row, allowed)));
 });
 
 router.post(
@@ -87,7 +89,7 @@ router.post(
     };
 
     const [row] = await db.insert(laborEntriesTable).values(values).returning();
-    res.status(201).json(row);
+    res.status(201).json(presentLaborFinancials(row, (await jobFinancialAccess(req, params.data.id)).allowed));
   }),
 );
 
@@ -155,7 +157,7 @@ router.patch(
 
       return row;
     });
-    if (result) res.json(result);
+    if (result) res.json(presentLaborFinancials(result, (await jobFinancialAccess(req, params.data.id)).allowed));
   }),
 );
 

@@ -52,6 +52,17 @@ function pageMatches(pathname: string, route: string) {
   return segments.length >= pattern.length && pattern.every((segment, index) => segment.startsWith(":") || segment === segments[index]);
 }
 
+function visibleTrainingTarget(targetId: string) {
+  // Responsive layouts may render a hidden desktop link and a visible page
+  // anchor for the same lesson. DOM presence alone does not make a target usable.
+  return Array.from(document.querySelectorAll<HTMLElement>(`[data-training-id="${CSS.escape(targetId)}"]`)).find((element) => {
+    const rect = element.getBoundingClientRect();
+    const style = window.getComputedStyle(element);
+    return element.getClientRects().length > 0 && rect.width > 0 && rect.height > 0
+      && style.visibility !== "hidden" && style.visibility !== "collapse" && style.display !== "none";
+  }) ?? null;
+}
+
 export function DemoCenter() {
   const [location, navigate] = useLocation();
   const { user, switchPersona } = useAuth();
@@ -62,6 +73,7 @@ export function DemoCenter() {
   const [activeGuide, setActiveGuide] = useState<PageGuide | null>(null);
   const [targetRect, setTargetRect] = useState<DOMRect | null>(null);
   const [targetMissing, setTargetMissing] = useState(false);
+  const [targetRetry, setTargetRetry] = useState(0);
   const [businessDialogOpen, setBusinessDialogOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -83,7 +95,7 @@ export function DemoCenter() {
   const isActualOwner = user?.actualRole === "owner" || (!user?.actualRole && user?.role === "owner");
 
   const refresh = useCallback(async () => {
-    const next = await api<TrainingStatus>("/demo/status");
+    const next = await api<TrainingStatus>(currentRoleRef.current === "installer" ? "/demo/training/status" : "/demo/status");
     setStatus(next);
     setVoiceEnabled(next.preferences.voiceEnabled);
     const resumable = next.runs.find((run) => run.status === "active" && next.missions.some((item) => item.key === run.missionKey && item.role === currentRoleRef.current));
@@ -229,45 +241,63 @@ export function DemoCenter() {
     if (!activeStep) { setTargetRect(null); setTargetMissing(false); return; }
     let target: HTMLElement | null = null;
     let disposed = false;
-    let missingTimer = 0;
-    let retryTimer = 0;
+    let missing = false;
+    let missingTimer: number | undefined;
+    let retryTimer: number | undefined;
+    let scrollTimer: number | undefined;
+    setTargetRect(null);
+    setTargetMissing(false);
     const update = () => {
       if (disposed || typeof document === "undefined") return;
-      target = document.querySelector<HTMLElement>(`[data-training-id="${CSS.escape(activeStep.target)}"]`);
-      if (target && target.getClientRects().length) {
+      const visibleTarget = visibleTrainingTarget(activeStep.target);
+      if (visibleTarget) {
+        const changedTarget = target !== visibleTarget;
+        target = visibleTarget;
         const next = target.getBoundingClientRect();
         setTargetRect((previous) => previous && previous.left === next.left && previous.top === next.top && previous.width === next.width && previous.height === next.height ? previous : next);
         setTargetMissing(false);
+        missing = false;
         window.clearTimeout(missingTimer);
+        missingTimer = undefined;
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+        if (changedTarget) {
+          const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          target.scrollIntoView({ block: window.innerWidth < 640 ? "start" : "center", inline: "center", behavior: reducedMotion ? "auto" : "smooth" });
+          window.clearTimeout(scrollTimer);
+          scrollTimer = window.setTimeout(update, reducedMotion ? 0 : 350);
+        }
       } else {
+        target = null;
         setTargetRect(null);
+        // Start a fresh recovery window when a previously visible target is
+        // removed or hidden, not only when the lesson first mounts.
+        if (!missing && missingTimer === undefined) missingTimer = window.setTimeout(() => {
+          missingTimer = undefined;
+          missing = true;
+          setTargetMissing(true);
+        }, 8000);
+        if (retryTimer === undefined) retryTimer = window.setTimeout(() => {
+          retryTimer = undefined;
+          update();
+        }, 250);
       }
     };
-    const discover = () => {
-      if (disposed) return;
-      update();
-      if (target) {
-        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        const compactViewport = window.innerWidth < 640;
-        target.scrollIntoView({ block: compactViewport ? "start" : "center", inline: "center", behavior: reducedMotion ? "auto" : "smooth" });
-        window.setTimeout(update, reducedMotion ? 0 : 350);
-      } else retryTimer = window.setTimeout(discover, 250);
-    };
-    missingTimer = window.setTimeout(() => setTargetMissing(true), 8000);
     const observer = new MutationObserver(update);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true });
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
-    discover();
+    update();
     return () => {
       disposed = true;
       observer.disconnect();
       window.clearTimeout(missingTimer);
       window.clearTimeout(retryTimer);
+      window.clearTimeout(scrollTimer);
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [activeStep?.id, location]);
+  }, [activeStep?.id, location, targetRetry]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -393,10 +423,8 @@ export function DemoCenter() {
   };
 
   const retryTarget = () => {
-    setTargetMissing(false);
-    const element = activeStep ? document.querySelector<HTMLElement>(`[data-training-id="${CSS.escape(activeStep.target)}"]`) : null;
-    if (element) { element.scrollIntoView({ block: "center" }); setTargetRect(element.getBoundingClientRect()); }
-    else window.setTimeout(() => setTargetMissing(true), 600);
+    // Reuse discovery, including visibility checks and the missing timeout.
+    setTargetRetry((attempt) => attempt + 1);
   };
 
   const resetTraining = async () => {
@@ -453,9 +481,10 @@ export function DemoCenter() {
         {mission && activeRun && <><Progress value={((activeRun.currentStep + 1) / mission.steps.length) * 100} className="mt-3 h-2" /><p className="mt-1.5 text-xs text-muted-foreground">Step {activeRun.currentStep + 1} of {mission.steps.length} · about {activeStep.seconds} seconds</p></>}
       </div>
       <div className="space-y-4 p-4">
-        {unresolvedTargetMissing ? <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+        {!activeGuide && targetMissing && <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
           The page may have changed, the control may be hidden for this role, or the page is still loading. Training will never trap you here.
-        </div> : <>
+        </div>}
+        <>
           <p id="training-step-caption" className="text-sm leading-6 text-foreground">{activeStep.explanation}</p>
           <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 dark:border-sky-900 dark:bg-sky-950/30">
             <p className="text-xs font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-300">What to do</p>
@@ -465,7 +494,7 @@ export function DemoCenter() {
             {activeRun?.practiceCustomerName && <p>Practice customer <strong className="select-all text-foreground">{activeRun.practiceCustomerName}</strong></p>}
             <p>Verification checks the saved practice record.</p>
           </div>}
-        </>}
+        </>
         {activeGuide && targetMissing && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">The page highlight is unavailable. You can still read this guide, retry the highlight, or close it to continue.</p>}
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void toggleVoice()} aria-label={voiceEnabled ? "Mute narration" : "Turn on narration"}>
@@ -513,7 +542,9 @@ export function DemoCenter() {
     </Dialog>
 
     <Dialog open={centerOpen} onOpenChange={(next) => { setCenterOpen(next); if (!next) lastFocusRef.current?.focus(); }}>
-      <DialogContent className="max-h-[88vh] max-w-4xl overflow-y-auto">
+      <DialogContent className="max-h-[88vh] max-w-4xl overflow-y-auto" onCloseAutoFocus={(event) => {
+        if (lastFocusRef.current?.isConnected) { event.preventDefault(); lastFocusRef.current.focus(); }
+      }}>
         <DialogHeader>
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary"><BookOpen className="h-5 w-5" /></div>
           <DialogTitle className="text-2xl">Training Center</DialogTitle>

@@ -24,6 +24,21 @@ export function sameOutlookVersion(left: OutlookEventSnapshot | null, right: Out
   return left === null || right === null ? left === right : left.id === right.id && left.etag === right.etag && left.changeKey === right.changeKey;
 }
 
+/** Explain the evidence without claiming a person edited the event. A version
+ * change may involve fields outside this deliberately limited schedule snapshot. */
+export function outlookReviewDiagnostics(previous: OutlookEventSnapshot | null, remote: OutlookEventSnapshot | null) {
+  const tracked = ["subject", "startAt", "endAt", "isCancelled", "isAllDay", "type"] as const;
+  const version = ["id", "etag", "changeKey"] as const;
+  const changedFields = previous && remote ? tracked.filter(field => previous[field] !== remote[field]) : [];
+  const changedVersionFields = previous && remote ? version.filter(field => previous[field] !== remote[field]) : [];
+  return {
+    classification: !remote ? "event_missing" : !previous ? "baseline_missing" : changedFields.length ? "tracked_fields_changed" : changedVersionFields.length ? "provider_version_changed" : "unchanged",
+    changedFields, changedVersionFields,
+    // No tokens, raw version values, subject text or customer details in audits.
+    previousPresent: previous !== null, remotePresent: remote !== null,
+  };
+}
+
 export function matchesLocalOutlookSchedule(remote: OutlookEventSnapshot, local: { jobNumber: string; startAt: string; endAt: string }) {
   return !remote.isCancelled && !remote.isAllDay && remote.type === "singleInstance" && remote.subject === `Installation ${local.jobNumber}` &&
     remote.startAt === new Date(local.startAt).toISOString() && remote.endAt === new Date(local.endAt).toISOString();

@@ -53,6 +53,7 @@ router.post("/auth/demo", async (req, res) => {
     details: { temporaryBypass: true },
   });
   res.json({
+    workspaceScope: workspaceScopeKey(),
     user: { id: owner.id, email: owner.email, name: owner.name, role: owner.role, actualRole: owner.role, previewRole: null },
     csrfToken: session.csrfToken,
   });
@@ -87,10 +88,10 @@ router.post("/auth/login", async (req, res) => {
   attempts.delete(key);
   const { current, session } = signedIn;
   res.cookie(SESSION_COOKIE, session.token, cookieOptions);
-  res.json({ user: { id: current.id, email: current.email, name: current.name, role: current.role, actualRole: current.role, previewRole: null }, csrfToken: session.csrfToken });
+  res.json({ workspaceScope: workspaceScopeKey(), user: { id: current.id, email: current.email, name: current.name, role: current.role, actualRole: current.role, previewRole: null }, csrfToken: session.csrfToken });
 });
 
-router.get("/auth/session", requireAuth, (req, res) => res.json({ user: { ...req.auth, id: req.auth!.userId }, csrfToken: req.auth!.csrfToken }));
+router.get("/auth/session", requireAuth, (req, res) => res.json({ workspaceScope: workspaceScopeKey(), user: { ...req.auth, id: req.auth!.userId }, csrfToken: req.auth!.csrfToken }));
 
 router.post("/auth/persona", requireAuth, async (req, res) => {
   if (req.auth!.actualRole !== "owner") { res.status(403).json({ error: "Only the owner can preview another role" }); return; }
@@ -100,7 +101,7 @@ router.post("/auth/persona", requireAuth, async (req, res) => {
   const token = req.cookies?.[SESSION_COOKIE];
   await db.update(sessionsTable).set({ previewRole: requested }).where(eq(sessionsTable.tokenHash, hashToken(token)));
   await audit(requested ? "auth.persona_preview_started" : "auth.persona_preview_ended", { userId: req.auth!.userId, entityType: "session", ip: req.ip, details: { role: requested } });
-  res.json({ user: { id: req.auth!.userId, email: req.auth!.email, name: req.auth!.name, role: requested ?? "owner", actualRole: "owner", previewRole: requested }, csrfToken: req.auth!.csrfToken });
+  res.json({ workspaceScope: workspaceScopeKey(), user: { id: req.auth!.userId, email: req.auth!.email, name: req.auth!.name, role: requested ?? "owner", actualRole: "owner", previewRole: requested }, csrfToken: req.auth!.csrfToken });
 });
 
 router.post("/auth/logout", requireAuth, async (req, res) => {

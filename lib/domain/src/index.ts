@@ -15,3 +15,6 @@ export * from "./proposal-deposit";
 export * from "./stock-return-plan";
 export * from "./inventory-accounting-case";
 export * from "./business-summary";
+export * from "./company-profile";
+export * from "./lead-stages";
+export * from "./integration-health";

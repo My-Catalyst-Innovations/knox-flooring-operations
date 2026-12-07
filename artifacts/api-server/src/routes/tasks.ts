@@ -11,6 +11,8 @@ import {
   DeleteTaskParams,
 } from "@workspace/api-zod";
 import { stripNulls } from "../lib/strip-nulls";
+import { domainRoute } from "../lib/domain-http";
+import { createOnce } from "../lib/creation-request";
 import {
   gcalInsertEvent,
   gcalPatchEvent,
@@ -72,7 +74,7 @@ router.get("/tasks", async (_req, res): Promise<void> => {
   res.json(ListTasksResponse.parse(tasks.map(stripNulls)));
 });
 
-router.post("/tasks", async (req, res): Promise<void> => {
+router.post("/tasks", domainRoute(async (req, res): Promise<void> => {
   const parsed = CreateTaskBody.safeParse(req.body);
   if (!parsed.success) {
     req.log.warn({ diagnostic: "request_validation_failed" }, "Invalid task body");
@@ -96,15 +98,21 @@ router.post("/tasks", async (req, res): Promise<void> => {
     updatedAt: now,
   };
 
-  const [task] = await db.insert(tasksTable).values(values).returning();
-  await pushCreate(task);
+  const { requestKey: _requestKey, ...data } = parsed.data;
+  const creation = await createOnce({ requestKey: req.body.requestKey, actorUserId: req.auth?.userId, operation: "task.create", payload: data,
+    load: async (tx, id) => (await tx.select().from(tasksTable).where(eq(tasksTable.id, id)))[0],
+    create: async tx => (await tx.insert(tasksTable).values(values).returning())[0],
+  });
+  const task = creation.record;
+  if (!creation.replayed) await pushCreate(task);
 
   const [fresh] = await db
     .select()
     .from(tasksTable)
     .where(eq(tasksTable.id, task.id));
+  res.setHeader("Idempotency-Status", creation.protected ? (creation.replayed ? "replayed" : "created") : "legacy-unprotected");
   res.status(201).json(UpdateTaskResponse.parse(stripNulls(fresh ?? task)));
-});
+}));
 
 router.patch("/tasks/:id", async (req, res): Promise<void> => {
   const params = UpdateTaskParams.safeParse(req.params);

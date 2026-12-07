@@ -68,6 +68,7 @@ export interface LaborEntry {
 }
 
 export interface MaterialUsage {
+  financialAccess?: "full" | "restricted";
   productId?: string | null;
   movementId?: string | null;
   callbackId?: string | null;
@@ -75,7 +76,7 @@ export interface MaterialUsage {
   jobId: string;
   material: string;
   quantity: number;
-  cost: number;
+  cost: number | null;
   notes: string;
   createdAt: string;
 }
@@ -95,13 +96,14 @@ export interface JobPhoto {
 }
 
 export interface Job {
+  financialAccess?: "full" | "restricted";
   migrationCutover?: import("@workspace/domain").JobMigrationCutover | null;
   customerId?: string | null;
   siteId?: string | null;
   revision?: number;
   soldAt?: string | null;
   completedAt?: string | null;
-  estimateSnapshot?: import("@workspace/domain").EstimateSnapshot | null;
+  estimateSnapshot?: import("@workspace/domain").EstimateSnapshot | { financialAccess: "restricted" } | null;
   completionChecklist?: Record<string, boolean>;
   id: string;
   jobNumber: string;
@@ -180,10 +182,11 @@ export interface ProposalLineItem {
 }
 
 export interface Proposal {
+  financialAccess?: "full" | "restricted";
   revision?: number;
   customerId?: string | null;
   siteId?: string | null;
-  estimateSnapshot?: import("@workspace/domain").EstimateSnapshot | null;
+  estimateSnapshot?: import("@workspace/domain").EstimateSnapshot | { financialAccess: "restricted" } | null;
   id: string;
   jobId?: string;
   customerName: string;

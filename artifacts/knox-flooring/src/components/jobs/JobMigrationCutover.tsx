@@ -106,7 +106,7 @@ export function JobMigrationCutover({ job }: { job: Job }) {
           Source dates and stages are retained as provenance; they do not prove
           a real booking, received stock, completion, payment or profit.
         </p>
-        <dl className="grid gap-3 sm:grid-cols-2">
+        {job.financialAccess === "restricted" ? <p className="text-sm text-muted-foreground">Internal financial details are restricted. The owner can review the imported financial history.</p> : <><dl className="grid gap-3 sm:grid-cols-2">
           <div>
             <dt>Full-job forecast revenue</dt>
             <dd>{fmtMoney(jobForecast(job)?.revenue ?? null)}</dd>
@@ -134,7 +134,7 @@ export function JobMigrationCutover({ job }: { job: Job }) {
         <p className="text-sm">
           These are separately recorded Works costs, not the job’s full
           historical actual cost.
-        </p>
+        </p></>}
         {user?.role === "owner" && !user.previewRole ? (
           <CutoverOwner job={job} />
         ) : (

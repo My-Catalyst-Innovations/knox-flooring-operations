@@ -20,7 +20,17 @@ import {
 
 import { domainRoute } from "../lib/domain-http";
 import { validateUsageReferences } from "../lib/entry-references";
+import { jobFinancialAccess, presentMaterialFinancials } from "../lib/financial-access";
+import { DomainError } from "../lib/operations-rules";
 const router: IRouter = Router();
+async function usageAccess(req: import("express").Request, jobId: string) {
+  const access = await jobFinancialAccess(req, jobId);
+  // Operations must retain the costs of the stock it receives/issues/returns.
+  return access.allowed || access.scope.role === "operations";
+}
+async function requireUsageCostAccess(req: import("express").Request, jobId: string) {
+  if (!await usageAccess(req, jobId)) throw new DomainError(403, "Recording job material costs requires the owner, Operations, or the assigned salesperson.");
+}
 
 router.get("/jobs/:id/material-usage", async (req, res): Promise<void> => {
   const params = ListMaterialUsageParams.safeParse(req.params);
@@ -34,7 +44,8 @@ router.get("/jobs/:id/material-usage", async (req, res): Promise<void> => {
     .from(materialUsageTable)
     .where(eq(materialUsageTable.jobId, params.data.id));
 
-  res.json(ListMaterialUsageResponse.parse(rows.map(stripNulls)));
+  const allowed = await usageAccess(req, params.data.id);
+  res.json(ListMaterialUsageResponse.parse(rows.map(stripNulls)).map(row => presentMaterialFinancials(row, allowed)));
 });
 
 router.post("/jobs/:id/material-usage", domainRoute(async (req, res) => {
@@ -43,6 +54,8 @@ router.post("/jobs/:id/material-usage", domainRoute(async (req, res) => {
     res.status(400).json({ error: params.error.message });
     return;
   }
+
+  await requireUsageCostAccess(req, params.data.id);
 
   const parsed = CreateMaterialUsageBody.safeParse(req.body);
   if (!parsed.success) {
@@ -78,7 +91,7 @@ router.post("/jobs/:id/material-usage", domainRoute(async (req, res) => {
   };
 
   const [row] = await db.insert(materialUsageTable).values(values).returning();
-  res.status(201).json(row);
+  res.status(201).json(presentMaterialFinancials(row, true));
 }));
 
 router.patch(
@@ -89,6 +102,8 @@ router.patch(
       res.status(400).json({ error: params.error.message });
       return;
     }
+
+    await requireUsageCostAccess(req, params.data.id);
 
     const parsed = UpdateMaterialUsageBody.safeParse(req.body);
     if (!parsed.success) {
@@ -119,7 +134,7 @@ router.patch(
       return;
     }
 
-    res.json(row);
+    res.json(presentMaterialFinancials(row, true));
   }),
 );
 
@@ -131,6 +146,8 @@ router.delete(
       res.status(400).json({ error: params.error.message });
       return;
     }
+
+    await requireUsageCostAccess(req, params.data.id);
 
     const [existing] = await db.select().from(materialUsageTable).where(and(eq(materialUsageTable.id, params.data.usageId), eq(materialUsageTable.jobId, params.data.id)));
     if (existing?.movementId) { res.status(409).json({ error: "Stock-linked usage is retained for audit. Record a return or correction in Inventory." }); return; }

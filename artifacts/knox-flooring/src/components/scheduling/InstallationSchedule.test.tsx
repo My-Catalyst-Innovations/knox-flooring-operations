@@ -216,6 +216,7 @@ describe("installation booking links", () => {
     );
     expect(dialog.getByLabelText("Job")).toHaveValue(job.id);
     expect(dialog.getByLabelText("Notes")).toHaveValue("Original notes");
+    expect(dialog.getByLabelText("Start")).toHaveValue("2026-11-24T08:00");
     expect(mocks.operation).not.toHaveBeenCalled();
     fireEvent.change(dialog.getByLabelText("Notes"), {
       target: { value: "New notes" },
@@ -226,11 +227,29 @@ describe("installation booking links", () => {
       expect(mocks.operation).toHaveBeenCalledWith(
         "/bookings/booking-1",
         "PATCH",
-        expect.objectContaining({ revision: 3, notes: "New notes" }),
+        expect.objectContaining({ revision: 3, notes: "New notes", startAt: "2026-11-24T13:00:00.000Z", endAt: "2026-11-24T15:00:00.000Z" }),
       ),
     );
     expect(
       await screen.findByText("Installation booking saved."),
     ).toBeVisible();
+  });
+
+  it("requires an explicit Eastern occurrence before creating a clock-change booking", async () => {
+    window.history.replaceState({}, "", "/calendar?create=1&jobId=job-1&date=2026-11-01");
+    mocks.operation.mockResolvedValue({});
+    render(<InstallationSchedule />);
+    const dialog=within(await screen.findByRole("dialog", { name: "Book installation" }));
+    fireEvent.change(dialog.getByLabelText("Crew"), { target: { value: crew.id } });
+    fireEvent.change(dialog.getByLabelText(/Planned person-hours/), { target: { value: "2" } });
+    fireEvent.change(dialog.getByLabelText("Start"), { target: { value: "2026-11-01T01:30" } });
+    fireEvent.change(dialog.getByLabelText("End"), { target: { value: "2026-11-01T02:30" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save booking" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("occurs twice");
+    expect(mocks.operation).not.toHaveBeenCalled();
+    fireEvent.change(dialog.getByLabelText(/Start repeated Eastern hour/), { target: { value: "later" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save booking" }));
+    await waitFor(() => expect(mocks.operation).toHaveBeenCalledWith("/bookings", "POST", expect.objectContaining({ startAt: "2026-11-01T06:30:00.000Z", endAt: "2026-11-01T07:30:00.000Z" })));
+    expect(mocks.operation.mock.calls[0][2]).not.toHaveProperty("startOccurrence");
   });
 });

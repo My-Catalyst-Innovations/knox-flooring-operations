@@ -17,6 +17,8 @@ import { verifiedProjectForJob } from "./quickbooks-projects";
 import { assertCutoverInvoiceSubmission } from "./job-cutover-invoices";
 import { assertCutoverProviderJobAllowed } from "./job-cutover";
 import { cutoverHash } from "./cutover-hash";
+import { observeQuickBooksPoll } from "./quickbooks-poll-observation";
+import { hasConcurrentQuickBooksInvoiceChanges } from "./quickbooks-invoice-conflict";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type QueueJob = typeof quickbooksSyncJobsTable.$inferSelect;
@@ -412,8 +414,7 @@ export async function importInvoice(quickbooksId: string, connection: NonNullabl
   const importedAt = new Date();
   const payment = quickBooksInvoicePaymentState(local, remote, importedAt);
   if (!payment) return;
-  const remoteUpdated = String(remote.MetaData?.LastUpdatedTime ?? "");
-  if (link.lastSyncedAt && local.updatedAt > link.lastSyncedAt && remoteUpdated > link.lastSyncedAt) {
+  if (hasConcurrentQuickBooksInvoiceChanges(local.updatedAt, link.lastSyncedAt, remote.MetaData?.LastUpdatedTime)) {
     const [existing] = await db.select().from(quickbooksConflictsTable).where(and(eq(quickbooksConflictsTable.entityType, "invoice"), eq(quickbooksConflictsTable.localId, local.id), eq(quickbooksConflictsTable.status, "open"))).limit(1);
     if (!existing) await db.insert(quickbooksConflictsTable).values({ id: randomUUID(), entityType: "invoice", localId: local.id, quickbooksId, localSnapshot: local as any, quickbooksSnapshot: remote, createdAt: new Date().toISOString() });
     return;
@@ -467,13 +468,19 @@ async function pollChanges() {
   if (lastCdcRun?.connectionId === connection.id && startedAt - lastCdcRun.startedAt < 5 * 60_000) return;
   lastCdcRuns.set(scope, { connectionId: connection.id, startedAt });
   const changedSince = connection.lastCdcAt ?? new Date(startedAt - 24 * 60 * 60_000).toISOString();
-  const result = await qboRequest(`/cdc?entities=Invoice,Payment&changedSince=${encodeURIComponent(changedSince)}`, {}, connection.id);
-  for (const invoiceId of quickBooksCdcInvoiceIds(result)) await importInvoice(invoiceId, connection);
-  const now = new Date().toISOString();
-  await db.update(quickbooksConnectionsTable).set({ lastCdcAt: new Date(startedAt).toISOString(), lastSyncAt: now, updatedAt: now })
-    .where(and(eq(quickbooksConnectionsTable.id, connection.id), eq(quickbooksConnectionsTable.status, "connected"),
-      or(sql`${quickbooksConnectionsTable.lastCdcAt} is null`, lte(quickbooksConnectionsTable.lastCdcAt, new Date(startedAt).toISOString())),
-    ));
+  await observeQuickBooksPoll(connection, async () => {
+    const result = await qboRequest(`/cdc?entities=Invoice,Payment&changedSince=${encodeURIComponent(changedSince)}`, {}, connection.id);
+    for (const invoiceId of quickBooksCdcInvoiceIds(result)) await importInvoice(invoiceId, connection);
+    const now = new Date().toISOString();
+    const saved = await db.update(quickbooksConnectionsTable).set({ lastCdcAt: new Date(startedAt).toISOString(), lastSyncAt: now, updatedAt: now })
+      .where(and(eq(quickbooksConnectionsTable.id, connection.id), eq(quickbooksConnectionsTable.status, "connected"),
+        or(sql`${quickbooksConnectionsTable.lastCdcAt} is null`, lte(quickbooksConnectionsTable.lastCdcAt, new Date(startedAt).toISOString())),
+      )).returning({ id: quickbooksConnectionsTable.id });
+    return saved.length > 0;
+  }, async (action, observation) => {
+    try { await audit(action, observation); }
+    catch { logger.error({ diagnostic: "qbo_worker_failed" }, "QuickBooks poll observation could not be saved"); }
+  });
 }
 
 const timers = new Map<string, NodeJS.Timeout>();

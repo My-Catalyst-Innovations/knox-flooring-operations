@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/auth";
+import { DemoCenter } from "@/components/demo/DemoCenter";
 
 /** Installer navigation intentionally never imports the global workspace store. */
 export function InstallerNavigation() {
@@ -37,6 +38,9 @@ export function InstallerNavigation() {
           <Button asChild variant="ghost">
             <Link href="/profile">My profile</Link>
           </Button>
+          <Button variant="outline" onClick={() => window.dispatchEvent(new Event("knox:demo-center"))}>
+            Training
+          </Button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm">
@@ -67,6 +71,7 @@ export function InstallerNavigation() {
           {error}
         </p>
       )}
+      <DemoCenter />
     </div>
   );
 }

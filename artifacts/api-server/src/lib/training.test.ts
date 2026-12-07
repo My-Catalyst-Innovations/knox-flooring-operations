@@ -4,11 +4,10 @@ import { hasMeasuredRoom, practiceCustomerName, trainingPracticeAccess } from ".
 
 describe("training manifest", () => {
   it("covers every primary application page with contextual help", () => {
-    expect(PAGE_GUIDES).toHaveLength(30);
     expect(PAGE_GUIDES.map((guide) => guide.key)).toEqual(expect.arrayContaining([
       "dashboard", "ai-operations", "leads", "pipeline", "estimator", "proposals", "jobs", "schedule", "calendar", "tasks",
       "materials", "inventory", "invoices", "commissions", "sales", "customers", "reports", "settings", "integration-health", "demo-outbox",
-      "suppliers", "legacy-history", "active-job-imports", "open-po-imports", "messages", "warehouse-bins", "physical-pieces", "purchase-orders", "customer-detail", "phone-warehouse",
+      "suppliers", "legacy-history", "active-job-imports", "open-po-imports", "messages", "warehouse-bins", "physical-pieces", "purchase-orders", "customer-detail", "phone-warehouse", "installer-work",
     ]));
   });
 
@@ -42,7 +41,12 @@ describe("training manifest", () => {
       expect(findTrainingStep(step.id)?.step.narration).toBe(step.narration);
     }
     expect(findTrainingStep("unregistered-user-speech")).toBeNull();
-    expect(findTrainingStep("guide-dashboard")?.step.narration).toBe(PAGE_GUIDES[0].narration);
+    expect(findTrainingStep("guide-dashboard")?.step.narration).toBe(PAGE_GUIDES.find((guide) => guide.key === "dashboard")!.narration);
+    const registeredIds = [...steps.map((step) => step.id), ...PAGE_GUIDES.map((guide) => `guide-${guide.key}`)];
+    expect(new Set(registeredIds).size).toBe(registeredIds.length);
+    const installer = TRAINING_MISSIONS.find((mission) => mission.role === "installer")!;
+    expect(installer.steps.every((step) => step.route === "/work-guides" && step.target === "installer-work")).toBe(true);
+    expect(findTrainingStep("guide-installer-work")?.step.narration).toBe(PAGE_GUIDES.find((guide) => guide.key === "installer-work")!.narration);
   });
 
   it("does not falsely complete an action checkpoint", () => {

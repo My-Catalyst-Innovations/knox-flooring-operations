@@ -1,3 +1,4 @@
+import { useCreationAttempt } from "@/hooks/use-creation-attempt";
 import { DataBoundary } from "@/components/layout/DataBoundary";
 import { useUnsavedForm } from "@/hooks/use-unsaved-changes";
 import { useCreateContext } from "@/hooks/use-create-context";
@@ -185,6 +186,7 @@ export default function Leads() {
   const { queryState, leads, settings, addLead, updateLead } = useStore();
   const { convertLeadToJob, pendingLeadIds } = useLeadConversion();
   const { toast } = useToast();
+  const initialStage = resolveStages(settings.leadStages)[0];
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [form, setForm] = useState<FormState>(emptyForm);
   const unsaved = useUnsavedForm(isFormOpen, form);
@@ -193,6 +195,14 @@ export default function Leads() {
   const [lostLead, setLostLead] = useState<Lead | null>(null);
   const [lostReason, setLostReason] = useState("");
   const boardRef = useRef<HTMLDivElement>(null);
+  const scrollStages = (direction: -1 | 1) => {
+    const board = boardRef.current;
+    if (!board) return;
+    const column = board.querySelector<HTMLElement>("[data-lead-stage]");
+    const gap = column?.parentElement ? Number.parseFloat(window.getComputedStyle(column.parentElement).columnGap) || 16 : 16;
+    const width = column?.getBoundingClientRect().width || Math.min(288, board.clientWidth);
+    board.scrollBy({ left: direction * (width + gap), behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
   const [search, setSearch] = useUrlState<string>("q", "");
   const [stageFilter, setStageFilter] = useUrlState<string>("stage", "All");
   const [followUpFilter, setFollowUpFilter] = useUrlState<string>("followUp", "All");
@@ -202,13 +212,16 @@ export default function Leads() {
   const context = useCreateContext(query.params.toString(), createRequested);
   const initializedCreate = useRef<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const creation = useCreationAttempt<Parameters<typeof addLead>[0]>();
   const [saveError, setSaveError] = useState("");
   useEffect(() => {
     if (!createRequested) { initializedCreate.current = null; return; }
     if (context.loading || initializedCreate.current === context.key) return;
     initializedCreate.current = context.key;
+    if (creation.hasPending()) { setIsFormOpen(true); return; }
     const initial = context.found ? { ...emptyForm, customerId: context.customerId, siteId: context.siteId ?? undefined, customerName: context.customerName, phone: context.phone, email: context.email, address: context.address, street: context.address, city: context.city || emptyForm.city, flooringInterest: context.flooringType ?? emptyForm.flooringInterest, source: "Repeat Customer" as LeadSource } : emptyForm;
-    setForm(initial); unsaved.reset(initial); setSaveError(""); setIsFormOpen(true);
+    const staged = { ...initial, stage: initialStage };
+    setForm(staged); unsaved.reset(staged); setSaveError(""); setIsFormOpen(true);
   }, [createRequested, context.loading, context.key]);
   const closeForm = (open: boolean) => { if (saving || (!open && !unsaved.confirmDiscard())) return; setIsFormOpen(open); if (!open) query.update({ create: null }); };
   const clearFilters = () => query.update({ q: null, stage: null, followUp: null });
@@ -220,18 +233,21 @@ export default function Leads() {
     setForm((f) => ({ ...f, [key]: value, ...(key === "customerName" ? { customerId: undefined, siteId: undefined } : key === "address" || key === "street" ? { siteId: undefined } : {}) }));
 
   const openAdd = () => {
-    unsaved.reset(emptyForm);
+    if (creation.hasPending()) { setIsFormOpen(true); return; }
+    creation.reset();
+    const initial = { ...emptyForm, stage: initialStage };
+    unsaved.reset(initial);
     setSaveError("");
-    setForm(emptyForm);
+    setForm(initial);
     setIsFormOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || creation.busy.current) return;
     setSaving(true); setSaveError("");
     try {
-    await addLead({
+    const saved = await creation.execute(() => ({
       ...form,
       followUpDate: form.followUpDate || undefined,
       sortOrder: -Date.now(),
@@ -243,12 +259,13 @@ export default function Leads() {
           note: `Lead created from ${form.source}.`,
         },
       ],
-    });
+    }), addLead);
+    if (!saved) return;
     setIsFormOpen(false);
     setForm(emptyForm);
     toast({ title: "Lead created" });
     query.update({ create: null });
-    } catch (error) { setSaveError(error instanceof Error ? error.message : "Unable to save this lead. Your changes are still here."); }
+    } catch (error) { setSaveError(creation.errorMessage(error)); }
     finally { setSaving(false); }
   };
 
@@ -430,16 +447,25 @@ export default function Leads() {
         <div className="flex items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground">Move across the stages to view Won and Lost.</p>
           <div className="flex shrink-0 gap-1">
-            <Button type="button" variant="outline" size="icon" aria-label="Scroll lead stages left" onClick={() => boardRef.current?.scrollBy({ left: -304, behavior: "smooth" })}>
+            <Button type="button" variant="outline" size="icon" aria-label="Scroll lead stages left" onClick={() => scrollStages(-1)}>
               <ChevronLeft className="h-4 w-4" />
             </Button>
-            <Button type="button" variant="outline" size="icon" aria-label="Scroll lead stages right" onClick={() => boardRef.current?.scrollBy({ left: 304, behavior: "smooth" })}>
+            <Button type="button" variant="outline" size="icon" aria-label="Scroll lead stages right" onClick={() => scrollStages(1)}>
               <ChevronRight className="h-4 w-4" />
             </Button>
           </div>
         </div>
-        <div ref={boardRef} tabIndex={0} aria-label="Lead pipeline stages" className="h-[calc(100dvh-23rem)] min-h-[340px] max-h-[680px] w-full max-w-full overflow-auto overscroll-contain pb-4">
-          <div className="flex w-max min-w-full gap-4 pr-4">
+        <div ref={boardRef} role="region" tabIndex={0} aria-label="Lead pipeline stages" onKeyDown={(event) => {
+          if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return;
+          if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            scrollStages(event.key === "ArrowLeft" ? -1 : 1);
+          } else if (event.key === "Home" || event.key === "End") {
+            event.preventDefault();
+            event.currentTarget.scrollTo({ left: event.key === "Home" ? 0 : event.currentTarget.scrollWidth, behavior: "auto" });
+          }
+        }} className="h-[calc(100dvh-23rem)] min-h-[340px] max-h-[680px] w-full max-w-full overflow-auto overscroll-contain pb-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <div className="grid w-full grid-flow-col auto-cols-[min(18rem,100%)] gap-4 pr-4">
           {stages.filter((stage) => stageFilter === "All" || stage === stageFilter).map((stage, stageIndex) => {
             const stageLeads = filteredLeads
               .filter((l) => l.stage === stage)
@@ -453,8 +479,9 @@ export default function Leads() {
                 key={stage}
                 role="group"
                 aria-label={`${stage} stage`}
+                data-lead-stage={stage}
                 className={cn(
-                  "w-72 shrink-0 rounded-lg border border-t-4 bg-muted/30 flex flex-col",
+                  "min-w-0 rounded-lg border border-t-4 bg-muted/30 flex flex-col",
                   stageAccent(stage, stageIndex),
                   dragOverStage === stage && "ring-2 ring-primary",
                 )}
@@ -621,6 +648,7 @@ export default function Leads() {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="space-y-6">
+            <fieldset disabled={saving || creation.locked} className="space-y-6 min-w-0">
             <section className="space-y-3">
               <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
                 Contact
@@ -962,10 +990,11 @@ export default function Leads() {
               </div>
             </section>
 
+            </fieldset>
             <DialogFooter>
               {saveError && <p role="alert" className="mr-auto text-sm text-destructive">{saveError}</p>}
               <Button type="button" variant="outline" disabled={saving} onClick={() => closeForm(false)}>Cancel</Button>
-              <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Create Lead"}</Button>
+              <Button type="submit" disabled={saving}>{saving ? "Saving…" : creation.locked ? "Retry Same Save" : "Create Lead"}</Button>
             </DialogFooter>
           </form>
         </DialogContent>

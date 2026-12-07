@@ -4,7 +4,8 @@ import { useMemo, useState } from "react";
 import { useUrlState } from "@/hooks/use-url-state";
 import { recordedJobDate, inReportingPeriod } from "@/lib/reporting";
 import { useToast } from "@/hooks/use-toast";
-import { useStore } from "@/hooks/use-store";
+import { useAuth } from "@/contexts/auth";
+import { operation, useOperation, useRefreshOperations } from "@/lib/operations";
 import { DataBoundary } from "@/components/layout/DataBoundary";
 import { useUnsavedForm } from "@/hooks/use-unsaved-changes";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,7 +59,15 @@ import {
 import { cn } from "@/lib/utils";
 import { stageIndex } from "@/lib/stages";
 import { computeCosting, computeCommission, commissionRateFor } from "@/lib/costing";
-import { Salesperson } from "@/lib/types";
+import type { Job, Proposal, Salesperson, Settings } from "@/lib/types";
+
+type SalesPerformanceData = {
+  scope: "company" | "assigned" | "unlinked";
+  jobs: Job[];
+  proposals: Proposal[];
+  salespeople: Salesperson[];
+  settings: Pick<Settings, "commissionBasis" | "defaultCommissionRate">;
+};
 
 type RangeKey = "month" | "quarter" | "year" | "all" | "custom";
 
@@ -118,16 +127,14 @@ const emptyForm = {
 };
 
 export default function SalesPerformance() {
-  const {
-    queryState,
-    jobs,
-    proposals,
-    salespeople,
-    settings,
-    addSalesperson,
-    updateSalesperson,
-    deleteSalesperson,
-  } = useStore();
+  const { user } = useAuth();
+  const canManage = user?.role === "owner";
+  const refresh = useRefreshOperations();
+  const report = useOperation<SalesPerformanceData>("/salespeople/performance", ["owner", "sales"]);
+  const { jobs = [], proposals = [], salespeople = [], settings = { commissionBasis: "Gross Profit", defaultCommissionRate: 0 } } = report.data ?? {};
+  const addSalesperson = async (data: unknown) => { await operation("/salespeople", "POST", data); await refresh(); };
+  const updateSalesperson = async (id: string, data: unknown) => { await operation(`/salespeople/${encodeURIComponent(id)}`, "PATCH", data); await refresh(); };
+  const deleteSalesperson = async (id: string) => { await operation(`/salespeople/${encodeURIComponent(id)}`, "DELETE"); await refresh(); };
   const now = new Date();
 
   const [range, setRange] = useUrlState<RangeKey>("period", "year");
@@ -271,7 +278,7 @@ export default function SalesPerformance() {
 
   const summaryCards = [
     {
-      label: "Top Performer",
+      label: canManage ? "Top Performer" : "Your performance",
       value: topRep ? topRep.rep.name : "—",
       sub: topRep ? `${fmtMoney(topRep.totalRevenue)} sold` : "No sales yet",
       icon: Trophy,
@@ -285,7 +292,7 @@ export default function SalesPerformance() {
     {
       label: "Sold value (estimated)",
       value: fmtMoney(teamTotals.totalRevenue),
-      sub: "Team total",
+      sub: canManage ? "Team total" : "Your assigned jobs",
       icon: DollarSign,
     },
     {
@@ -296,8 +303,7 @@ export default function SalesPerformance() {
     },
   ];
 
-  const failedQuery = [queryState.jobs, queryState.salespeople, queryState.proposals].find((query) => query.isLoading || query.isError);
-  if (failedQuery) return <DataBoundary query={failedQuery} name="sales records"><span /></DataBoundary>;
+  if (report.isLoading || report.isError) return <DataBoundary query={report} name="sales records"><span /></DataBoundary>;
   return (
     <div className="space-y-6">
       <UnreconciledReportNotice jobs={jobs} />
@@ -310,6 +316,7 @@ export default function SalesPerformance() {
           <p className="text-muted-foreground mt-1">
             Sales use recorded approval dates. Completed values use recorded completion dates; both are estimated contract values.
           </p>
+          {!canManage && <p className="mt-2 text-sm text-muted-foreground">Only performance assigned to your sales account is included.</p>}
         </div>
         <div className="flex items-center gap-2">
           <Select value={range} onValueChange={(v: RangeKey) => setRange(v)}>
@@ -324,11 +331,13 @@ export default function SalesPerformance() {
               <SelectItem value="custom">Custom Range</SelectItem>
             </SelectContent>
           </Select>
-          <Button onClick={openAdd}>
+          {canManage && <Button onClick={openAdd}>
             <Plus className="w-4 h-4 mr-1.5" /> Add Rep
-          </Button>
+          </Button>}
         </div>
       </div>
+
+      {report.data?.scope === "unlinked" && <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">Your sign-in is not linked to one unique salesperson. Ask the owner to match your sign-in email to your salesperson record. Company results remain private until that link is resolved.</div>}
 
       {range === "custom" && (
         <div className="flex flex-wrap items-end gap-3">
@@ -373,7 +382,7 @@ export default function SalesPerformance() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <Medal className="w-5 h-5 text-primary" /> Leaderboard
+            <Medal className="w-5 h-5 text-primary" /> {canManage ? "Leaderboard" : "Assigned sales performance"}
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
@@ -389,17 +398,17 @@ export default function SalesPerformance() {
                   <TableHead className="text-right">Acceptance</TableHead>
                   <TableHead className="text-right">Avg Margin</TableHead>
                   <TableHead className="text-right">Commission</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  {canManage && <TableHead className="text-right">Actions</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {metrics.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={9}
+                      colSpan={canManage ? 9 : 8}
                       className="text-center text-muted-foreground py-10"
                     >
-                      No salespeople yet. Add your first rep to start tracking.
+                      {canManage ? "No salespeople yet. Add your first rep to start tracking." : "No assigned performance is available."}
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -448,7 +457,7 @@ export default function SalesPerformance() {
                             : ""}
                         </div>
                       </TableCell>
-                      <TableCell className="text-right whitespace-nowrap">
+                      {canManage && <TableCell className="text-right whitespace-nowrap">
                         <Button
                           variant="ghost"
                           size="icon"
@@ -467,7 +476,7 @@ export default function SalesPerformance() {
                         >
                           <Trash2 className="w-4 h-4" />
                         </Button>
-                      </TableCell>
+                      </TableCell>}
                     </TableRow>
                   ))
                 )}
@@ -477,7 +486,7 @@ export default function SalesPerformance() {
         </CardContent>
       </Card>
 
-      <Dialog open={isFormOpen} onOpenChange={(next) => { if (!saving && (next || unsaved.confirmDiscard())) setIsFormOpen(next); }}>
+      {canManage && <><Dialog open={isFormOpen} onOpenChange={(next) => { if (!saving && (next || unsaved.confirmDiscard())) setIsFormOpen(next); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -603,7 +612,7 @@ export default function SalesPerformance() {
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
-      </AlertDialog>
+      </AlertDialog></>}
     </div>
   );
 }

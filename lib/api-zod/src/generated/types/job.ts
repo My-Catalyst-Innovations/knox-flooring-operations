@@ -9,6 +9,7 @@ import type { CrewAssigned } from './crewAssigned';
 import type { FlooringType } from './flooringType';
 import type { JobCompletionChecklist } from './jobCompletionChecklist';
 import type { JobEstimateSnapshot } from './jobEstimateSnapshot';
+import type { JobFinancialAccess } from './jobFinancialAccess';
 import type { JobStatus } from './jobStatus';
 import type { MaterialStatusBadge } from './materialStatusBadge';
 import type { PriorityLevel } from './priorityLevel';
@@ -17,6 +18,8 @@ import type { Room } from './room';
 import type { StageEvent } from './stageEvent';
 
 export interface Job {
+  /** Restricted internal financial values are unavailable, never zero. */
+  financialAccess?: JobFinancialAccess;
   id: string;
   jobNumber: string;
   customerName: string;

@@ -1,7 +1,7 @@
 /** Disposable PostgreSQL/Graph simulator. Never included in production build. */
 import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
-import { db, pool, crewsTable, crewBookingsTable, outlookBookingSyncTable, outlookBookingReviewsTable, outlookCalendarConnectionTable, jobsTable } from "@workspace/db";
+import { db, pool, crewsTable, crewBookingsTable, outlookBookingSyncTable, outlookBookingReviewsTable, outlookCalendarConnectionTable, jobsTable, auditEventsTable } from "@workspace/db";
 import { listOutlookBookingReviews, processOutlookBookingQueue, resolveOutlookBookingReview } from "../src/lib/outlook-calendar";
 import { getOutlookConfig, sealOutlookSecret } from "../src/lib/outlook-graph";
 
@@ -80,6 +80,7 @@ try {
   event.subject = "Outlook title retained"; event.body = { contentType: "html", content: "External notes and meeting link" }; edit(event, 16); await poll();
   row = await review(); concurrent = true;
   await assert.rejects(resolve(row, "reapply_local"), /changed while saving/);
+  assert.ok((await db.select().from(auditEventsTable).where(eq(auditEventsTable.entityId, bookingId))).some(entry => entry.details.source === "resolution_write_rejected" && entry.details.providerStatus === 412));
   assert.equal(event.start.dateTime, rawAt(at(17)).dateTime); assert.equal((await readBooking()).startAt, at(15));
   row = await review(); await resolve(row, "reapply_local");
   assert.equal(event.start.dateTime, rawAt(at(15)).dateTime); assert.deepEqual(Object.keys(lastPatch!).sort(), ["end", "start"]);
@@ -89,6 +90,15 @@ try {
   // A local edit still uses conditional, schedule-only writes after acceptance.
   await db.update(crewBookingsTable).set({ startAt: at(18), endAt: at(19), revision: 3 }).where(eq(crewBookingsTable.id, bookingId));
   await poll(); assert.equal(event.start.dateTime, rawAt(at(18)).dateTime); assert.equal(event.subject, "Outlook title retained");
+  const writesBeforeVersionOnly = writes;
+  bump(event); await poll(); row = await review();
+  assert.equal(row.diagnostics.classification, "provider_version_changed");
+  assert.deepEqual(row.diagnostics.changedFields, []);
+  assert.equal(writes, writesBeforeVersionOnly, "Unexplained version changes still require review; diagnostics do not authorize an overwrite");
+  const diagnostics = (await db.select().from(auditEventsTable).where(eq(auditEventsTable.entityId, bookingId))).find(entry => entry.details.source === "preflight" && (entry.details.diagnostics as any)?.classification === "provider_version_changed");
+  assert.equal(diagnostics?.details.localRevision, 3); assert.equal(diagnostics?.details.syncedRevision, 3);
+  assert.ok(!JSON.stringify(diagnostics?.details).includes(event.changeKey), "Diagnostics exclude raw provider versions");
+  await resolve(row, "reapply_local");
   denied = true; await poll(); denied = false;
   assert.equal(await review(), undefined); assert.match((await readSync()).lastError!, /denied/);
   await poll(); assert.equal((await readSync()).lastError, null);

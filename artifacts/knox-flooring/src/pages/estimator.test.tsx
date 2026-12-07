@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { EstimateInput } from "@workspace/domain";
 import Estimator from "./estimator";
 
-const state = vi.hoisted(() => ({ inputs: null as EstimateInput | null, persist: vi.fn(), converted: false }));
+const state = vi.hoisted(() => ({ inputs: null as EstimateInput | null, persist: vi.fn(), discard: vi.fn(), converted: false }));
 vi.mock("wouter", () => ({ useLocation: () => ["/estimator", vi.fn()], useSearch: () => "draft=estimate-1" }));
 vi.mock("@/hooks/use-create-context", () => ({ useCreateContext: () => ({ key: "", loading: false }) }));
 vi.mock("@/hooks/use-unsaved-changes", () => ({ useUnsavedChanges: vi.fn() }));
@@ -20,12 +20,13 @@ vi.mock("@/hooks/use-estimate-draft", async () => {
   const { useState } = await import("react");
   return { useEstimateDraft: () => {
     const [inputs, update] = useState(state.inputs!);
-    return { inputs, update, status: "Saved", draft: { id: "estimate-1", state: state.converted ? "Converted" : "Draft" }, persist: state.persist, loading: false };
+    return { inputs, update, status: "Saved", draft: { id: "estimate-1", state: state.converted ? "Converted" : "Draft" }, persist: state.persist, discard: state.discard, discarding: false, loading: false };
   } };
 });
 beforeEach(() => {
   state.converted = false;
   state.persist.mockReset();
+  state.discard.mockReset().mockResolvedValue(true);
   state.inputs = {
     customerName: "Fictional review", city: "Knoxville", flooringType: "Hardwood",
     rooms: [{ id: "r1", name: "Living room", length: 10, width: 30 }],
@@ -64,4 +65,21 @@ it("keeps converted estimate pricing read-only", () => {
   render(<Estimator />);
   expect(screen.getByRole("button", { name: "Review current catalog prices" })).toBeDisabled();
   expect(screen.getByText("$2,500.00")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Discard draft" })).not.toBeInTheDocument();
+});
+it("keeps the estimate when the user declines the explicit discard confirmation", () => {
+  render(<Estimator />);
+  fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("including autosaved measurements");
+  fireEvent.click(screen.getByRole("button", { name: "Keep draft" }));
+  expect(state.discard).not.toHaveBeenCalled(); expect(state.persist).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Target margin (%)")).toHaveValue(40);
+});
+it("only discards after confirmation, without starting another autosave", async () => {
+  render(<Estimator />);
+  fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+  fireEvent.click(screen.getByRole("button", { name: "Discard estimate" }));
+  await waitFor(() => expect(state.discard).toHaveBeenCalledOnce());
+  expect(state.persist).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
 });

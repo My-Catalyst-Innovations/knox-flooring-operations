@@ -2450,6 +2450,39 @@ paths:
           description: Not authorized
         "409":
           description: Revision conflict or unmet requirements
+    delete:
+      operationId: discardEstimateDraft
+      tags:
+        - operations
+      summary: Explicitly discard an owned, unconverted estimate draft
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  description: Last acknowledged revision; null only permits discarding an as-yet absent draft identifier.
+      responses:
+        "204":
+          description: Discarded; repeated owner request is safe
+        "400":
+          description: Invalid input
+        "403":
+          description: Not authorized
+        "404":
+          description: Draft not found or owned by another user
+        "409":
+          description: Revision conflict, unconfirmed save, or converted document
+        "428":
+          description: Revision precondition missing
   /estimate-drafts/{id}/convert:
     post:
       operationId: convertEstimateDraft
@@ -2941,8 +2974,11 @@ components:
           nullable: true
     LaborEntry:
       type: object
-      required: [ id, jobId, date, crew, workerType, hourlyCost, hours, notes, accountingStatus, createdAt ]
+      required: [ id, jobId, date, crew, hours, notes, createdAt ]
       properties:
+        financialAccess:
+          type: string
+          enum: [ full, restricted ]
         id:
           type: string
         jobId:
@@ -3039,8 +3075,11 @@ components:
           nullable: true
     MaterialUsage:
       type: object
-      required: [ id, jobId, material, quantity, cost, vendorName, accountingStatus, notes, createdAt ]
+      required: [ id, jobId, material, quantity, cost, notes, createdAt ]
       properties:
+        financialAccess:
+          type: string
+          enum: [ full, restricted ]
         id:
           type: string
         jobId:
@@ -3051,6 +3090,7 @@ components:
           type: number
         cost:
           type: number
+          nullable: true
         vendorName:
           type: string
         vendorExternalId:
@@ -3416,6 +3456,10 @@ components:
         - createdAt
         - updatedAt
       properties:
+        financialAccess:
+          type: string
+          enum: [ full, restricted ]
+          description: Restricted internal financial values are unavailable, never zero.
         id:
           type: string
         jobNumber:
@@ -3771,6 +3815,10 @@ components:
         - signature
         - createdAt
       properties:
+        financialAccess:
+          type: string
+          enum: [ full, restricted ]
+          description: Customer-facing quote prices remain available; internal estimate costs may be restricted.
         id:
           type: string
         jobId:
@@ -3937,6 +3985,8 @@ components:
           nullable: true
     ProposalUpdate:
       type: object
+      required:
+        - revision
       properties:
         customerName:
           type: string
@@ -4072,9 +4122,21 @@ components:
         job:
           $ref: "#/components/schemas/Job"
         invoice:
-          $ref: "#/components/schemas/Invoice"
+          oneOf:
+            - $ref: "#/components/schemas/Invoice"
+            - $ref: "#/components/schemas/RestrictedInvoiceReference"
         materialsCreated:
           type: integer
+    RestrictedInvoiceReference:
+      type: object
+      additionalProperties: false
+      required: [ id, financialAccess ]
+      properties:
+        id:
+          type: string
+        financialAccess:
+          type: string
+          enum: [ restricted ]
     Salesperson:
       type: object
       required: [ id, name, email, phone, active, createdAt ]
@@ -4818,6 +4880,11 @@ components:
         - source
         - stage
       properties:
+        requestKey:
+          type: string
+          description: Stable unique key for this creation attempt. Reuse the identical body on retry; omitted keys retain legacy non-idempotent behavior.
+          minLength: 16
+          maxLength: 128
         customerName:
           type: string
         phone:
@@ -5166,6 +5233,11 @@ components:
       type: object
       required: [ title, startAt, endAt ]
       properties:
+        requestKey:
+          type: string
+          description: Stable unique key for this creation attempt. Reuse the identical body on retry; omitted keys retain legacy non-idempotent behavior.
+          minLength: 16
+          maxLength: 128
         title:
           type: string
         description:

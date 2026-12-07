@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Proposals from "./proposals";
+vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { role: "owner" } }) }));
 
 const mocks = vi.hoisted(() => ({ save: vi.fn(), confirm: vi.fn() }));
 const proposals = ["Alpha", "Beta"].map((name, index) => ({

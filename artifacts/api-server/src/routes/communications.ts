@@ -5,6 +5,9 @@ import {
   db,
   communicationsTable,
   demoOutboxTable,
+  leadsTable,
+  jobsTable,
+  proposalsTable,
   type CommunicationChannel,
   type CommunicationInsert,
   type CommunicationRow,
@@ -44,6 +47,7 @@ import {
   sendOutlookEmail,
 } from "../lib/outlook-calendar";
 import { OutlookError } from "../lib/outlook-graph";
+import { requireRole } from "../middlewares/auth";
 
 const router: IRouter = Router();
 
@@ -72,6 +76,7 @@ router.get("/communications/sms/status", (req, res) => {
     ...capability,
     ...(req.auth?.previewRole?{mode:"capture",readiness:"role_preview",detail:"Role preview captures texts and cannot submit to a provider."}:{}),
     serverSendAvailable: capability.serverSendAvailable && !readOnly && !req.auth?.previewRole,
+    captureAvailable: !readOnly && !!req.auth && ["owner", "sales"].includes(req.auth.role),
     ...(readOnly ? { readiness: "recovery_read_only", detail: "Company texting is unavailable in read-only recovery." } : {}),
   });
 });
@@ -108,7 +113,7 @@ router.get(
   }),
 );
 
-function messageFields(req: Request, channel: CommunicationChannel) {
+function messageFields(req: Request, channel: CommunicationChannel, captureOnly = false) {
   const input =
     channel === "email"
       ? parse(SendEmailBody, req.body)
@@ -147,18 +152,18 @@ function messageFields(req: Request, channel: CommunicationChannel) {
       "Enter a message within the channel’s length limit.",
     );
   const { leadId, customerName, customerKey: explicitCustomerKey } = input;
-  const capture = (channel==="sms"&&!!req.auth?.previewRole) || !canSendCommunication(channel, recipient);
+  const capture = captureOnly || (channel==="sms"&&!!req.auth?.previewRole) || !canSendCommunication(channel, recipient);
   const requestKey = input.idempotencyKey;
   if (requestKey !== undefined && !/^[a-zA-Z0-9._:-]{8,128}$/.test(requestKey))
     throw new DomainError(400, "Invalid send request identifier.");
-  if (!capture && !requestKey)
+  if ((!capture || captureOnly) && !requestKey)
     throw new DomainError(
       400,
       "A send request identifier is required. Reload the app and try again.",
     );
   const id = requestKey
     ? createHash("sha256")
-        .update(JSON.stringify([req.auth!.userId, channel, requestKey]))
+        .update(JSON.stringify([req.auth!.userId, captureOnly ? `${channel}:capture` : channel, requestKey]))
         .digest("hex")
     : randomUUID();
   const emailProvider: CommunicationInsert["emailProvider"] =
@@ -215,9 +220,25 @@ function matchesFields(
   );
 }
 
-function submit(channel: CommunicationChannel) {
+async function assertCaptureContext(fields: ReturnType<typeof messageFields>["fields"]) {
+  if (fields.leadId) {
+    const [lead] = await db.select({ id: leadsTable.id }).from(leadsTable).where(eq(leadsTable.id, fields.leadId)).limit(1);
+    if (!lead) throw new DomainError(404, "The linked lead is not available in this workspace.");
+  }
+  const key = fields.customerKey ?? "";
+  if (key.startsWith("job:")) {
+    const [job] = await db.select({ id: jobsTable.id }).from(jobsTable).where(eq(jobsTable.id, key.slice(4))).limit(1);
+    if (!job) throw new DomainError(404, "The linked job is not available in this workspace.");
+  } else if (key.startsWith("quote:")) {
+    const [quote] = await db.select({ id: proposalsTable.id }).from(proposalsTable).where(eq(proposalsTable.id, key.slice(6))).limit(1);
+    if (!quote) throw new DomainError(404, "The linked quote is not available in this workspace.");
+  }
+}
+
+function submit(channel: CommunicationChannel, captureOnly = false) {
   return domainRoute(async (req, res) => {
-    const { id, capture, fields } = messageFields(req, channel);
+    const { id, capture, fields } = messageFields(req, channel, captureOnly);
+    if (captureOnly) await assertCaptureContext(fields);
     const texting = !capture && channel === "sms" ? smsConfig() : null;
     const signalWire = texting?.provider === "signalwire" ? texting : null;
     const now = new Date().toISOString();
@@ -366,5 +387,8 @@ function submit(channel: CommunicationChannel) {
 
 router.post("/communications/email", submit("email"));
 router.post("/communications/sms", submit("sms"));
+// This explicit action never consults live-delivery policy or calls a provider.
+// It remains capture-only even if configuration changes after the form opens.
+router.post("/communications/sms/capture", requireRole("owner", "sales"), submit("sms", true));
 
 export default router;

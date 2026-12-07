@@ -80,7 +80,7 @@ async function findQuoteByToken(token: string): Promise<ProposalRow | null> {
     .select()
     .from(proposalsTable)
     .where(eq(proposalsTable.shareToken, token));
-  return proposal && proposal.shareToken ? proposal : null;
+  return proposal && proposal.shareToken && proposal.status !== "Draft" ? proposal : null;
 }
 
 router.get("/public/jobs/:token", async (req, res): Promise<void> => {
@@ -119,7 +119,7 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
     );
   // Prefer a converted quote, then most recently created.
   const proposal =
-    [...linkedProposals].sort((a, b) => {
+    [...linkedProposals].filter((quote) => quote.status !== "Draft" && Boolean(quote.shareToken)).sort((a, b) => {
       const aConv = a.convertedJobId === job.id ? 1 : 0;
       const bConv = b.convertedJobId === job.id ? 1 : 0;
       if (aConv !== bConv) return bConv - aConv;
@@ -280,8 +280,13 @@ router.get("/public/quotes/:token", async (req, res): Promise<void> => {
         ),
       )
       .returning();
-    proposal =
-      updated ?? (await findQuoteByToken(params.data.token)) ?? proposal;
+    proposal = updated ?? (await findQuoteByToken(params.data.token));
+    // A lost first-view update can mean the owner unpublished the quote or
+    // revoked its token. Never fall back to the earlier public snapshot.
+    if (!proposal) {
+      res.status(404).json({ error: "Quote not found" });
+      return;
+    }
   }
 
   res.json(GetPublicQuoteResponse.parse(await publicQuotePayload(proposal)));

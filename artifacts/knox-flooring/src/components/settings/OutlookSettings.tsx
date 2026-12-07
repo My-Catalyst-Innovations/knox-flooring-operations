@@ -96,7 +96,7 @@ export function OutlookSettings() {
         : "";
 
   return (
-    <Card>
+    <Card id="outlook-integration" className="scroll-mt-24">
       <CardHeader>
         <CardTitle>Microsoft Outlook</CardTitle>
         <CardDescription>

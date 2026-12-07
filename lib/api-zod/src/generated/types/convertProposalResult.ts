@@ -7,9 +7,10 @@
  */
 import type { Invoice } from './invoice';
 import type { Job } from './job';
+import type { RestrictedInvoiceReference } from './restrictedInvoiceReference';
 
 export interface ConvertProposalResult {
   job: Job;
-  invoice: Invoice;
+  invoice: Invoice | RestrictedInvoiceReference;
   materialsCreated: number;
 }

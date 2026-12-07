@@ -68,6 +68,8 @@ interface Props {
   contextLabel?: string;
   contextLoading?: boolean;
   contextKey?: string;
+  /** Explicit opener or a stable fallback when opened directly from a URL. */
+  restoreFocusTo?: () => HTMLElement | null;
 }
 
 export function InvoiceDialog({
@@ -79,12 +81,26 @@ export function InvoiceDialog({
   contextLabel,
   contextLoading = false,
   contextKey = "",
+  restoreFocusTo,
 }: Props) {
   const { jobs, queryState, addInvoice, updateInvoice } = useStore();
   const { toast } = useToast();
   const isEdit = Boolean(invoice);
   const choices = !isEdit && customerJobIds ? jobs.filter(job => customerJobIds.includes(job.id)) : jobs;
   const initialized = useRef<string | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const rememberOpener = () => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && !active.closest('[role="dialog"]')) opener.current = active;
+  };
+  const restoreOpener = (event: Event) => {
+    // Loading the selected job can replace the content while the editor stays
+    // open. Only restore the outside control after an accepted close.
+    if (open) { event.preventDefault(); return; }
+    const target = restoreFocusTo?.() ?? opener.current;
+    if (target?.isConnected) { event.preventDefault(); target.focus({ preventScroll: true }); }
+    opener.current = null;
+  };
   const loadedVersion = useRef<{ updatedAt?: string; fingerprint?: string; cutoverRevision?: number }>({});
 
   const [jobId, setJobId] = useState("");
@@ -212,11 +228,11 @@ export function InvoiceDialog({
     }
   };
 
-  if (open && !invoice && (contextLoading || queryState?.jobs.isLoading)) return <Dialog open onOpenChange={close}><DialogContent><DialogHeader><DialogTitle>New Invoice</DialogTitle><DialogDescription>Loading the selected customer or job…</DialogDescription></DialogHeader></DialogContent></Dialog>;
+  if (open && !invoice && (contextLoading || queryState?.jobs.isLoading)) return <Dialog open onOpenChange={close}><DialogContent onOpenAutoFocus={rememberOpener} onCloseAutoFocus={restoreOpener}><DialogHeader><DialogTitle>New Invoice</DialogTitle><DialogDescription>Loading the selected customer or job…</DialogDescription></DialogHeader></DialogContent></Dialog>;
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto" onOpenAutoFocus={rememberOpener} onCloseAutoFocus={restoreOpener}>
         <DialogHeader>
           <DialogTitle>{isEdit ? "Edit Invoice" : "New Invoice"}</DialogTitle>
           <DialogDescription>Review the customer’s selling prices. Recorded payments are kept separately.</DialogDescription>

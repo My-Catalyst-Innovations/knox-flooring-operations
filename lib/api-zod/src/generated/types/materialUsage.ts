@@ -5,18 +5,20 @@
  * API specification
  * OpenAPI spec version: 0.1.0
  */
+import type { MaterialUsageFinancialAccess } from './materialUsageFinancialAccess';
 
 export interface MaterialUsage {
+  financialAccess?: MaterialUsageFinancialAccess;
   id: string;
   jobId: string;
   material: string;
   quantity: number;
-  cost: number;
-  vendorName: string;
+  cost: number | null;
+  vendorName?: string;
   vendorExternalId?: string;
   expenseAccountExternalId?: string;
   transactionDate?: string;
-  accountingStatus: string;
+  accountingStatus?: string;
   notes: string;
   createdAt: string;
   productId?: string | null;

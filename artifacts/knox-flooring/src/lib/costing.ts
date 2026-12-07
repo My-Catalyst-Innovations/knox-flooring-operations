@@ -33,6 +33,7 @@ const moneyKnown = (value: unknown): value is number =>
 
 /** Full-job forecast, never the separate remaining-invoice ceiling. */
 export function jobForecast(job: Job) {
+  if (job.financialAccess === "restricted") return null;
   const cutover = job.migrationCutover;
   const source = cutover?.financial;
   const values = cutover
@@ -245,7 +246,7 @@ export function jobCostingGaps(
 /** Effective commission rate (percent) for a rep, falling back to the global default. */
 export function commissionRateFor(
   rep: Salesperson | null | undefined,
-  settings: Settings,
+  settings: Pick<Settings, "defaultCommissionRate">,
 ): number {
   const override = rep?.commissionRate;
   if (override !== null && override !== undefined) return override;
@@ -256,7 +257,7 @@ export function commissionRateFor(
 export function computeCommission(
   job: Job,
   rep: Salesperson | null | undefined,
-  settings: Settings,
+  settings: Pick<Settings, "commissionBasis" | "defaultCommissionRate">,
 ): number | null {
   if (!commissionEligible(job)) return null;
   if (!rep) return 0;

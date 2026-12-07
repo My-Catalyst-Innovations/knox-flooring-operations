@@ -26,5 +26,5 @@ export interface ProposalUpdate {
   customerId?: string | null;
   siteId?: string | null;
   /** @minimum 1 */
-  revision?: number;
+  revision: number;
 }

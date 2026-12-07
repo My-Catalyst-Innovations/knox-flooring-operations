@@ -18,6 +18,12 @@ import type { LeadSource } from './leadSource';
 import type { LeadTask } from './leadTask';
 
 export interface LeadInput {
+  /**
+     * Stable unique key for this creation attempt. Reuse the identical body on retry; omitted keys retain legacy non-idempotent behavior.
+     * @minLength 16
+     * @maxLength 128
+     */
+  requestKey?: string;
   customerName: string;
   phone?: string;
   email?: string;

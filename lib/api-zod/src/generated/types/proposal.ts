@@ -8,11 +8,14 @@
 import type { DepositType } from './depositType';
 import type { FlooringType } from './flooringType';
 import type { ProposalEstimateSnapshot } from './proposalEstimateSnapshot';
+import type { ProposalFinancialAccess } from './proposalFinancialAccess';
 import type { ProposalLineItem } from './proposalLineItem';
 import type { ProposalStatus } from './proposalStatus';
 import type { Room } from './room';
 
 export interface Proposal {
+  /** Customer-facing quote prices remain available; internal estimate costs may be restricted. */
+  financialAccess?: ProposalFinancialAccess;
   id: string;
   jobId?: string;
   customerName: string;

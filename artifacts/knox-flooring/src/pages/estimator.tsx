@@ -25,6 +25,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 import {
   Plus,
   Trash2,
@@ -112,14 +113,14 @@ export default function Estimator() {
   const { inputs, update } = editor;
   useEffect(() => {
     if (
-      !editor.loading && editor.draft &&
+      !editor.loading && !editor.discarding && editor.draft &&
       editor.status === "Saved" &&
       editor.draft.id !== requestedId
     )
       navigate(`/estimator?draft=${encodeURIComponent(editor.draft.id)}`, {
         replace: true,
       });
-  }, [editor.loading, editor.draft?.id, editor.status, requestedId, navigate]);
+  }, [editor.loading, editor.discarding, editor.draft?.id, editor.status, requestedId, navigate]);
   const result = useMemo(() => calculateEstimate(inputs), [inputs]);
   const customers = useOperation<Customer[]>("/customers", ["owner", "sales"]);
   const drafts = useOperation<EstimateDraft[]>("/estimate-drafts", [
@@ -134,6 +135,7 @@ export default function Estimator() {
   const [aiBusy, setAiBusy] = useState(false);
   const [showDrafts, setShowDrafts] = useState(false);
   const [repriceOpen, setRepriceOpen] = useState(false);
+  const [discardOpen, setDiscardOpen] = useState(false);
   const patch = (value: Partial<EstimateInput>) =>
     update((old) => ({ ...old, ...value }));
   const readonly = editor.draft?.state === "Converted";
@@ -272,13 +274,13 @@ export default function Estimator() {
             )}
             {editor.status}
           </span>
-          <Button variant="outline" onClick={() => setShowDrafts(!showDrafts)}>
+          <Button variant="outline" disabled={editor.discarding} onClick={() => setShowDrafts(!showDrafts)}>
             <FolderOpen className="mr-2 h-4 w-4" />
             Drafts
           </Button>
           <Button
             variant="outline"
-            disabled={busy || readonly}
+            disabled={busy || readonly || editor.discarding}
             onClick={() => {
               void editor
                 .persist()
@@ -288,8 +290,28 @@ export default function Estimator() {
           >
             Save now
           </Button>
+          {!readonly && <Button variant="outline" disabled={busy || aiBusy || editor.discarding} onClick={() => { setError(""); setDiscardOpen(true); }}>Discard draft</Button>}
         </div>
       </header>
+      <AlertDialog open={discardOpen} onOpenChange={open => { if (!editor.discarding) setDiscardOpen(open); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard this estimate draft?</AlertDialogTitle>
+            <AlertDialogDescription>This permanently removes this draft, including autosaved measurements and pricing choices. Other estimates, customers, proposals and jobs are preserved. Choose Keep draft to continue editing.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={editor.discarding}>Keep draft</AlertDialogCancel>
+            <AlertDialogAction disabled={editor.discarding} onClick={async event => {
+              event.preventDefault(); setError("");
+              try {
+                if (!await editor.discard()) return;
+                setDiscardOpen(false); await refresh(); setShowDrafts(true);
+                navigate(`/estimator?create=1&new=${crypto.randomUUID()}`, { replace: true });
+              } catch (e) { setDiscardOpen(false); setError(e instanceof Error ? e.message : "The draft could not be discarded. Please retry."); }
+            }}>{editor.discarding ? "Discarding…" : "Discard estimate"}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {(error || editor.error) && (
         <div
           role="alert"
@@ -298,10 +320,10 @@ export default function Estimator() {
           {error || editor.error}
           {editor.status === "Conflict" && (
             <div className="mt-3 flex gap-2">
-              <Button variant="outline" onClick={() => editor.reloadSaved()}>
+              <Button variant="outline" disabled={editor.discarding} onClick={() => { void editor.reloadSaved().catch(e => setError(e instanceof Error ? e.message : "Unable to reload saved draft.")); }}>
                 Reload saved version
               </Button>
-              <Button onClick={editor.saveCopy}>Save edits as a copy</Button>
+              <Button disabled={editor.discarding} onClick={editor.saveCopy}>Save edits as a copy</Button>
             </div>
           )}
         </div>
@@ -324,6 +346,7 @@ export default function Estimator() {
               {drafts.data?.map((d) => (
                 <button
                   key={d.id}
+                  disabled={editor.discarding}
                   className="rounded-lg border p-3 text-left hover:bg-muted/50"
                   onClick={async () => {
                     if (
@@ -359,7 +382,7 @@ export default function Estimator() {
         </Card>
       )}
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <fieldset disabled={readonly || busy} className="min-w-0 space-y-5">
+        <fieldset disabled={readonly || busy || editor.discarding} className="min-w-0 space-y-5">
           <Card>
             <CardHeader>
               <CardTitle>
@@ -912,6 +935,7 @@ export default function Estimator() {
                   !result.valid ||
                   busy ||
                   readonly ||
+                  editor.discarding ||
                   editor.status === "Conflict"
                 }
                 onClick={() => convert("proposal")}
@@ -931,6 +955,7 @@ export default function Estimator() {
                   !result.valid ||
                   busy ||
                   readonly ||
+                  editor.discarding ||
                   editor.status === "Conflict"
                 }
                 onClick={() => convert("job")}
@@ -964,7 +989,7 @@ export default function Estimator() {
               <Button
                 variant="outline"
                 className="w-full"
-                disabled={aiBusy || !result.rawSqFt || readonly}
+                disabled={aiBusy || !result.rawSqFt || readonly || editor.discarding}
                 onClick={requestGuidance}
                 data-training-id="estimator-ai"
               >

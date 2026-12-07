@@ -61,7 +61,7 @@ export function ClosedJobMargins({
                   (quote) => Date.parse(quote.acceptedAt ?? "") <= completedAt,
                 );
                 const quote = quotes.length === 1 ? quotes[0] : undefined;
-                const snapshot = quote?.estimateSnapshot;
+                const snapshot = quote?.estimateSnapshot && !("financialAccess" in quote.estimateSnapshot) ? quote.estimateSnapshot : undefined;
                 const quotedMargin =
                   quote &&
                   snapshot?.valid &&

@@ -11,6 +11,53 @@ beforeEach(() => { localStorage.clear(); mocks.operation.mockReset(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("recoverable estimate drafts", () => {
+  it("discards a new draft before the debounce without creating an estimate", async () => {
+    mocks.operation.mockResolvedValue(undefined);
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true));
+    await waitFor(() => expect(result.current.loading).toBe(false)); vi.useFakeTimers();
+    act(() => result.current.update({ ...initial, customerName: "Discard unsaved fixture" }));
+    await act(async () => { expect(await result.current.discard()).toBe(true); });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(mocks.operation).toHaveBeenCalledTimes(1);
+    expect(mocks.operation).toHaveBeenCalledWith(expect.stringMatching(/^\/estimate-drafts\/[a-f0-9-]{36}$/), "DELETE", { revision: null });
+    expect(localStorage.getItem("catalyst:estimate:user-one:new")).toBeNull();
+    await expect(result.current.persist()).rejects.toThrow("discarded"); unmount();
+  });
+  it("waits for an in-flight autosave and discards only its acknowledged revision", async () => {
+    let finish!: (value: unknown) => void;
+    mocks.operation.mockImplementation((_path, method) => method === "POST" ? new Promise(resolve => { finish = resolve; }) : Promise.resolve());
+    const { result, unmount } = renderHook(() => useEstimateDraft(null, initial, true));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => result.current.update({ ...initial, customerName: "In-flight fixture" }));
+    let saving!: Promise<unknown>, discarding!: Promise<unknown>;
+    act(() => { saving = result.current.persist(); });
+    act(() => { discarding = result.current.discard(); });
+    expect(result.current.discarding).toBe(true); expect(mocks.operation).toHaveBeenCalledTimes(1);
+    act(() => result.current.update({ ...initial, customerName: "Should not edit during discard" }));
+    expect(result.current.inputs.customerName).toBe("In-flight fixture");
+    await act(async () => { finish(draft(result.current.inputs, 4)); await saving; await discarding; });
+    expect(mocks.operation).toHaveBeenLastCalledWith("/estimate-drafts/draft-one", "DELETE", { revision: 4 });
+    expect(result.current.draft).toBeNull(); expect(result.current.status).toBe("Saved"); unmount();
+  });
+  it("preserves the draft and stops autosave after a failed discard, then safely retries", async () => {
+    mocks.operation.mockResolvedValueOnce(draft()).mockRejectedValueOnce(new Error("Discard response interrupted")).mockResolvedValueOnce(undefined);
+    const { result, unmount } = renderHook(() => useEstimateDraft("draft-one", initial, true));
+    await waitFor(() => expect(result.current.loading).toBe(false)); vi.useFakeTimers();
+    act(() => result.current.update({ ...initial, notes: "Keep until discard confirmed" }));
+    await act(async () => { await expect(result.current.discard()).rejects.toThrow("interrupted"); });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(result.current.inputs.notes).toBe("Keep until discard confirmed"); expect(result.current.status).toBe("Conflict");
+    expect(mocks.operation).toHaveBeenCalledTimes(2);
+    await act(async () => { await result.current.discard(); });
+    expect(mocks.operation.mock.calls[2]).toEqual(mocks.operation.mock.calls[1]); unmount();
+  });
+  it("does not discard a converted estimate", async () => {
+    mocks.operation.mockResolvedValue({ ...draft(), state: "Converted", convertedJobId: "job-one" });
+    const { result, unmount } = renderHook(() => useEstimateDraft("draft-one", initial, true));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await expect(result.current.discard()).rejects.toThrow("Converted estimates");
+    expect(mocks.operation).toHaveBeenCalledTimes(1); unmount();
+  });
   it("opens a distinct explicit new estimate without replacing the old recovery buffer", async () => {
     const { result, rerender, unmount } = renderHook(({ key }) => useEstimateDraft(null, initial, true, key), { initialProps: { key: "first" } });
     await waitFor(() => expect(result.current.loading).toBe(false));

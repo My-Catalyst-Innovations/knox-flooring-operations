@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -39,6 +40,24 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/welcome");
 });
 afterEach(cleanup);
+it("keeps a named disabled sign-in control and announced progress until the request completes", async () => {
+  let rejectLogin!: (reason: Error) => void;
+  state.login.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectLogin = reject; }));
+  render(<Welcome />);
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: "owner@example.test" } });
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Example password only" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  const pending = screen.getByRole("button", { name: "Signing in…" });
+  expect(pending).toBeDisabled();
+  expect(pending).toHaveAttribute("aria-busy", "true");
+  expect(screen.getByRole("status")).toHaveTextContent("Signing in…");
+  fireEvent.click(pending);
+  expect(state.login).toHaveBeenCalledTimes(1);
+  await act(async () => rejectLogin(new Error("Unable to sign in. Try again.")));
+  expect(screen.getByRole("alert")).toHaveTextContent("Unable to sign in. Try again.");
+  expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  expect(screen.getByRole("status")).toBeEmptyDOMElement();
+});
 it.each(["launch", "connect", "reconnect", "disconnect"])(
   "continues successful sign-in only to the closed QuickBooks %s destination",
   async (intent) => {
