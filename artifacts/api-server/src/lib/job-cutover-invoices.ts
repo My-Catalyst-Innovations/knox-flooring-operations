@@ -257,7 +257,7 @@ export async function consumeCutoverInvoice(
   tx: Tx,
   job: JobRow,
   invoice: InvoiceRow,
-  requestKey: string,
+  requestKey: string | undefined,
   payload: Record<string, unknown>,
   actor: string,
   expected?: number,
@@ -265,6 +265,8 @@ export async function consumeCutoverInvoice(
 ) {
   const billing = await currentBilling(tx, job, expected);
   if (!billing) return;
+  if (!requestKey)
+    throw new DomainError(400, "An imported-job invoice requires a retained request key.");
   if (!requested)
     throw new DomainError(
       409,
