@@ -108,6 +108,9 @@ describe("estimate provider response validation (EST-12)", () => {
     fixture.configured = false;
     const response = await request(app).post("/ai/estimate").send({});
     expect(response.body).toMatchObject({ mode: "fallback", labor: { hours: 1 }, suppliedFacts: { flooringType: "flooring", squareFeet: 0, roomsCount: 0, city: "" } });
+    expect(response.body.fallbackReason).toBe("OpenAI is not configured for this workspace. Review the rule-based guidance or continue estimating manually.");
+    expect(response.body.model).toBeNull();
+    expect(fixture.audit).toHaveBeenCalledWith(expect.objectContaining({ status: "fallback" }));
     expect(fixture.provider).not.toHaveBeenCalled();
   });
 

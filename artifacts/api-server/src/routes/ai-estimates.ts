@@ -67,6 +67,8 @@ router.post("/ai/estimate", requireRole("owner", "sales"), async (req, res) => {
     } catch (error) { result = { ...result, fallbackReason: error instanceof Error ? error.message : "AI unavailable" }; }
   } else if (hasOpenAI()) {
     result = { ...result, fallbackReason: `Daily OpenAI request limit reached (${budget?.limit ?? 100})` };
+  } else {
+    result = { ...result, fallbackReason: "OpenAI is not configured for this workspace. Review the rule-based guidance or continue estimating manually." };
   }
   await db.insert(aiRequestAuditsTable).values({ id: randomUUID(), userId: req.auth!.userId, model, promptVersion: PROMPT_VERSION, status, latencyMs: Date.now() - started, inputTokens, outputTokens, estimatedCostMicros: 0, createdAt: new Date().toISOString() });
   res.json({ ...result, promptVersion: PROMPT_VERSION, model: status === "success" ? model : null });
