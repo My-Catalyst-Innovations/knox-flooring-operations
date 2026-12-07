@@ -30,7 +30,7 @@ import { logger } from "./logger";
 import { audit } from "./auth";
 import { assertRevision } from "./operations-rules";
 import { assertCrewBookingAvailability } from "./booking-availability";
-import { acceptedOutlookSchedule, detectOutlookReview, matchesLocalOutlookSchedule, sameOutlookVersion, type OutlookEventSnapshot, type OutlookReviewKind } from "./outlook-review";
+import { acceptedOutlookSchedule, detectOutlookReview, matchesLocalOutlookSchedule, outlookReviewDiagnostics, sameOutlookVersion, type OutlookEventSnapshot, type OutlookReviewKind } from "./outlook-review";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Connection = typeof outlookCalendarConnectionTable.$inferSelect;
@@ -506,7 +506,9 @@ async function saveOutlookReview(tx: Transaction, bookingId: string, kind: Outlo
     detectedAt: nowIso(), resolvedAt: null, resolvedBy: null, resolution: null, note: null };
   await tx.insert(outlookBookingReviewsTable).values({ bookingId, ...fields }).onConflictDoUpdate({ target: outlookBookingReviewsTable.bookingId,
     set: { ...fields, revision: (existing?.revision ?? 0) + 1 } });
-  await audit("outlook.external_change_detected", { entityType: "crew_booking", entityId: bookingId, details: { kind } }, tx);
+  await audit("outlook.external_change_detected", {
+    entityType: "crew_booking", entityId: bookingId, details: { kind, ...outlookReviewDiagnostics(previous, remote) },
+  }, tx);
 }
 
 async function syncOneOutlookBooking(bookingId: string) {
@@ -578,7 +580,8 @@ export async function listOutlookBookingReviews() {
   return { reviews: rows.map(({ review, booking, jobNumber, crewName }) => ({ bookingId: booking.id, jobNumber, crewName,
     bookingRevision: booking.revision, reviewRevision: review.revision, kind: review.kind, detectedAt: review.detectedAt,
     local: { startAt: booking.startAt, endAt: booking.endAt, status: booking.status, plannedLaborHours: booking.plannedLaborHours },
-    previous: review.previousSnapshot, remote: review.remoteSnapshot })) };
+    previous: review.previousSnapshot, remote: review.remoteSnapshot,
+    diagnostics: outlookReviewDiagnostics(review.previousSnapshot, review.remoteSnapshot) })) };
 }
 
 export async function resolveOutlookBookingReview(bookingId: string, input: {
