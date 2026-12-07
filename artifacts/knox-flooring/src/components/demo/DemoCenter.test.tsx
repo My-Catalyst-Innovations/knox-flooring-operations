@@ -71,6 +71,45 @@ describe("DemoCenter", () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.location = "/"; mocks.switchPersona.mockReset(); mocks.user.role = "owner"; mocks.user.actualRole = "owner"; mocks.user.previewRole = null; });
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it("states the personal reset scope and sends nothing after cancellation", async () => {
+    installApi(); const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(<DemoCenter />); await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: "Reset my training" }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("only your mission progress and training preferences"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Other users and all saved practice and business records will stay unchanged"));
+    expect(mocks.api.mock.calls.some(([path]) => path === "/api/demo/training/reset")).toBe(false);
+  });
+
+  it("keeps failed resets visible and restores the invitation only after successful reset", async () => {
+    installApi(); const original = mocks.api.getMockImplementation()!;
+    let failure = true, reset = false;
+    mocks.api.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === "/api/demo/training/reset") { if (failure) throw new Error("Reset was not saved. Try again."); reset = true; return { ok: true }; }
+      if (path === "/api/demo/status" && reset) return { ...status(), preferences: { ...preferences, welcomeDismissed: false } };
+      return original(path, options);
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<DemoCenter />); await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: "Reset my training" }));
+    expect(await screen.findByText("Reset was not saved. Try again.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+    failure = false;
+    fireEvent.click(screen.getByRole("button", { name: "Reset my training" }));
+    expect(await screen.findByRole("button", { name: "Not now" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "Training Center" })).toBeNull();
+  });
+
+  it.each(["preview", "production"])("does not offer personal practice reset in %s", async kind => {
+    installApi(); if (kind === "preview") mocks.user.previewRole = "sales";
+    else mocks.api.mockResolvedValue({ ...status(), practice: { enabled: false, url: null } });
+    render(<DemoCenter />); await waitFor(() => expect(mocks.api).toHaveBeenCalled());
+    fireEvent(window, new Event("knox:demo-center"));
+    await screen.findByRole("dialog", { name: "Training Center" });
+    expect(screen.queryByRole("button", { name: "Reset my training" })).toBeNull();
+  });
+
   it("exposes Installer Training in its own shell, persists invitation dismissal and loads only the scoped status endpoint", async () => {
     mocks.user.role = "installer"; mocks.user.actualRole = undefined; mocks.location = "/work-guides";
     let dismissed = false;

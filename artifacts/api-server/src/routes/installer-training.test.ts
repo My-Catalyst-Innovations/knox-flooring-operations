@@ -128,6 +128,9 @@ beforeEach(() => {
       },
     }),
   }));
+  state.transaction.mockImplementation(async (work) => work({
+    execute: async () => [], select: state.select, insert: state.insert, update: state.update,
+  }));
 });
 
 it.each([
@@ -227,6 +230,7 @@ it("persists the named user's dismissal/voice settings without granting an owner
   expect(state.audit).toHaveBeenCalledWith(
     "training.preferences.updated",
     expect.objectContaining({ userId: "named-installer" }),
+    expect.objectContaining({ execute: expect.any(Function) }),
   );
 });
 it.each([

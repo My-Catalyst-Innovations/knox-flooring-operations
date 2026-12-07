@@ -1,17 +1,12 @@
 import { Router, type IRouter, type Request, type RequestHandler } from "express";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ne, sql } from "drizzle-orm";
 import {
-  auditEventsTable,
   db,
   demoBaselinesTable,
   demoOutboxTable,
-  demoRecordOriginsTable,
   estimateDraftsTable,
-  invoicesTable,
-  jobsTable,
   leadsTable,
-  productsTable,
   proposalsTable,
   tourProgressTable,
   trainingAudioCacheTable,
@@ -24,8 +19,6 @@ import { domainRoute } from "../lib/domain-http";
 import { DomainError } from "../lib/operations-rules";
 import { PAGE_GUIDES, TRAINING_MANIFEST_VERSION, TRAINING_MISSIONS, canCompleteTrainingStep, findTrainingStep, type TrainingStep } from "../lib/training";
 import { hasMeasuredRoom, practiceCustomerName, trainingPracticeAccess } from "../lib/training-practice";
-import { requireOwner } from "../middlewares/auth";
-import { SEED_INVOICES, SEED_JOBS, SEED_LEADS, SEED_PRODUCTS, SEED_PROPOSALS } from "../lib/seed-data";
 import { generateTutorialNarration, getTutorialNarrationStatus } from "../lib/tutorial-narration";
 import { createTrainingAudioHandler } from "../lib/training-audio-handler";
 
@@ -47,9 +40,15 @@ const requirePractice: RequestHandler = (req, res, next) => {
   next();
 };
 
-const requireLegacyBaseline: RequestHandler = (req, res, next) => {
-  if (!practiceAccess(req).enabled || workspaceEnvironment().ALLOW_DEMO_SEED !== "true") {
-    res.status(404).json({ error: "Demo baseline management is unavailable." });
+const requireTrainingResetAccess: RequestHandler = async (req, res, next) => {
+  const reason = req.auth?.actualRole !== "owner" ? "owner_required"
+    : req.auth.previewRole ? "exit_role_preview"
+    : !practiceAccess(req).enabled ? "practice_workspace_required" : null;
+  if (reason) {
+    await audit("training.reset.denied", { userId: req.auth?.userId, entityType: "training", ip: req.ip, details: { reason } });
+    res.status(403).json({ error: reason === "exit_role_preview" ? "Exit role preview to use owner controls"
+      : reason === "owner_required" ? "Owner access is required to use these controls"
+      : "Training resets are available only in the separate practice workspace." });
     return;
   }
   next();
@@ -58,9 +57,11 @@ const requireLegacyBaseline: RequestHandler = (req, res, next) => {
 type TrainingRun = typeof trainingRunsTable.$inferSelect;
 type TrainingTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-function inMissionTransaction<T>(userId: string, missionKey: string, task: (tx: TrainingTransaction) => Promise<T>) {
+function inTrainingTransaction<T>(userId: string, task: (tx: TrainingTransaction) => Promise<T>) {
   return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(["training.mission", userId, missionKey])}, 0))`);
+    // Reset, preferences and every mission share this lock. A stale checkpoint
+    // cannot recreate progress after a committed reset of the same account.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(["training.user", userId])}, 0))`);
     return task(tx);
   });
 }
@@ -164,19 +165,21 @@ router.get("/demo/outbox", async (_req, res) => {
   res.json(await db.select().from(demoOutboxTable).orderBy(desc(demoOutboxTable.createdAt)).limit(100));
 });
 
-router.post("/demo/training/reset", requireOwner, requirePractice, async (req, res) => {
-  await db.transaction(async (tx) => {
+router.post("/demo/training/reset", requireTrainingResetAccess, async (req, res) => {
+  await inTrainingTransaction(req.auth!.userId, async (tx) => {
     await tx.delete(trainingRunsTable).where(eq(trainingRunsTable.userId, req.auth!.userId));
     await tx.delete(tourProgressTable).where(eq(tourProgressTable.userId, req.auth!.userId));
     await tx.delete(trainingPreferencesTable).where(eq(trainingPreferencesTable.userId, req.auth!.userId));
+    await audit("training.reset", { userId: req.auth!.userId, entityType: "training", entityId: req.auth!.userId, ip: req.ip,
+      details: { scope: "self", invitationRestored: true, businessRecordsPreserved: true } }, tx);
   });
-  await audit("training.reset", { userId: req.auth!.userId, entityType: "training", entityId: req.auth!.userId, ip: req.ip, details: { invitationRestored: true } });
-  res.json({ ok: true, invitationRestored: true });
+  res.json({ ok: true, scope: "self", invitationRestored: true, businessRecordsPreserved: true });
 });
 
 router.put("/demo/preferences", async (req, res) => {
+  const values = await inTrainingTransaction(req.auth!.userId, async (tx) => {
   const now = new Date().toISOString();
-  const [existing] = await db.select().from(trainingPreferencesTable)
+  const [existing] = await tx.select().from(trainingPreferencesTable)
     .where(eq(trainingPreferencesTable.userId, req.auth!.userId)).limit(1);
   const values = {
     voiceEnabled: typeof req.body?.voiceEnabled === "boolean" ? req.body.voiceEnabled : existing?.voiceEnabled ?? false,
@@ -184,9 +187,11 @@ router.put("/demo/preferences", async (req, res) => {
     welcomeDismissed: typeof req.body?.welcomeDismissed === "boolean" ? req.body.welcomeDismissed : existing?.welcomeDismissed ?? false,
     updatedAt: now,
   };
-  if (existing) await db.update(trainingPreferencesTable).set(values).where(eq(trainingPreferencesTable.userId, req.auth!.userId));
-  else await db.insert(trainingPreferencesTable).values({ userId: req.auth!.userId, ...values });
-  await audit("training.preferences.updated", { userId: req.auth!.userId, entityType: "training_preferences", entityId: req.auth!.userId, ip: req.ip, details: values });
+  if (existing) await tx.update(trainingPreferencesTable).set(values).where(eq(trainingPreferencesTable.userId, req.auth!.userId));
+  else await tx.insert(trainingPreferencesTable).values({ userId: req.auth!.userId, ...values });
+  await audit("training.preferences.updated", { userId: req.auth!.userId, entityType: "training_preferences", entityId: req.auth!.userId, ip: req.ip, details: values }, tx);
+  return values;
+  });
   res.json({ userId: req.auth!.userId, ...values });
 });
 
@@ -198,7 +203,7 @@ router.post("/demo/missions/:key/start", domainRoute(async (req, res) => {
   if (!canUseMission(req, mission.role)) { res.status(403).json({ error: `Switch to the ${mission.role} perspective to start this mission` }); return; }
   const userId = req.auth!.userId;
   const voiceEnabled = req.body?.voiceEnabled === true;
-  const run = await inMissionTransaction(userId, mission.key, async (tx) => {
+  const run = await inTrainingTransaction(userId, async (tx) => {
     const now = new Date().toISOString();
     await deactivateOtherRuns(tx, userId, mission.key, now, "dismissed");
     const [created] = await tx.insert(trainingRunsTable).values({
@@ -229,7 +234,7 @@ router.put("/demo/missions/:key", domainRoute(async (req, res) => {
   if (!mission) { res.status(404).json({ error: "Mission not found" }); return; }
   if (!canUseMission(req, mission.role)) { res.status(403).json({ error: "Switch to the mission's role to continue." }); return; }
   const userId = req.auth!.userId;
-  const resumed = await inMissionTransaction(userId, mission.key, async (tx) => {
+  const resumed = await inTrainingTransaction(userId, async (tx) => {
     const run = await getMissionRun(tx, userId, mission.key, String(req.body?.runId ?? ""));
     const currentStep = req.body?.currentStep ?? run.currentStep;
     if (run.manifestVersion !== TRAINING_MANIFEST_VERSION || !["active", "paused"].includes(run.status) ||
@@ -254,7 +259,7 @@ router.post("/demo/missions/:key/verify", domainRoute(async (req, res) => {
   const userId = req.auth!.userId;
   const runId = String(req.body?.runId ?? "");
   const skipped = req.body?.skipped === true;
-  const result = await inMissionTransaction(userId, mission.key, async (tx) => {
+  const result = await inTrainingTransaction(userId, async (tx) => {
     const run = await getMissionRun(tx, userId, mission.key, runId);
     if (run.manifestVersion !== TRAINING_MANIFEST_VERSION) throw new DomainError(409, "Training content changed. Restart this mission to continue.");
     if (run.status !== "active") throw new DomainError(409, "Resume this mission before verifying a checkpoint.");
@@ -288,7 +293,7 @@ router.post("/demo/missions/:key/exit", domainRoute(async (req, res) => {
   const missionKey = String(req.params.key ?? "");
   const runId = String(req.body?.runId ?? "");
   const status = req.body?.discard === true ? "dismissed" : "paused";
-  const exited = await inMissionTransaction(userId, missionKey, async (tx) => {
+  const exited = await inTrainingTransaction(userId, async (tx) => {
     const run = await getMissionRun(tx, userId, missionKey, runId);
     if (run.status === "completed" || run.status === "dismissed" || run.status === status) return run;
     const [updated] = await tx.update(trainingRunsTable).set({ status, updatedAt: new Date().toISOString() })
@@ -305,7 +310,7 @@ router.post("/demo/missions/:key/restart", domainRoute(async (req, res) => {
   if (!mission) { res.status(404).json({ error: "Mission not found" }); return; }
   if (!canUseMission(req, mission.role)) { res.status(403).json({ error: "Switch to the mission's role to restart." }); return; }
   const userId = req.auth!.userId;
-  const restarted = await inMissionTransaction(userId, mission.key, async (tx) => {
+  const restarted = await inTrainingTransaction(userId, async (tx) => {
     const run = await getMissionRun(tx, userId, mission.key, String(req.body?.runId ?? ""));
     const now = new Date().toISOString();
     await deactivateOtherRuns(tx, userId, mission.key, now, "paused", run.id);
@@ -338,33 +343,20 @@ router.get("/demo/audio/:stepId", createTrainingAudioHandler({
   },
 }));
 
-router.get("/demo/reset/preview", requireOwner, requireLegacyBaseline, async (_req, res) => {
-  const origins = await db.select().from(demoRecordOriginsTable);
-  const counts = origins.reduce<Record<string, number>>((acc, row) => { acc[row.entityType] = (acc[row.entityType] ?? 0) + 1; return acc; }, {});
-  res.json({ demoRecords: counts, teamRecordsPreserved: true, transactional: true });
+// The old seed arrays are not a complete restorable business graph. Never use
+// them to delete/recreate rows, even when an isolated seed flag is enabled.
+const restorationUnavailable = {
+  available: false,
+  code: "baseline_restore_unavailable",
+  reason: "Scenario and factory restoration are not available. Complete related-record restoration has not been implemented; no business data will be changed.",
+};
+router.get("/demo/reset/preview", requireTrainingResetAccess, async (_req, res) => {
+  res.json({ progressReset: { available: true, scope: "self", entrypoint: "training_center" }, restoration: restorationUnavailable });
 });
-
-router.post("/demo/reset", requireOwner, requireLegacyBaseline, async (req, res) => {
-  const scope = String(req.body?.scope ?? "all");
-  if (scope === "factory" && req.body?.confirmation !== "DELETE ALL DATA") { res.status(400).json({ error: "Type DELETE ALL DATA to confirm a factory reset" }); return; }
-  await db.transaction(async (tx) => {
-    if (scope === "factory") {
-      await tx.delete(invoicesTable); await tx.delete(proposalsTable); await tx.delete(leadsTable); await tx.delete(jobsTable); await tx.delete(productsTable); await tx.delete(tourProgressTable); await tx.delete(trainingRunsTable); await tx.delete(trainingPreferencesTable); await tx.delete(trainingAudioCacheTable); await tx.delete(demoRecordOriginsTable);
-    } else if (scope === "all") {
-      const replace = async (table: any, rows: any[]) => { const ids = rows.map((row) => row.id); if (ids.length) await tx.delete(table).where(inArray(table.id, ids)); if (rows.length) await tx.insert(table).values(rows); };
-      await replace(invoicesTable, SEED_INVOICES); await replace(proposalsTable, SEED_PROPOSALS); await replace(leadsTable, SEED_LEADS); await replace(jobsTable, SEED_JOBS); await replace(productsTable, SEED_PRODUCTS); await tx.delete(tourProgressTable); await tx.delete(trainingRunsTable); await tx.delete(trainingPreferencesTable);
-    } else {
-      const heroIndex: Record<string, string> = { "residential-lvp": "1", "pet-carpet": "2", "hardwood-risk": "3", "commercial-lvt": "4" };
-      const jobId = heroIndex[scope];
-      if (!jobId) throw new Error("Unknown demo scenario");
-      const job = SEED_JOBS.filter((row) => row.id === jobId); const proposals = SEED_PROPOSALS.filter((row) => row.jobId === jobId); const invoices = SEED_INVOICES.filter((row) => row.jobId === jobId);
-      if (invoices.length) { await tx.delete(invoicesTable).where(inArray(invoicesTable.id, invoices.map((row) => row.id))); await tx.insert(invoicesTable).values(invoices); }
-      if (proposals.length) { await tx.delete(proposalsTable).where(inArray(proposalsTable.id, proposals.map((row) => row.id))); await tx.insert(proposalsTable).values(proposals); }
-      await tx.delete(jobsTable).where(eq(jobsTable.id, jobId)); await tx.insert(jobsTable).values(job); await tx.delete(tourProgressTable).where(eq(tourProgressTable.missionKey, scope));
-    }
-    await tx.insert(auditEventsTable).values({ id: randomUUID(), actorUserId: req.auth!.userId, action: "demo.reset", entityType: "demo", entityId: scope, details: { scope, teamRecordsPreserved: scope !== "factory" }, createdAt: new Date().toISOString(), ipAddress: req.ip ?? "" });
-  });
-  res.json({ ok: true, scope, teamRecordsPreserved: scope !== "factory", message: scope === "factory" ? "All business data was removed." : "Curated records and training progress were restored from the active baseline." });
+router.post("/demo/reset", requireTrainingResetAccess, async (req, res) => {
+  await audit("demo.reset.unavailable", { userId: req.auth!.userId, entityType: "demo", ip: req.ip,
+    details: { reason: restorationUnavailable.code } });
+  res.status(409).json({ error: restorationUnavailable.reason, code: restorationUnavailable.code });
 });
 
 export default router;

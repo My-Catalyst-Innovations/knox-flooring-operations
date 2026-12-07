@@ -459,7 +459,7 @@ export function DemoCenter() {
   };
 
   const resetTraining = async () => {
-    if (!window.confirm("Reset your mission history and show the first-time training invitation again?")) return;
+    if (!window.confirm("Reset only your mission progress and training preferences? Voice will be off and the training invitation will return. Other users and all saved practice and business records will stay unchanged.")) return;
     setBusy(true); setError("");
     try {
       await api("/demo/training/reset", { method: "POST" });
