@@ -24,6 +24,7 @@ vi.mock("@/contexts/auth", () => ({
   }),
 }));
 vi.mock("wouter", () => ({
+  useLocation: () => ["/work-guides", vi.fn()],
   useParams: () => ({ id: "job-a" }),
   Link: ({ href, children, ...props }: any) => (
     <a href={href} {...props}>
