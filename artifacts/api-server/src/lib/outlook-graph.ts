@@ -1,3 +1,4 @@
+import { assertCalendarPublicationAllowed } from "./calendar-publication-policy";
 import { workspaceEnvironment } from "@workspace/db/workspace";
 import {
   createCipheriv,
@@ -331,6 +332,7 @@ export function outlookGraph(accessToken: string, fetchImpl = fetch) {
   async function request(resource: string, options: RequestInit = {}) {
     const sendingMail = resource === "/me/sendMail";
     const url = graphUrl(resource);
+    if (url.pathname.startsWith("/v1.0/me/calendars")) assertCalendarPublicationAllowed();
     const response = await fetchImpl(url, {
       ...options,
       redirect: "error",
