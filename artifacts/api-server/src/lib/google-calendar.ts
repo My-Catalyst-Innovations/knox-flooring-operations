@@ -1,3 +1,4 @@
+import { assertCalendarPublicationAllowed } from "./calendar-publication-policy";
 import { safeDiagnostic } from "./safe-logging";
 import { workspaceEnvironment } from "@workspace/db/workspace";
 import { logger } from "./logger";
@@ -36,6 +37,7 @@ interface CachedToken {
 let cachedToken: CachedToken | null = null;
 
 async function getAccessToken(): Promise<string> {
+  assertCalendarPublicationAllowed();
   const env = workspaceEnvironment();
   const hostname = env.REPLIT_CONNECTORS_HOSTNAME;
   const xReplitToken = env.REPL_IDENTITY
@@ -296,6 +298,8 @@ export async function gcalPatchEvent(
 }
 
 export async function gcalDeleteEvent(eventId: string): Promise<void> {
+  // Do not let the best-effort delete catch turn a mode refusal into success.
+  assertCalendarPublicationAllowed();
   try {
     await calFetch(
       `/calendars/${CALENDAR_ID}/events/${encodeURIComponent(eventId)}`,

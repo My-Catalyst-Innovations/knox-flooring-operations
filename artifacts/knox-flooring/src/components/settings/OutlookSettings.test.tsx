@@ -14,12 +14,14 @@ const fixture = vi.hoisted(() => ({
   allowed: true,
   status: {
     configured: true,
+    publicationAllowed: undefined as boolean | undefined,
+    publicationBlockedReason: null as string | null,
     status: "connected",
     accountName: "Sample account",
     mailConnected: false,
     mailboxEmail: null as string | null,
     calendar: null as null | { id: string; name: string },
-    pending: [],
+    pending: [] as Array<{ bookingId: string; jobNumber: string; error: string | null; retryAt: string | null }>,
   },
 }));
 
@@ -41,6 +43,9 @@ afterEach(() => {
   fixture.status.calendar = null;
   fixture.status.mailConnected = false;
   fixture.status.mailboxEmail = null;
+  fixture.status.publicationAllowed = undefined;
+  fixture.status.publicationBlockedReason = null;
+  fixture.status.pending = [];
 });
 
 describe("Outlook settings", () => {
@@ -68,6 +73,23 @@ describe("Outlook settings", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(
       "New bookings will publish to Crew calendar.",
     );
+  });
+
+  it("explains practice isolation and keeps publishing/retry controls disabled while local disconnect remains available", () => {
+    fixture.status.publicationAllowed = false;
+    fixture.status.publicationBlockedReason = "Calendar publishing is disabled in practice and evaluation workspaces. Local schedules remain saved; no event was sent.";
+    fixture.status.calendar = { id: "crew", name: "Crew calendar" };
+    fixture.status.pending = [{ bookingId: "one", jobNumber: "Fictional job", error: null, retryAt: null }];
+    render(<OutlookSettings />);
+    expect(screen.getByRole("status")).toHaveTextContent("no event was sent");
+    expect(screen.getByText(/Calendar changes stay local/)).toBeVisible();
+    expect(screen.queryByText(/Publishing new bookings to/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish existing upcoming bookings" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry pending bookings" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Change calendar" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeEnabled();
+    expect(screen.getByText(/Bookings waiting for Outlook/)).toBeVisible();
+    expect(fixture.operation).not.toHaveBeenCalled();
   });
 
   it("requires an explicit action to publish previously scheduled installations", async () => {

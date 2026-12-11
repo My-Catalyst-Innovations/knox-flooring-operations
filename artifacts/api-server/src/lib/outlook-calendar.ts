@@ -1,3 +1,4 @@
+import { assertCalendarPublicationAllowed, calendarPublicationAllowed, CALENDAR_PUBLICATION_BLOCKED } from "./calendar-publication-policy";
 import { workspaceScopeKey } from "@workspace/db/workspace";
 import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import {
@@ -173,6 +174,7 @@ export async function finishOutlookConnection(
   verifier: string,
   scope = config.scope,
 ) {
+  assertCalendarPublicationAllowed();
   const tokens = await fetchOutlookToken(config, { code, verifier, scope });
   if (!tokens.refresh_token)
     throw new OutlookError(
@@ -249,6 +251,7 @@ export async function finishOutlookConnection(
 async function connectionOperation<T>(
   action: (graph: Graph, tx: Transaction) => Promise<T>,
 ) {
+  assertCalendarPublicationAllowed();
   const config = requireConfig();
   const outcome = await serialOutlook(async (tx) => {
     const connection = await getConnection(tx);
@@ -344,6 +347,8 @@ export async function outlookCalendarStatus() {
     : [];
   return {
     configured,
+    publicationAllowed: calendarPublicationAllowed(),
+    publicationBlockedReason: calendarPublicationAllowed() ? null : CALENDAR_PUBLICATION_BLOCKED,
     status: configured
       ? (connection?.status ?? "disconnected")
       : "not_configured",
@@ -442,7 +447,7 @@ export async function trackOutlookBooking(
   bookingId: string,
   status: string,
 ) {
-  if (status !== "Confirmed" || !getOutlookConfig()) return;
+  if (!calendarPublicationAllowed() || status !== "Confirmed" || !getOutlookConfig()) return;
   const connection = await getConnection(tx);
   if (!connection?.calendarId || connection.status !== "connected") return;
   await tx
@@ -457,6 +462,7 @@ export async function trackOutlookBooking(
 }
 
 export async function queueUpcomingOutlookBookings() {
+  assertCalendarPublicationAllowed();
   requireConfig();
   return serialOutlook(async (tx) => {
     const connection = await getConnection(tx);
@@ -504,6 +510,7 @@ async function saveOutlookReview(tx: Transaction, bookingId: string, kind: Outlo
 }
 
 async function syncOneOutlookBooking(bookingId: string) {
+  if (!calendarPublicationAllowed()) return;
   const config = getOutlookConfig();
   if (!config) return;
   await serialOutlook(async (tx) => {
@@ -655,7 +662,7 @@ export async function resolveOutlookBookingReview(bookingId: string, input: {
 const running = new Set<string>();
 export async function processOutlookBookingQueue() {
   const key = workspaceScopeKey();
-  if (running.has(key) || !getOutlookConfig()) return;
+  if (!calendarPublicationAllowed() || running.has(key) || !getOutlookConfig()) return;
   running.add(key);
   try {
     const connection = await getConnection();
@@ -690,6 +697,7 @@ export async function processOutlookBookingQueue() {
 }
 
 export function requestOutlookBookingSync() {
+  if (!calendarPublicationAllowed()) return;
   void withWorkspaceConnection(() => processOutlookBookingQueue()).catch(() =>
     logger.error("Outlook booking queue could not run"),
   );
@@ -704,7 +712,7 @@ export function stopOutlookBookingWorker() {
 }
 export function startOutlookBookingWorker() {
   const key = workspaceScopeKey();
-  if (syncTimers.has(key) || !getOutlookConfig()) return;
+  if (!calendarPublicationAllowed() || syncTimers.has(key) || !getOutlookConfig()) return;
   requestOutlookBookingSync();
   const syncTimer = setInterval(requestOutlookBookingSync, 30_000);
   syncTimers.set(key, syncTimer);

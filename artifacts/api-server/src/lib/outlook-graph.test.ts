@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+beforeEach(() => { vi.stubEnv("DEMO_MODE", "false"); vi.stubEnv("DEMO_ACCESS_ENABLED", "false"); });
+afterEach(() => vi.unstubAllEnvs());
 import {
   fetchOutlookToken,
   getOutlookConfig,

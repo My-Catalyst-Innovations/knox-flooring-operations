@@ -1,3 +1,4 @@
+import { assertCalendarPublicationAllowed } from "../lib/calendar-publication-policy";
 import { Router } from "express";
 import { z } from "zod";
 import { requireOwner } from "../middlewares/auth";
@@ -52,6 +53,7 @@ router.get(
 router.post(
   `${base}/connect`,
   domainRoute(async (req, res) => {
+    assertCalendarPublicationAllowed();
     const config = getOutlookConfig();
     if (!config)
       throw new DomainError(503, "Outlook is not configured on this server.");
@@ -85,6 +87,7 @@ router.get(
       cookieName,
       cookieOptions(config?.redirectUri.startsWith("https:") ?? req.secure),
     );
+    assertCalendarPublicationAllowed();
     const cookie = req.cookies?.[cookieName];
     const { state, code } = req.query;
     const authorization =
@@ -158,6 +161,7 @@ router.post(
 router.post(
   `${base}/retry`,
   domainRoute(async (_req, res) => {
+    assertCalendarPublicationAllowed();
     const status = await outlookCalendarStatus();
     if (status.status !== "connected")
       throw new DomainError(409, "Connect Outlook before retrying bookings.");
