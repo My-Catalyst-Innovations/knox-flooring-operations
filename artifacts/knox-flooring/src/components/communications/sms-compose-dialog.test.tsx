@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -426,4 +427,102 @@ it("resets the draft and permission binding when the source contact changes", ()
   expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
     "Other contact message",
   );
+});
+
+function pendingHandoff() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((accept, decline) => { resolve = accept; reject = decline; });
+  return { promise, resolve, reject };
+}
+function draftFor(toNumber = "+442079460958", open = true) {
+  return <SmsComposeDialog open={open} onOpenChange={vi.fn()} toNumber={toNumber} customerName="Other fictional customer" defaultBody="Other contact message" />;
+}
+
+it("ignores a previous contact's completed share without ending the new contact's pending share", async () => {
+  const old = pendingHandoff(), current = pendingHandoff();
+  const share = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+  capability("share", share);
+  const view = composer();
+  fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
+  view.rerender(draftFor());
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Other contact message");
+  fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
+  await act(async () => old.resolve());
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Sharing…" })).toBeDisabled();
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Other contact message");
+  await act(async () => current.resolve());
+  expect(screen.getByRole("status")).toHaveTextContent("Works does not record this as sent");
+  expect(screen.getByRole("button", { name: "Share from device" })).toBeEnabled();
+});
+
+it("ignores a previous dialog's rejected share after close and reopen with the same contact", async () => {
+  const old = pendingHandoff();
+  capability("share", vi.fn().mockReturnValue(old.promise));
+  const view = render(draftFor());
+  fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
+  view.rerender(draftFor(undefined, false));
+  view.rerender(draftFor());
+  await act(async () => old.reject(new DOMException("Old request failed", "NotAllowedError")));
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Share from device" })).toBeEnabled();
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Other contact message");
+});
+
+it("does not report an old contact's clipboard success on the replacement draft", async () => {
+  const old = pendingHandoff();
+  capability("clipboard", { writeText: vi.fn().mockReturnValue(old.promise) });
+  const view = composer();
+  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+  view.rerender(draftFor());
+  await act(async () => old.resolve());
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Other contact message");
+});
+
+it("does not focus or select a new contact's text when the previous copy fails", async () => {
+  const old = pendingHandoff();
+  capability("clipboard", { writeText: vi.fn().mockReturnValue(old.promise) });
+  const view = composer();
+  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+  view.rerender(draftFor());
+  const message = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+  message.setSelectionRange(2, 2);
+  const recipient = screen.getByRole("textbox", { name: "To" });
+  recipient.focus();
+  await act(async () => old.reject(new DOMException("Old copy denied", "NotAllowedError")));
+  expect(recipient).toHaveFocus();
+  expect(message.selectionStart).toBe(2);
+  expect(message.selectionEnd).toBe(2);
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+it("ignores clipboard completion after the user edits the draft and lets the current copy complete", async () => {
+  const old = pendingHandoff();
+  const writeText = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce(undefined);
+  capability("clipboard", { writeText });
+  composer();
+  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Current edited message" } });
+  await act(async () => old.resolve());
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Current edited message");
+  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Message copied");
+  expect(writeText).toHaveBeenLastCalledWith("Current edited message");
+});
+
+it("ignores a pending native result after the effective role changes", async () => {
+  const old = pendingHandoff();
+  capability("share", vi.fn().mockReturnValue(old.promise));
+  const view = composer();
+  fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
+  auth.user = { role: "installer", actualRole: "owner", previewRole: "installer" };
+  view.rerender(<SmsComposeDialog open onOpenChange={vi.fn()} toNumber="(865) 555-0123" customerName="Fictional customer" defaultBody="Prepared text ? # & +\nNext line 🚀" />);
+  await act(async () => old.resolve());
+  expect(screen.getByRole("status")).toHaveTextContent("Text sharing is available to office staff only.");
+  expect(screen.getByRole("status")).not.toHaveTextContent("Finish in the app");
+  expect(screen.getByRole("button", { name: "Share from device" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Copy message" })).toBeDisabled();
 });
