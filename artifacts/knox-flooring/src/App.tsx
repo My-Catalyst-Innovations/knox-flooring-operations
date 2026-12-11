@@ -1,4 +1,5 @@
 import { AppLayout } from "@/components/layout/AppLayout";
+import { RouteScrollReset } from "@/components/layout/RouteScrollReset";
 import { PrivateWorkspace } from "@/components/layout/PrivateWorkspace";
 import { Switch, Route, Redirect, Router as WouterRouter } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -139,6 +140,7 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
+          <RouteScrollReset />
           <AuthProvider><WorkspaceRouter /></AuthProvider>
         </WouterRouter>
         <Toaster />
