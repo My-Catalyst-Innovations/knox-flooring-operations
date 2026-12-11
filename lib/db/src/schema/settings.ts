@@ -20,6 +20,7 @@ export const settingsTable = pgTable("settings", {
   phone: text("phone").notNull().default(""),
   email: text("email").notNull().default(""),
   website: text("website").notNull().default(""),
+  customerReviewUrl: text("customer_review_url").notNull().default(""),
   defaultWasteFactor: real("default_waste_factor").notNull().default(0),
   defaultLaborRateLVP: real("default_labor_rate_lvp").notNull().default(0),
   defaultLaborRateHardwood: real("default_labor_rate_hardwood").notNull().default(0),
