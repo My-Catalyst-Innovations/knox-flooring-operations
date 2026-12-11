@@ -196,9 +196,12 @@ router.post("/auth/password/reset", async (req, res) => {
 });
 
 router.post("/auth/password/change", requireAuth, async (req, res) => {
-  const currentPassword = String(req.body?.currentPassword ?? "");
-  const newPassword = String(req.body?.newPassword ?? "");
+  const currentPassword = req.body?.currentPassword;
+  const newPassword = req.body?.newPassword;
+  if (typeof currentPassword !== "string" || !currentPassword) { res.status(400).json({ error: "Current password is required and must be text" }); return; }
+  if (typeof newPassword !== "string") { res.status(400).json({ error: "New password must be text" }); return; }
   if (newPassword.length < 12) { res.status(400).json({ error: "New password must be at least 12 characters" }); return; }
+  if (newPassword.length > 256) { res.status(400).json({ error: "New password must be at most 256 characters" }); return; }
   if (currentPassword === newPassword) { res.status(400).json({ error: "Choose a new password that is different from the current password" }); return; }
   const [user] = await db.select().from(usersTable).where(eq(usersTable.id, req.auth!.userId)).limit(1);
   if (!user || !(await verifyPassword(user.passwordHash, currentPassword))) { res.status(400).json({ error: "Current password is incorrect" }); return; }
