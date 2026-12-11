@@ -330,13 +330,6 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
     const invoiceRequest=async(path:string,init?:RequestInit)=>{
       if(init?.method?.toUpperCase()==="POST") {
         const document = JSON.parse(String(init.body));
-        const usesUsTaxCodes = Array.isArray(document.Line) && document.Line.some((line: any) =>
-          line?.DetailType === "SalesItemLineDetail" && ["TAX", "NON"].includes(line.SalesItemLineDetail?.TaxCodeRef?.value));
-        if (usesUsTaxCodes) {
-          const companyInfo = await qboRequest(`/companyinfo/${encodeURIComponent(connection.realmId)}`, {}, connection.id);
-          if (!["US", "USA", "United States"].includes(companyInfo?.CompanyInfo?.Country))
-            throw new Error("Automatic invoice export requires a verified US QuickBooks company for its sales-tax codes. Confirm the connected company's country, or record and reconcile the invoice in QuickBooks instead. No invoice was sent.");
-        }
         await db.transaction(async tx=>{
           await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
           const queue = quickbooksSyncJobsTable;
@@ -367,9 +360,12 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
     const createState = job.payload[invoiceCreateStateRecord];
     if (createState !== undefined && createState !== "prepared" && createState !== "unconfirmed")
       throw new Error("The saved invoice recovery state is invalid. Reconcile it in QuickBooks; no invoice was sent.");
-    if (createState === "unconfirmed" && job.action !== "create")
+    const savedCreate = invoiceCreateAttempt.safeParse(job.payload[invoiceCreateRecord]);
+    // Queue API upserts can create too. The durable attempt, not an action
+    // label, establishes whether an interrupted request was a first create.
+    if (createState === "unconfirmed" && !savedCreate.success && (existing || job.action === "update"))
       throw new Error("The earlier invoice update is unconfirmed. Review the existing invoice in QuickBooks before approving another update; no write was repeated.");
-    if (createState !== undefined && !invoiceCreateAttempt.safeParse(job.payload[invoiceCreateRecord]).success)
+    if (createState !== undefined && !savedCreate.success)
       throw new Error("The interrupted invoice has no valid saved create attempt. Reconcile the original record in QuickBooks before making another export; no write was repeated.");
     if (existing && accountingReview.success && !accountingReview.data.request.existingInvoiceId) {
       if (!reviewedInvoicesAvailable(connection)) throw new Error("Reviewed invoice accounting is disabled for this QuickBooks company.");
@@ -393,7 +389,7 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
     }
     if (existing) {
       assertQuickBooksCompanyLink("invoice", existing, connection);
-      if (job.action === "create") return;
+      if (job.action === "create" || (createState === "unconfirmed" && savedCreate.success)) return;
     }
     if (existing) {
       const payload = { ...await compileInvoice(source, connection, false), Id: existing.quickbooksId, SyncToken: existing.syncToken, sparse: false };
@@ -435,6 +431,7 @@ export async function processQuickBooksQueue(reviewedInvoiceQueueId?: string) {
   const now = new Date().toISOString();
   const isGlobalRun = reviewedInvoiceQueueId === undefined;
   if (isGlobalRun) {
+    const staleBefore = new Date(Date.now() - 120_000).toISOString();
     // An interrupted create may already exist at the provider. Hold it for reconciliation.
     await db.update(queue).set({
       status: "failed",
@@ -443,13 +440,26 @@ export async function processQuickBooksQueue(reviewedInvoiceQueueId?: string) {
     }).where(and(
       inArray(queue.entityType, ["customer", "estimate"]),
       eq(queue.status, "processing"),
-      lte(queue.startedAt, new Date(Date.now() - 120_000).toISOString()),
+      lte(queue.startedAt, staleBefore),
     ));
-    await db.update(queue).set({ status: "failed",
-      lastError: "This invoice export was interrupted. Retry to check for the original invoice in QuickBooks. An uncertain write will not be repeated.",
-      payload: sql`${queue.payload} || ${JSON.stringify({ [invoiceCreateStateRecord]: "unconfirmed" })}::jsonb`, updatedAt: now })
-      .where(and(eq(queue.entityType, "invoice"), eq(queue.status, "processing"),
-        lte(queue.startedAt, new Date(Date.now() - 120_000).toISOString())));
+    const staleInvoices = await db.select().from(queue).where(and(
+      eq(queue.entityType, "invoice"), eq(queue.status, "processing"), lte(queue.startedAt, staleBefore),
+    ));
+    for (const stale of staleInvoices) {
+      const neverSubmitted = stale.payload[invoiceCreateStateRecord] === "prepared" &&
+        invoiceCreateAttempt.safeParse(stale.payload[invoiceCreateRecord]).success;
+      await db.update(queue).set({
+        status: "failed",
+        lastError: neverSubmitted
+          ? "This invoice export stopped before submission. Retry the saved approved invoice; its details will be checked before sending."
+          : "This invoice export was interrupted. Retry to check for the original invoice in QuickBooks. An uncertain write will not be repeated.",
+        payload: { ...stale.payload, [invoiceCreateStateRecord]: neverSubmitted ? "prepared" : "unconfirmed" },
+        updatedAt: now,
+      }).where(and(
+        eq(queue.id, stale.id), eq(queue.status, "processing"), eq(queue.startedAt, stale.startedAt!),
+        sql`${queue.payload} = ${JSON.stringify(stale.payload)}::jsonb`,
+      ));
+    }
   }
   const eligible = and(
     inArray(queue.status, ["approved", "retry"]),
