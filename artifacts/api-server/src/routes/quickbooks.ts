@@ -12,6 +12,7 @@ import { loadQuickBooksCatalogEntity, quickBooksCatalogEntities } from "../lib/q
 import { prepareGenericExportApproval, prepareReviewedInvoice, processQuickBooksQueue } from "../lib/quickbooks-worker";
 import { assertGenericExportCompany, genericExportAttempt, genericExportRecord, GenericExportReviewRequired } from "../lib/quickbooks-generic-export";
 import { requireOwner } from "../middlewares/auth";
+import queueViewRouter from "./quickbooks-queue-view";
 import { vendorBillEntity } from "../lib/vendor-bill";
 import { productionStockItemEntity, sandboxStockItemEntity } from "../lib/quickbooks-stock-item";
 import { stockAdjustmentEntity } from "../lib/quickbooks-inventory-reconciliation";
@@ -288,7 +289,8 @@ const invoiceNeedsAccountingReview = () => sql<boolean>`(${accountingQueue.entit
   select 1 from ${accountingSource} where ${accountingSource.id} = ${accountingQueue.localId}
   and (${accountingSource.taxAmount} <> 0 or ${accountingSource.discountAmount} <> 0 or ${accountingSource.depositAmount} <> 0 or ${accountingSource.paidAmount} <> 0)
 ))`;
-router.get("/quickbooks/queue", async (_req, res) => res.json(await db.select({ ...getTableColumns(accountingQueue), accountingReviewRequired: invoiceNeedsAccountingReview() }).from(accountingQueue).orderBy(desc(accountingQueue.createdAt)).limit(250)));
+router.use(queueViewRouter);
+router.get("/quickbooks/queue", requireOwner, async (_req, res) => res.json(await db.select({ ...getTableColumns(accountingQueue), accountingReviewRequired: invoiceNeedsAccountingReview() }).from(accountingQueue).orderBy(desc(accountingQueue.createdAt)).limit(250)));
 
 const reviewPath = "/quickbooks/queue/:id/accounting";
 const reviewableStates = ["pending_approval", "failed"];
