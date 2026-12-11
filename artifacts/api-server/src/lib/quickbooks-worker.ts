@@ -298,14 +298,24 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
     if (connection?.status !== "connected") throw new Error("QuickBooks is not connected");
     let approvedCutover:unknown=job.payload.migrationCutoverApproval;
     const invoiceRequest=async(path:string,init?:RequestInit)=>{
-      if(init?.method?.toUpperCase()==="POST")await db.transaction(async tx=>{
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
-        const [currentCompany]=await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id,connection.id)).for("share");
-        if(currentCompany?.status!=="connected"||currentCompany.realmId!==connection.realmId||currentCompany.environment!==connection.environment)throw new Error("The approved QuickBooks company changed before invoice submission.");
-        const proof=await assertCutoverInvoiceSubmission(tx,source,false);
-        if(proof&&(approvedCutover===undefined||cutoverHash({...proof,company:{connectionId:connection.id,realmId:connection.realmId,environment:connection.environment}})!==cutoverHash(approvedCutover)))throw new Error("The imported-job billing scope or connected company changed after invoice approval. Review the current invoice before any accounting write.");
-        await assertCutoverInvoiceSubmission(tx,source,true);
-      });
+      if(init?.method?.toUpperCase()==="POST") {
+        const document = JSON.parse(String(init.body));
+        const usesUsTaxCodes = Array.isArray(document.Line) && document.Line.some((line: any) =>
+          line?.DetailType === "SalesItemLineDetail" && ["TAX", "NON"].includes(line.SalesItemLineDetail?.TaxCodeRef?.value));
+        if (usesUsTaxCodes) {
+          const companyInfo = await qboRequest(`/companyinfo/${encodeURIComponent(connection.realmId)}`, {}, connection.id);
+          if (!["US", "USA", "United States"].includes(companyInfo?.CompanyInfo?.Country))
+            throw new Error("Automatic invoice export requires a verified US QuickBooks company for its sales-tax codes. Confirm the connected company's country, or record and reconcile the invoice in QuickBooks instead. No invoice was sent.");
+        }
+        await db.transaction(async tx=>{
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
+          const [currentCompany]=await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id,connection.id)).for("share");
+          if(currentCompany?.status!=="connected"||currentCompany.realmId!==connection.realmId||currentCompany.environment!==connection.environment)throw new Error("The approved QuickBooks company changed before invoice submission.");
+          const proof=await assertCutoverInvoiceSubmission(tx,source,false);
+          if(proof&&(approvedCutover===undefined||cutoverHash({...proof,company:{connectionId:connection.id,realmId:connection.realmId,environment:connection.environment}})!==cutoverHash(approvedCutover)))throw new Error("The imported-job billing scope or connected company changed after invoice approval. Review the current invoice before any accounting write.");
+          await assertCutoverInvoiceSubmission(tx,source,true);
+        });
+      }
       return qboRequest(path,init,connection.id);
     };
     const existing = await mapping("invoice", source.id);
