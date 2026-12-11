@@ -393,3 +393,49 @@ it("counts only records confirmed in the selected approval response", async () =
     fixture.fetch.mock.calls.filter(([, init]) => init.method === "POST"),
   ).toHaveLength(1);
 });
+
+it("keeps a confirmed approval truthful and reloads its own queue when the Settings refresh fails", async () => {
+  fixture.changed.mockRejectedValueOnce(
+    new Error("Settings reply unavailable"),
+  );
+  let reads = 0;
+  fixture.fetch.mockImplementation(async (request: string) => {
+    if (request.includes("/queue/page?")) {
+      reads++;
+      return page([
+        row("one", { status: reads === 1 ? "pending_approval" : "approved" }),
+      ]);
+    }
+    return [{ id: "one", status: "approved" }];
+  });
+  render(<QuickBooksQueueBrowser {...props()} />);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Approve selected records" }),
+  );
+  await waitFor(() =>
+    expect(fixture.toast).toHaveBeenCalledWith({ title: "1 record approved" }),
+  );
+  await waitFor(() =>
+    expect(fixture.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Settings could not be refreshed",
+        description: expect.stringContaining("do not repeat the action"),
+      }),
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument(),
+  );
+  expect(reads).toBe(2);
+  expect(
+    screen.queryByRole("button", { name: "Approve selected records" }),
+  ).not.toBeInTheDocument();
+  expect(fixture.toast).not.toHaveBeenCalledWith(
+    expect.objectContaining({ title: "QuickBooks action failed" }),
+  );
+  expect(
+    fixture.fetch.mock.calls.filter(([, init]) => init.method === "POST"),
+  ).toHaveLength(1);
+  expect(fixture.changed).toHaveBeenCalledTimes(1);
+});

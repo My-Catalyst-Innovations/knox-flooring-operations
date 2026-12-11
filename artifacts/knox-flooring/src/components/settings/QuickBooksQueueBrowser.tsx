@@ -219,6 +219,21 @@ export function QuickBooksQueueBrowser({
     };
   }, [key, allowed]);
 
+  async function refreshAfterConfirmedAction(isCurrent: () => boolean) {
+    if (!isCurrent()) return;
+    // A parent refresh cannot undo a confirmed write or leave its selection active.
+    reload();
+    try {
+      await onChanged();
+    } catch {
+      if (isCurrent())
+        toast({
+          title: "Settings could not be refreshed",
+          description:
+            "The action response was received and the queue is reloading. Refresh Settings to update its other details; do not repeat the action.",
+        });
+    }
+  }
   async function action(
     task: () => Promise<unknown>,
     message: string | ((result: unknown) => string),
@@ -236,8 +251,7 @@ export function QuickBooksQueueBrowser({
       toast({
         title: typeof message === "function" ? message(result) : message,
       });
-      await onChanged();
-      if (isCurrent()) reload();
+      await refreshAfterConfirmedAction(isCurrent);
     } catch (cause) {
       if (isCurrent())
         toast({
@@ -549,10 +563,11 @@ export function QuickBooksQueueBrowser({
                     <QuickBooksInvoiceReview
                       jobId={row.id}
                       accounts={accounts}
-                      onApproved={async () => {
-                        await onChanged();
-                        reload();
-                      }}
+                      onApproved={() =>
+                        refreshAfterConfirmedAction(
+                          () => currentContext.current === context,
+                        )
+                      }
                     />
                   ) : (
                     <p>
