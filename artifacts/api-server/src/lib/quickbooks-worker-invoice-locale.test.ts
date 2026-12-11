@@ -190,5 +190,3 @@ describe("worker invoice tax-code locale boundary", () => {
     expect(state.query).not.toHaveBeenCalled();
   });
 });
-
-
