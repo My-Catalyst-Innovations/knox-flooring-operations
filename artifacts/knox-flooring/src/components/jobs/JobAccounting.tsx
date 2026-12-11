@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -359,23 +359,98 @@ function ExpenseSources({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const requestKey = useRef(crypto.randomUUID());
+  const formId = useId();
   const amountCents = moneyInputCents(form.amount),
     taxCents = moneyInputCents(form.tax);
-  const valid =
-    ["paid_purchase", "contractor_bill"].includes(form.kind) &&
-    ["materials", "labor", "other"].includes(form.category) &&
-    form.description.trim() &&
-    form.vendorName.trim() &&
-    form.transactionDate &&
-    form.currency === "USD" &&
-    form.reference.trim() &&
-    amountCents !== null &&
-    amountCents > 0 &&
-    taxCents !== null &&
-    taxCents <= amountCents &&
-    files.data?.documents.some((doc) => doc.id === form.receiptDocumentId) &&
-    (form.kind !== "contractor_bill" ||
-      (form.dueDate && form.relatedLaborEntryId));
+  const eligibleLabor = labor.filter(
+    (entry) =>
+      entry.workerType === "Vendor" &&
+      entry.singleWorkerConfirmed &&
+      entry.workerName === form.vendorName.trim() &&
+      ["unreviewed", "rejected", "cancelled"].includes(entry.exportState),
+  );
+  const issues: Partial<Record<keyof typeof form, string>> = {};
+  const calendarDate = (value: string) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(new Date(value + "T00:00:00Z").getTime()) &&
+    new Date(value + "T00:00:00Z").toISOString().slice(0, 10) === value;
+  if (!["paid_purchase", "contractor_bill"].includes(form.kind))
+    issues.kind =
+      "Choose whether this is an already paid purchase or an unpaid contractor bill.";
+  if (!["materials", "labor", "other"].includes(form.category))
+    issues.category = "Choose the cost category recorded on this receipt.";
+  if (!form.description.trim() || form.description.trim().length > 1000)
+    issues.description =
+      "Enter a description of the expense, up to 1,000 characters.";
+  if (!form.vendorName.trim() || form.vendorName.trim().length > 150)
+    issues.vendorName =
+      "Enter the vendor name shown on the receipt, up to 150 characters.";
+  if (!calendarDate(form.transactionDate))
+    issues.transactionDate = "Enter a valid transaction date from the receipt.";
+  if (form.currency !== "USD")
+    issues.currency = "Confirm that the receipt currency is USD.";
+  if (
+    !form.reference.trim() ||
+    form.reference.trim().length > 21 ||
+    /\p{C}/u.test(form.reference)
+  )
+    issues.reference =
+      "Enter a receipt or bill reference of 1 to 21 characters without control characters.";
+  if (amountCents === null || amountCents <= 0 || amountCents > 1_000_000_000)
+    issues.amount =
+      "Enter a gross receipt amount greater than 0 and no more than $10,000,000, with at most two decimal places.";
+  if (taxCents === null || taxCents > 1_000_000_000)
+    issues.tax =
+      "Enter the tax included in the gross amount, with at most two decimal places; enter 0 if none.";
+  else if (amountCents !== null && taxCents > amountCents)
+    issues.tax =
+      "Tax included in the receipt cannot exceed the gross receipt amount.";
+  if (files.isError)
+    issues.receiptDocumentId =
+      "Receipt documents could not be verified. Choose Refresh receipt documents before saving.";
+  else if (
+    !files.data?.documents.some((doc) => doc.id === form.receiptDocumentId)
+  )
+    issues.receiptDocumentId =
+      "Choose a receipt document from this job. Upload it in Job files first, then refresh receipt documents.";
+  if (form.kind === "contractor_bill") {
+    if (!calendarDate(form.dueDate))
+      issues.dueDate = "Enter the unpaid contractor bill's due date.";
+    else if (
+      calendarDate(form.transactionDate) &&
+      form.dueDate < form.transactionDate
+    )
+      issues.dueDate =
+        "Bill due date must be on or after the transaction date.";
+    if (
+      form.relatedLaborEntryId !== "additional" &&
+      !eligibleLabor.some((entry) => entry.id === form.relatedLaborEntryId)
+    )
+      issues.relatedLaborEntryId =
+        "Choose whether this bill is additional cost or replaces an eligible recorded labor entry for this vendor.";
+  }
+  if (form.notes.trim().length > 2000)
+    issues.notes = "Keep optional expense notes to 2,000 characters or fewer.";
+  const requirements = Object.entries(issues) as [keyof typeof form, string][];
+  const valid = requirements.length === 0;
+  const fieldId = (key: keyof typeof form) => formId + "-" + key;
+  const attributes = (key: keyof typeof form, label: string) => ({
+    id: fieldId(key),
+    "aria-label": label,
+    required: key !== "notes",
+    "aria-required": key !== "notes",
+    "aria-invalid": Boolean(issues[key]),
+    "aria-describedby": issues[key] ? fieldId(key) + "-help" : undefined,
+  });
+  const issue = (key: keyof typeof form) =>
+    issues[key] ? (
+      <span
+        id={fieldId(key) + "-help"}
+        className="block text-xs text-destructive"
+      >
+        {issues[key]}
+      </span>
+    ) : null;
   function close() {
     setOpen(false);
     setEditing(undefined);
@@ -452,12 +527,17 @@ function ExpenseSources({
   const field = (label: string, key: keyof typeof form, type = "text") => (
     <label className="block space-y-1 text-sm">
       {label}
+      <span aria-hidden="true">
+        {key === "notes" ? " (optional)" : " (Required)"}
+      </span>
       <Input
+        {...attributes(key, label)}
         type={type}
         value={form[key]}
         onChange={(event) => setForm({ ...form, [key]: event.target.value })}
         {...(key === "reference" ? { maxLength: 21 } : {})}
       />
+      {issue(key)}
     </label>
   );
   return (
@@ -486,13 +566,21 @@ function ExpenseSources({
         )}
         {open && (
           <form
+            aria-label="Receipt expense"
+            aria-busy={busy}
             onSubmit={(event) => void save(event)}
             className="space-y-3 rounded-md border p-3"
           >
+            <p className="text-sm">
+              Fields marked Required must be completed. Expense notes are
+              optional. Saving records the local expense; QuickBooks review and
+              approval are separate.
+            </p>
             <fieldset disabled={busy} className="space-y-3">
               <label className="block space-y-1 text-sm">
-                Expense type
+                Expense type<span aria-hidden="true"> (Required)</span>
                 <select
+                  {...attributes("kind", "Expense type")}
                   className={inventorySelect}
                   value={form.kind}
                   onChange={(event) =>
@@ -513,12 +601,14 @@ function ExpenseSources({
                     Unpaid contractor labor bill
                   </option>
                 </select>
+                {issue("kind")}
               </label>
               {field("Description", "description")}
               {field("Vendor on receipt", "vendorName")}
               <label className="block space-y-1 text-sm">
-                Cost category
+                Cost category<span aria-hidden="true"> (Required)</span>
                 <select
+                  {...attributes("category", "Cost category")}
                   className={inventorySelect}
                   value={form.category}
                   onChange={(event) =>
@@ -534,6 +624,7 @@ function ExpenseSources({
                   )}
                   <option value="labor">Contract labor</option>
                 </select>
+                {issue("category")}
               </label>
               {field("Transaction date", "transactionDate", "date")}
               {form.kind === "contractor_bill" &&
@@ -541,7 +632,12 @@ function ExpenseSources({
               {form.kind === "contractor_bill" && (
                 <label className="block space-y-1 text-sm">
                   Relationship to recorded labor
+                  <span aria-hidden="true"> (Required)</span>
                   <select
+                    {...attributes(
+                      "relatedLaborEntryId",
+                      "Relationship to recorded labor",
+                    )}
                     className={inventorySelect}
                     value={form.relatedLaborEntryId}
                     onChange={(event) =>
@@ -557,23 +653,14 @@ function ExpenseSources({
                     <option value="additional">
                       Additional cost, separate from every recorded time entry
                     </option>
-                    {labor
-                      .filter(
-                        (entry) =>
-                          entry.workerType === "Vendor" &&
-                          entry.singleWorkerConfirmed &&
-                          entry.workerName === form.vendorName.trim() &&
-                          ["unreviewed", "rejected", "cancelled"].includes(
-                            entry.exportState,
-                          ),
-                      )
-                      .map((entry) => (
-                        <option key={entry.id} value={entry.id}>
-                          Replace {entry.workerName} · {entry.date} ·{" "}
-                          {entry.hours} hours
-                        </option>
-                      ))}
+                    {eligibleLabor.map((entry) => (
+                      <option key={entry.id} value={entry.id}>
+                        Replace {entry.workerName} · {entry.date} ·{" "}
+                        {entry.hours} hours
+                      </option>
+                    ))}
                   </select>
+                  {issue("relatedLaborEntryId")}
                   <span className="block text-xs text-muted-foreground">
                     A linked contractor bill replaces that entry's local hourly
                     cost so it is counted once. Only individually confirmed time
@@ -582,8 +669,9 @@ function ExpenseSources({
                 </label>
               )}
               <label className="block space-y-1 text-sm">
-                Receipt currency
+                Receipt currency<span aria-hidden="true"> (Required)</span>
                 <select
+                  {...attributes("currency", "Receipt currency")}
                   className={inventorySelect}
                   value={form.currency}
                   onChange={(event) =>
@@ -593,6 +681,7 @@ function ExpenseSources({
                   <option value="">Confirm receipt currency</option>
                   <option value="USD">USD — US dollar</option>
                 </select>
+                {issue("currency")}
               </label>
               {field("Gross receipt amount (USD)", "amount")}
               {field(
@@ -601,8 +690,9 @@ function ExpenseSources({
               )}
               {field("Receipt or bill reference", "reference")}
               <label className="block space-y-1 text-sm">
-                Receipt document
+                Receipt document<span aria-hidden="true"> (Required)</span>
                 <select
+                  {...attributes("receiptDocumentId", "Receipt document")}
                   className={inventorySelect}
                   value={form.receiptDocumentId}
                   onChange={(event) =>
@@ -616,6 +706,7 @@ function ExpenseSources({
                     </option>
                   ))}
                 </select>
+                {issue("receiptDocumentId")}
               </label>
               <p className="text-xs text-muted-foreground">
                 Upload the receipt in Job files first, then refresh documents.
@@ -633,8 +724,46 @@ function ExpenseSources({
                 </p>
               )}
               {field("Expense notes", "notes")}
-              <div className="flex gap-2">
-                <Button type="submit" disabled={!valid || files.isError}>
+              <div
+                id={formId + "-requirements"}
+                role="status"
+                aria-live="polite"
+                className="rounded-md border p-3 text-sm"
+              >
+                {requirements.length ? (
+                  <>
+                    <p className="font-medium">
+                      Before saving, complete or correct:
+                    </p>
+                    <ul className="mt-2 list-disc space-y-1 pl-5">
+                      {requirements.map(([key, reason]) => (
+                        <li key={key}>
+                          <button
+                            type="button"
+                            className="text-left underline underline-offset-2"
+                            onClick={() =>
+                              document.getElementById(fieldId(key))?.focus()
+                            }
+                          >
+                            {reason}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <p>
+                    Ready to save this local expense. No QuickBooks export or
+                    payment is approved by saving.
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="submit"
+                  aria-describedby={formId + "-requirements"}
+                  disabled={!valid || files.isError}
+                >
                   {busy
                     ? "Saving…"
                     : editing
