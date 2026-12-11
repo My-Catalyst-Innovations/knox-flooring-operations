@@ -286,7 +286,14 @@ export default function WarehouseBins() {
         <label className="w-full max-w-sm space-y-1 text-sm font-medium">Scan a location label
           <Input maxLength={100} value={scan} onChange={(event) => { setScan(event.target.value); setScanError(""); }} placeholder="Scan or enter a warehouse or bin code" />
         </label>
-        <CameraScanButton maxLength={100} onScan={(code) => { setScan(code); setScanError(""); }} />
+        <CameraScanButton maxLength={100} barcodeFormat="code128" title="Scan a location label" confirmLabel="Use location"
+          disabled={warehouses.isError || bins.isError} validateCode={(code) => {
+            const label = readLocationBarcode(code);
+            const bin = label?.kind === "bin" ? bins.data?.find(item => item.id === label.id) : undefined;
+            const warehouse = warehouses.data?.find(item => item.id === (label?.kind === "warehouse" ? label.id : bin?.warehouseId));
+            if (!warehouse || (label?.kind === "bin" && !bin)) throw new Error("No warehouse or bin matches this label. Try again or type its printed code.");
+            return { title: bin ? `${warehouse.name} · ${bin.code}` : warehouse.name, description: "Choose Use location, then Open location to view its stock." };
+          }} onScan={(code) => { setScan(code); setScanError(""); }} />
         <Button type="submit" variant="outline" disabled={!scan.trim()}>Open location</Button>
         {scanError && <p role="alert" className="w-full text-sm text-destructive">{scanError}</p>}
       </form>}

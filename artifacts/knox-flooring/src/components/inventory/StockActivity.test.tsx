@@ -1,11 +1,19 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { BarcodeFormat } from "@zxing/library";
+const camera = vi.hoisted(() => ({ decode: vi.fn() }));
+vi.mock("@zxing/browser", () => ({ BrowserMultiFormatReader: class { decodeFromConstraints = camera.decode; } }));
+beforeEach(() => {
+  camera.decode.mockReset().mockResolvedValue({ stop: vi.fn() });
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
+});
 import { operation } from "@/lib/operations";
 import type { Product } from "@/lib/types";
 import { StockActivity } from "./StockActivity";
@@ -170,4 +178,36 @@ it("shows a SKU's bin and records a movement in the selected warehouse bin", asy
   expect(operation).toHaveBeenCalledWith("/inventory/movements", "POST", expect.objectContaining({
     productId: "oak", warehouseId: "north", binId: "a1", quantity: 2, kind: "receipt",
   }));
+});
+
+
+async function scanProduct(code: string) {
+  fireEvent.click(screen.getByRole("button", { name: "Scan with camera" }));
+  await waitFor(() => expect(camera.decode).toHaveBeenCalled());
+  act(() => { for (let i=0;i<3;i++) camera.decode.mock.calls[0][2]({ getText: () => code, getBarcodeFormat: () => BarcodeFormat.EAN_13 }, undefined, { stop: vi.fn() }); });
+}
+
+it("checks camera manufacturer codes without recording stock and asks before filling the field", async () => {
+  vi.mocked(operation).mockResolvedValue(undefined);
+  render(<StockActivity product={product} onClose={vi.fn()} />);
+  const input = screen.getByRole("textbox", { name: "Product label (optional)" });
+  await scanProduct("0001234567895");
+  expect(await screen.findByText("Ready to use: Sample oak")).toBeVisible();
+  expect(operation).toHaveBeenCalledExactlyOnceWith("/inventory/verify-product-label", "POST", { productId: "oak", labelCode: "0001234567895" }, expect.any(AbortSignal));
+  expect(input).toHaveValue("");
+  fireEvent.click(screen.getByRole("button", { name: "Use product label" }));
+  expect(input).toHaveValue("0001234567895");
+  expect(screen.getByText("Label matches Sample oak.")).toBeVisible();
+  expect(operation).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the product camera open for a rejected manufacturer code", async () => {
+  vi.mocked(operation).mockRejectedValue(new Error("This label belongs to a different product."));
+  render(<StockActivity product={product} onClose={vi.fn()} />);
+  const input = screen.getByRole("textbox", { name: "Product label (optional)" });
+  await scanProduct("0001234567895");
+  expect(await screen.findByRole("alert")).toHaveTextContent("different product");
+  expect(screen.queryByRole("button", { name: "Use product label" })).not.toBeInTheDocument();
+  expect(input).toHaveValue("");
+  expect(operation).toHaveBeenCalledTimes(1);
 });

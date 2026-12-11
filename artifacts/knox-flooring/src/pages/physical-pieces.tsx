@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { WarehouseBinSelect, useWarehouseBins } from "@/components/inventory/WarehouseBinSelect";
 import { StockPieceLabel } from "@/components/inventory/StockPieceLabel";
 import { CameraScanButton } from "@/components/inventory/CameraScanButton";
-import { pieceBarcode } from "@/lib/warehouse-labels";
+import { pieceBarcode, readPieceBarcode } from "@/lib/warehouse-labels";
 import { useStore } from "@/hooks/use-store";
 import { useAuth } from "@/contexts/auth";
 import { useUnsavedForm } from "@/hooks/use-unsaved-changes";
@@ -327,7 +327,24 @@ export default function PhysicalPieces() {
         <Input id="piece-search" maxLength={100} placeholder="Label, SKU or dye lot" value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => {
           if (event.key === "Enter" && /^piece:/i.test(event.currentTarget.value.trim())) controls.update({ q: event.currentTarget.value.trim(), warehouseId: null, status: null, productId: null });
         }} />
-        <CameraScanButton maxLength={100} onScan={(code) => { setSearch(code); controls.update({ q: code, warehouseId: null, status: null, productId: null }); }} />
+        <CameraScanButton maxLength={100} barcodeFormat="code128" title="Scan a piece label" confirmLabel="Open piece"
+          disabled={!locationReady || stock.allowed === false} validateCode={async (code, signal) => {
+            const label = readPieceBarcode(code);
+            if (!label) throw new Error("This is not a piece label. Scan the barcode beside the printed PIECE code, or type the label instead.");
+            let result: { pieces: Piece[]; hasMore: boolean };
+            try {
+              result = await operation(withQuery({ q: pieceBarcode(label), status: "all" }), "GET", undefined, signal);
+            } catch {
+              throw new Error("The piece label could not be checked. Try again when inventory is available, or type its label instead.");
+            }
+            const matches = result.pieces.filter(piece => piece.label.toLowerCase() === label.toLowerCase());
+            if (result.hasMore || matches.length !== 1) throw new Error("No single labeled piece matches this reading. Keep the full barcode in view and try again, or type its label.");
+            const piece = matches[0];
+            return { title: piece.label, description: `${piece.productName} · ${purchaseQuantity(piece.quantity)} sq ft · ${piece.issuedMovementId ? "Issued to a job" : warehouseName(warehouses.data ?? [], piece.warehouseId)}` };
+          }} onScan={(code) => {
+            setSearch(code); controls.update({ q: code, warehouseId: null, status: null, productId: null });
+            setNotice("Piece label checked. The matching piece is shown below; scanning did not change stock.");
+          }} />
       </div>
       <label className="space-y-1 text-sm font-medium">Warehouse
         <select className={inventorySelect} value={warehouseId} onChange={(event) => setWarehouse(event.target.value)}>
