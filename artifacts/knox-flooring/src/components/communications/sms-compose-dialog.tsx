@@ -12,24 +12,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Copy, MessageSquare, Share2 } from "lucide-react";
-import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/auth";
-import { communicationStatus } from "@/lib/communication-status";
 import { useOperation } from "@/lib/operations";
 import type { Communication } from "@/lib/types";
-import {
-  SmsPreferencePanel,
-  smsRecipient,
-  type SmsPreference,
-} from "./sms-preference-panel";
+import { smsRecipient, type SmsPreference } from "./sms-preference-panel";
 
 interface SmsComposeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Prefilled recipient phone number from the lead/customer. */
+  /** The saved contact remains an opt-out boundary when To is edited. */
   toNumber: string;
   customerName?: string;
   defaultBody?: string;
+  /** Retained for existing callers; this native-only composer never submits it. */
   onSend?: (input: {
     to: string;
     body: string;
@@ -39,15 +34,30 @@ interface SmsComposeDialogProps {
 }
 
 const MAX_SMS = 1600;
-const serverRoles = ["owner", "sales"];
 const preferenceRoles = ["owner", "sales", "operations"];
 const noRoles: string[] = [];
 
-interface SmsProviderStatus {
-  serverSendAvailable: boolean;
-  mode: "capture" | "allowlist" | "live";
-  readiness?: string;
-  detail?: string;
+function currentPreference(
+  query: { data?: SmsPreference; isError?: boolean; isFetching?: boolean },
+  recipient: string | null,
+) {
+  return recipient &&
+    !query.isError &&
+    !query.isFetching &&
+    query.data?.to === recipient &&
+    typeof query.data.permission?.canDeviceShare === "boolean" &&
+    typeof query.data.permission?.reason === "string"
+    ? query.data
+    : undefined;
+}
+
+/** RFC5724 body encoding; native apps may still require the visible paste fallback. */
+export function messagesHref(recipient: string, body: string) {
+  const normalized = smsRecipient(recipient);
+  if (!normalized) return null;
+  // Avoid a malformed URI if a pasted/truncated string contains an unpaired surrogate.
+  const text = body.replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+  return `sms:${normalized}?body=${encodeURIComponent(text)}`;
 }
 
 export function SmsComposeDialog({
@@ -56,50 +66,62 @@ export function SmsComposeDialog({
   toNumber,
   customerName,
   defaultBody = "",
-  onSend,
 }: SmsComposeDialogProps) {
-  const { toast } = useToast();
   const { user } = useAuth();
   const [to, setTo] = useState(toNumber);
   const [body, setBody] = useState(defaultBody);
-  const [sending, setSending] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [notice, setNotice] = useState("");
-  const pending = useRef(false);
+  const pendingShare = useRef(false);
   const messageInput = useRef<HTMLTextAreaElement>(null);
-  const attempt = useRef<{ fingerprint: string; key: string }>(null);
   const fieldId = useId();
-  const { data: provider } = useOperation<SmsProviderStatus>(
-    "/communications/sms/status",
-    open && onSend ? serverRoles : noRoles,
-  );
-  const companyTestOnly = provider?.mode === "allowlist";
   const recipient = smsRecipient(to);
+  const savedRecipient = smsRecipient(toNumber);
+  const office = Boolean(user && preferenceRoles.includes(user.role));
   const preferenceQuery = useOperation<SmsPreference>(
     `/sms-preferences/recipient?to=${encodeURIComponent(recipient ?? "")}`,
     open && recipient ? preferenceRoles : noRoles,
   );
-  const preference =
-    !preferenceQuery.isError &&
-    !preferenceQuery.isFetching &&
-    preferenceQuery.data?.to === recipient
-      ? preferenceQuery.data
-      : undefined;
-  const canSendFromCompany = Boolean(
-    onSend &&
-    user &&
-    serverRoles.includes(user.role) &&
-    !user.previewRole &&
-    provider?.serverSendAvailable &&
-    preference?.permission.canSendLive &&
-    (provider.mode === "live" || companyTestOnly),
+  const savedPreferenceQuery = useOperation<SmsPreference>(
+    `/sms-preferences/recipient?to=${encodeURIComponent(savedRecipient ?? "")}`,
+    open && savedRecipient && savedRecipient !== recipient
+      ? preferenceRoles
+      : noRoles,
   );
+  const preference = currentPreference(preferenceQuery, recipient);
+  const savedPreference =
+    savedRecipient === recipient
+      ? preference
+      : currentPreference(savedPreferenceQuery, savedRecipient);
+  const invalidRecipient = Boolean(to.trim() && !recipient);
+  const missingPreference = Boolean(
+    (savedRecipient && !savedPreference) || (recipient && !preference),
+  );
+  const blockedPreference =
+    savedPreference?.permission.canDeviceShare === false
+      ? savedPreference
+      : preference?.permission.canDeviceShare === false
+        ? preference
+        : undefined;
   const canPrepareOnDevice = Boolean(
-    recipient && preference?.permission.canDeviceShare,
+    office &&
+    !invalidRecipient &&
+    !missingPreference &&
+    !blockedPreference &&
+    (!savedRecipient || savedPreference?.permission.canDeviceShare === true) &&
+    (!recipient || preference?.permission.canDeviceShare === true),
   );
   const canShare =
     typeof navigator !== "undefined" && typeof navigator.share === "function";
   const hasMessage = Boolean(body.trim());
+  const addressedHref = recipient ? messagesHref(recipient, body) : null;
+  const permissionNotice = !office
+    ? "Text sharing is available to office staff only."
+    : invalidRecipient
+      ? "Enter a ten-digit US number or a number with its country code, or clear To and choose a contact on your device."
+      : missingPreference
+        ? "Check the saved contact and recipient’s text preferences before sharing."
+        : blockedPreference?.permission.reason;
 
   useEffect(() => {
     if (open) {
@@ -107,18 +129,17 @@ export function SmsComposeDialog({
       setBody(defaultBody);
       setNotice("");
     }
-    // Reset the form to the prefilled values each time the dialog opens.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, toNumber, defaultBody, customerName]);
 
   const shareMessage = async () => {
-    if (sharing || !hasMessage || !canPrepareOnDevice) return;
+    if (pendingShare.current || !hasMessage || !canPrepareOnDevice) return;
+    pendingShare.current = true;
     setNotice("");
     setSharing(true);
     try {
       await navigator.share({ text: body });
       setNotice(
-        "Finish in the app you chose. Check the recipient there before sending.",
+        "Finish in the app you chose. Check the recipient there before sending. Works does not record this as sent.",
       );
     } catch (error) {
       const cancelled =
@@ -126,83 +147,54 @@ export function SmsComposeDialog({
         error !== null &&
         "name" in error &&
         error.name === "AbortError";
-      if (!cancelled) {
+      if (!cancelled)
         setNotice(
           "Sharing is unavailable. Copy the message and paste it into your messaging app.",
         );
-      }
     } finally {
+      pendingShare.current = false;
       setSharing(false);
     }
   };
 
   const copyMessage = async () => {
-    if (!canPrepareOnDevice) return;
+    if (!hasMessage || !canPrepareOnDevice) return;
     try {
       await navigator.clipboard.writeText(body);
       setNotice(
-        "Message copied. Paste it into your messaging app when you’re ready.",
+        "Message copied. Open Messages, choose or check the recipient, and paste the text if needed.",
       );
     } catch {
       messageInput.current?.focus();
       messageInput.current?.select();
       setNotice(
-        "Automatic copying is unavailable. Copy the selected text and paste it into your messaging app.",
+        "Automatic copying is unavailable. Copy the selected text before opening your messaging app.",
       );
     }
   };
 
-  const handleSend = async () => {
-    if (
-      !onSend ||
-      !canSendFromCompany ||
-      pending.current ||
-      !recipient ||
-      !hasMessage
-    )
-      return;
-    pending.current = true;
-    setSending(true);
-    try {
-      const input = { to: recipient, body, customerName };
-      const fingerprint = JSON.stringify(input);
-      if (attempt.current?.fingerprint !== fingerprint)
-        attempt.current = { fingerprint, key: crypto.randomUUID() };
-      const result = await onSend({
-        ...input,
-        idempotencyKey: attempt.current.key,
-      });
-      const failed = result.status === "failed";
-      const unconfirmed =
-        result.status === "unknown" ||
-        (result.status === "queued" && !result.providerMessageId);
-      toast({
-        title: communicationStatus(result),
-        description: result.errorMessage ?? undefined,
-        ...(failed || unconfirmed ? { variant: "destructive" as const } : {}),
-      });
-      if (!unconfirmed) attempt.current = null;
-      if (!failed && !unconfirmed) onOpenChange(false);
-    } catch (err) {
-      toast({
-        title: "Text submission not confirmed",
-        description: err instanceof Error ? err.message : undefined,
-        variant: "destructive",
-      });
-    } finally {
-      pending.current = false;
-      setSending(false);
-    }
+  const refreshPreferences = () => {
+    if (recipient) void preferenceQuery.refetch();
+    if (savedRecipient && savedRecipient !== recipient)
+      void savedPreferenceQuery.refetch();
   };
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!pending.current && !sharing) onOpenChange(next);
+        if (!pendingShare.current) onOpenChange(next);
       }}
     >
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
+      <DialogContent
+        className="max-h-[85dvh] overflow-y-auto sm:max-w-md"
+        onOpenAutoFocus={(event) => {
+          if (!toNumber.trim() || savedRecipient) {
+            event.preventDefault();
+            messageInput.current?.focus();
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MessageSquare className="w-5 h-5" /> Compose text
@@ -220,26 +212,29 @@ export function SmsComposeDialog({
               id={`${fieldId}-to`}
               type="tel"
               autoComplete="off"
-              disabled={sending || sharing}
+              disabled={sharing}
               value={to}
               onChange={(e) => {
                 setTo(e.target.value);
                 setNotice("");
               }}
               placeholder="+1 865 555 0123"
+              aria-describedby={`${fieldId}-recipient-help`}
             />
-            {to.trim() && !recipient && (
-              <p className="text-xs text-muted-foreground">
-                Enter a ten-digit US number or a number with its country code.
-              </p>
-            )}
+            <p
+              id={`${fieldId}-recipient-help`}
+              className="text-xs text-muted-foreground"
+            >
+              Optional for Share from device: choose a contact in the app you
+              open. Open Messages uses the number here.
+            </p>
           </div>
           <div className="space-y-2">
             <Label htmlFor={`${fieldId}-body`}>Message</Label>
             <Textarea
               ref={messageInput}
               id={`${fieldId}-body`}
-              disabled={sending || sharing}
+              disabled={sharing}
               value={body}
               onChange={(e) => {
                 setBody(e.target.value.slice(0, MAX_SMS));
@@ -252,26 +247,29 @@ export function SmsComposeDialog({
               {body.length}/{MAX_SMS}
             </p>
           </div>
+          <p className="text-xs text-muted-foreground">
+            Open Messages includes the text when your device supports it. For a
+            reliable fallback, copy the message here first, then open Messages
+            and paste it. Check the recipient before sending.
+          </p>
           <div className="flex flex-wrap gap-2">
             {canShare && (
               <Button
                 type="button"
                 onClick={shareMessage}
-                disabled={
-                  !hasMessage || !canPrepareOnDevice || sending || sharing
-                }
+                disabled={!hasMessage || !canPrepareOnDevice || sharing}
               >
-                <Share2 className="mr-2 h-4 w-4" />{" "}
+                <Share2 className="mr-2 h-4 w-4" />
                 {sharing ? "Sharing…" : "Share from device"}
               </Button>
             )}
-            {recipient && canPrepareOnDevice && !sending && !sharing && (
+            {addressedHref && canPrepareOnDevice && hasMessage && !sharing && (
               <Button variant={canShare ? "outline" : "default"} asChild>
                 <a
-                  href={`sms:${recipient}`}
+                  href={addressedHref}
                   onClick={() =>
                     setNotice(
-                      "Finish in your messaging app. You can copy the message here to paste it there.",
+                      "Finish in Messages. Paste your copied text if the draft is blank. Works does not record this as sent.",
                     )
                   }
                 >
@@ -283,9 +281,7 @@ export function SmsComposeDialog({
               type="button"
               variant="outline"
               onClick={copyMessage}
-              disabled={
-                !hasMessage || !canPrepareOnDevice || sending || sharing
-              }
+              disabled={!hasMessage || !canPrepareOnDevice || sharing}
             >
               <Copy className="mr-2 h-4 w-4" /> Copy message
             </Button>
@@ -295,67 +291,40 @@ export function SmsComposeDialog({
               {notice}
             </p>
           )}
-          {recipient && !preference && (
-            <p className="text-sm text-muted-foreground">
-              Check this recipient’s text preference before sharing or sending.{" "}
-              <button
-                type="button"
-                className="underline"
-                onClick={() => preferenceQuery.refetch()}
-              >
-                Refresh preference
-              </button>
+          {permissionNotice && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {permissionNotice}
+              {missingPreference && (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={refreshPreferences}
+                  >
+                    Refresh preference
+                  </button>
+                </>
+              )}
             </p>
           )}
-          {preference && (
-            <p className="text-sm text-muted-foreground">
-              {preference.permission.reason}
-            </p>
-          )}
-          {user?.previewRole && (
-            <p className="text-sm text-muted-foreground">
-              Company texts are not sent while role preview is active.
-            </p>
-          )}
-          {recipient && (
-            <SmsPreferencePanel
-              key={recipient}
-              to={recipient}
-              preference={preference}
-              onRefresh={() => preferenceQuery.refetch()}
-            />
-          )}
-          {onSend && provider?.detail && !provider.serverSendAvailable && (
-            <p className="text-sm text-muted-foreground">{provider.detail}</p>
+          {blockedPreference && (
+            <a
+              href="/text-preferences"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sm underline"
+            >
+              Review text preferences (new tab)
+            </a>
           )}
         </div>
-        <DialogFooter className="gap-2 sm:items-center">
-          {canSendFromCompany && (
-            <div className="flex flex-1 flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={handleSend}
-                disabled={!recipient || !hasMessage || sending || sharing}
-              >
-                {sending
-                  ? "Submitting…"
-                  : companyTestOnly
-                    ? "Submit company test"
-                    : "Send from company number"}
-              </Button>
-              {companyTestOnly && (
-                <p className="text-xs text-muted-foreground">
-                  Only approved test numbers receive texts.
-                </p>
-              )}
-            </div>
-          )}
+        <DialogFooter>
           <Button
             type="button"
             variant="ghost"
             onClick={() => onOpenChange(false)}
-            disabled={sending || sharing}
+            disabled={sharing}
           >
             Close
           </Button>

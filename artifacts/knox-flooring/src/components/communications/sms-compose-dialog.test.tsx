@@ -6,10 +6,9 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SmsComposeDialog } from "./sms-compose-dialog";
+import { SmsComposeDialog, messagesHref } from "./sms-compose-dialog";
 
-const { toast, useOperation, auth } = vi.hoisted(() => ({
-  toast: vi.fn(),
+const { useOperation, auth } = vi.hoisted(() => ({
   useOperation: vi.fn(),
   auth: {
     user: {
@@ -20,52 +19,61 @@ const { toast, useOperation, auth } = vi.hoisted(() => ({
   },
 }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => auth }));
-vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/lib/operations", () => ({ useOperation }));
-vi.mock("./sms-preference-panel", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./sms-preference-panel")>()),
-  SmsPreferencePanel: () => null,
-}));
-
-function queryWithProvider(provider: unknown) {
-  useOperation.mockImplementation((path: string) =>
-    path.startsWith("/sms-preferences/")
-      ? {
-          data: {
-            to: new URLSearchParams(path.split("?")[1]).get("to"),
-            revision: 1,
-            permission: {
-              status: "consented",
-              canSendLive: true,
-              canDeviceShare: true,
-              reason: "Synthetic UI permission fixture",
-            },
-            history: [],
-            binding: null,
-          },
-          refetch: vi.fn(),
-        }
-      : { data: provider },
-  );
-}
 
 const shareDescriptor = Object.getOwnPropertyDescriptor(navigator, "share");
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(
   navigator,
   "clipboard",
 );
-
-function setCapability(key: "share" | "clipboard", value: unknown) {
+function capability(key: "share" | "clipboard", value: unknown) {
   Object.defineProperty(navigator, key, { value, configurable: true });
 }
-
+function permitted(to: string, allowed = true) {
+  return {
+    to,
+    permission: {
+      status: allowed ? "unknown" : "suppressed",
+      canDeviceShare: allowed,
+      canSendLive: false,
+      reason: allowed
+        ? "No provider consent recorded"
+        : `Recipient ${to} is opted out`,
+    },
+  };
+}
+function query(result?: (to: string) => unknown) {
+  useOperation.mockImplementation((path: string, roles?: string[]) => ({
+    data: roles?.length
+      ? (result?.(new URLSearchParams(path.split("?")[1]).get("to") ?? "") ??
+        permitted(new URLSearchParams(path.split("?")[1]).get("to") ?? ""))
+      : undefined,
+    refetch: vi.fn(),
+  }));
+}
+function composer({
+  toNumber = "(865) 555-0123",
+  defaultBody = "Prepared text ? # & +\nNext line 🚀",
+  onSend = vi.fn(),
+  open = true,
+} = {}) {
+  return render(
+    <SmsComposeDialog
+      open={open}
+      onOpenChange={vi.fn()}
+      toNumber={toNumber}
+      customerName="Fictional customer"
+      defaultBody={defaultBody}
+      onSend={onSend}
+    />,
+  );
+}
 beforeEach(() => {
   auth.user = { role: "owner", actualRole: "owner", previewRole: null };
-  setCapability("share", undefined);
-  setCapability("clipboard", undefined);
-  queryWithProvider(undefined);
+  capability("share", undefined);
+  capability("clipboard", undefined);
+  query();
 });
-
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
@@ -78,276 +86,88 @@ afterEach(() => {
   }
 });
 
-function composer(
-  onSend = vi.fn(),
-  defaultBody = "A synthetic quote is ready. https://works.example.test/q/example",
-) {
-  return render(
-    <SmsComposeDialog
-      open
-      onOpenChange={vi.fn()}
-      toNumber="(865) 555-0123"
-      customerName="Test customer"
-      defaultBody={defaultBody}
-      onSend={onSend}
-    />,
+it("starts in Message when the contact number is prefilled, leaving To editable", async () => {
+  composer();
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus(),
   );
-}
-
-it("shares a prepared message with the device without submitting it to Catalyst Works", async () => {
-  const share = vi.fn().mockResolvedValue(undefined);
-  const onSend = vi.fn();
-  setCapability("share", share);
-  composer(onSend, "Your synthetic order is ready.");
-
-  expect(screen.getByRole("link", { name: "Open Messages" })).toHaveAttribute(
-    "href",
-    "sms:+18655550123",
+  expect(screen.getByRole("textbox", { name: "To" })).toHaveValue(
+    "(865) 555-0123",
   );
+  expect(screen.getByRole("textbox", { name: "To" })).toBeEnabled();
+});
+
+it("shares only the body, keeps truthful history guidance, and never calls company submission", async () => {
+  const share = vi.fn().mockResolvedValue(undefined),
+    onSend = vi.fn();
+  capability("share", share);
+  composer({ onSend });
   fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
-
   expect(await screen.findByRole("status")).toHaveTextContent(
-    "Check the recipient there before sending",
+    "Works does not record this as sent",
   );
   expect(share).toHaveBeenCalledExactlyOnceWith({
-    text: "Your synthetic order is ready.",
+    text: "Prepared text ? # & +\nNext line 🚀",
   });
   expect(onSend).not.toHaveBeenCalled();
   expect(
-    screen.queryByRole("button", { name: "Send from company number" }),
-  ).not.toBeInTheDocument();
-  expect(toast).not.toHaveBeenCalled();
-});
-
-it("keeps the message available when sharing is cancelled or clipboard access is denied", async () => {
-  const share = vi
-    .fn()
-    .mockRejectedValue(new DOMException("Cancelled", "AbortError"));
-  const writeText = vi
-    .fn()
-    .mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
-  setCapability("share", share);
-  setCapability("clipboard", { writeText });
-  composer();
-
-  fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
-  await waitFor(() =>
-    expect(
-      screen.getByRole("button", { name: "Share from device" }),
-    ).toBeEnabled(),
-  );
-  expect(screen.queryByRole("status")).not.toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
-  expect(await screen.findByRole("status")).toHaveTextContent(
-    "Copy the selected text",
-  );
-  const message = screen.getByRole<HTMLTextAreaElement>("textbox", {
-    name: "Message",
-  });
-  expect(message).toHaveFocus();
-  expect(message.selectionStart).toBe(0);
-  expect(message.selectionEnd).toBe(message.value.length);
-});
-
-it("offers an addressed Messages link and copy when browser sharing is unavailable", async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  setCapability("clipboard", { writeText });
-  composer(undefined, "Quote link with punctuation ? # &");
-
-  expect(
-    screen.queryByRole("button", { name: "Share from device" }),
-  ).not.toBeInTheDocument();
-  fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
-    target: { value: "+18655550123?body=Injected" },
-  });
-  expect(
-    screen.queryByRole("link", { name: "Open Messages" }),
-  ).not.toBeInTheDocument();
-  fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
-    target: { value: "+44 20 7946 0958" },
-  });
-  expect(screen.getByRole("link", { name: "Open Messages" })).toHaveAttribute(
-    "href",
-    "sms:+442079460958",
-  );
-
-  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Message copied");
-  expect(writeText).toHaveBeenCalledExactlyOnceWith(
-    "Quote link with punctuation ? # &",
-  );
-});
-
-it("makes an enabled company test send an explicit action and retains an unconfirmed attempt", async () => {
-  queryWithProvider({ serverSendAvailable: true, mode: "allowlist" });
-  const onSend = vi.fn().mockResolvedValue({ status: "unknown" });
-  composer(onSend, "Internal test");
-
-  expect(
-    screen.getByText("Only approved test numbers receive texts."),
-  ).toBeVisible();
-  expect(onSend).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Submit company test" }));
-  await waitFor(() =>
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Submission unconfirmed" }),
+    useOperation.mock.calls.every(([path]) =>
+      path.startsWith("/sms-preferences/recipient?to="),
     ),
-  );
-  expect(screen.getByRole("dialog", { name: "Compose text" })).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Submit company test" }));
-  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
-  expect(onSend.mock.calls[0][0]).toMatchObject({
-    to: "+18655550123",
-    body: "Internal test",
-    idempotencyKey: expect.any(String),
+  ).toBe(true);
+  expect(
+    screen.queryByText(/enable SMS|Company texting|provider setup/i),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: /Send from company|Submit company/ }),
+  ).not.toBeInTheDocument();
+});
+
+it("allows native contact selection after clearing To while retaining the saved contact check", async () => {
+  const share = vi.fn().mockResolvedValue(undefined);
+  capability("share", share);
+  composer();
+  fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
+    target: { value: "" },
   });
-  expect(onSend.mock.calls[0][0]).toEqual(onSend.mock.calls[1][0]);
-});
-
-it("does not surface a company action for device-only forms or capture mode", () => {
-  queryWithProvider({ serverSendAvailable: true, mode: "capture" });
-  const existing = composer();
-  expect(
-    screen.queryByRole("button", { name: "Send from company number" }),
-  ).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "Submit company test" }),
-  ).not.toBeInTheDocument();
-  existing.unmount();
-
-  queryWithProvider({ serverSendAvailable: true, mode: "live" });
-  render(
-    <SmsComposeDialog
-      open
-      onOpenChange={vi.fn()}
-      toNumber="8655550123"
-      defaultBody="Your portal is ready."
-    />,
-  );
-  expect(
-    screen.queryByRole("button", { name: "Send from company number" }),
-  ).not.toBeInTheDocument();
-  expect(useOperation).toHaveBeenCalledWith("/communications/sms/status", []);
-});
-
-it.each([
-  [
-    "capture",
-    "Company texting is paused. Ask your administrator to enable SMS testing or delivery; device sharing is available.",
-  ],
-  [
-    "allowlist",
-    "Company texting needs at least one approved test number. Ask your administrator to set the SMS test list.",
-  ],
-  [
-    "live",
-    "Company texting needs provider setup and an approved sender. Device sharing is available.",
-  ],
-])(
-  "explains gated company texting in %s mode while keeping device actions available",
-  (mode, detail) => {
-    queryWithProvider({ serverSendAvailable: false, mode, detail });
-    const onSend = vi.fn();
-    composer(onSend);
-    expect(screen.getByText(detail)).toBeVisible();
-    expect(screen.getByRole("link", { name: "Open Messages" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Copy message" })).toBeEnabled();
-    expect(
-      screen.queryByRole("button", { name: "Submit company test" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Send from company number" }),
-    ).not.toBeInTheDocument();
-    expect(onSend).not.toHaveBeenCalled();
-  },
-);
-
-it("blocks provider sends and all prepared device shortcuts for a known company opt-out", () => {
-  const share = vi.fn(),
-    copy = vi.fn(),
-    onSend = vi.fn();
-  setCapability("share", share);
-  setCapability("clipboard", { writeText: copy });
-  useOperation.mockImplementation((path: string) =>
-    path.startsWith("/sms-preferences/")
-      ? {
-          data: {
-            to: "+18655550123",
-            permission: {
-              status: "suppressed",
-              canSendLive: false,
-              canDeviceShare: false,
-              reason: "Recipient is opted out",
-            },
-          },
-        }
-      : { data: { serverSendAvailable: true, mode: "live" } },
-  );
-  composer(onSend);
-  expect(screen.getByText("Recipient is opted out")).toBeVisible();
   expect(
     screen.getByRole("button", { name: "Share from device" }),
-  ).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Copy message" })).toBeDisabled();
+  ).toBeEnabled();
   expect(
     screen.queryByRole("link", { name: "Open Messages" }),
   ).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "Send from company number" }),
-  ).not.toBeInTheDocument();
-  expect(share).not.toHaveBeenCalled();
-  expect(copy).not.toHaveBeenCalled();
-  expect(onSend).not.toHaveBeenCalled();
-});
-
-it("refuses stale preference data for another recipient and unknown query results", () => {
-  queryWithProvider({ serverSendAvailable: true, mode: "live" });
-  composer();
-  useOperation.mockImplementation((path: string) =>
-    path.startsWith("/sms-preferences/")
-      ? {
-          data: {
-            to: "+18655550123",
-            permission: { canSendLive: true, canDeviceShare: true },
-          },
-          refetch: vi.fn(),
-        }
-      : { data: { serverSendAvailable: true, mode: "live" } },
+  fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
+  await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+  expect(useOperation).toHaveBeenCalledWith(
+    "/sms-preferences/recipient?to=%2B18655550123",
+    ["owner", "sales", "operations"],
   );
-  fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
-    target: { value: "5005550007" },
-  });
-  expect(
-    screen.queryByRole("link", { name: "Open Messages" }),
-  ).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Copy message" })).toBeDisabled();
-  expect(
-    screen.queryByRole("button", { name: "Send from company number" }),
-  ).not.toBeInTheDocument();
 });
 
-it.each(["isFetching", "isError"])(
-  "does not use an earlier positive lookup while the recipient check has %s",
-  (state) => {
-    const onSend = vi.fn(),
-      share = vi.fn(),
-      copy = vi.fn();
-    setCapability("share", share);
-    setCapability("clipboard", { writeText: copy });
-    useOperation.mockImplementation((path: string) =>
-      path.startsWith("/sms-preferences/")
-        ? {
-            data: {
-              to: "+18655550123",
-              permission: { canSendLive: true, canDeviceShare: true },
-            },
-            [state]: true,
-            refetch: vi.fn(),
-          }
-        : { data: { serverSendAvailable: true, mode: "live" } },
-    );
-    composer(onSend);
+it("lets an office user compose general native text when no saved phone exists", async () => {
+  const share = vi.fn().mockResolvedValue(undefined);
+  capability("share", share);
+  composer({ toNumber: "" });
+  expect(screen.getByText(/Optional for Share from device/)).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Share from device" }),
+  ).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
+  await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+  expect(useOperation.mock.calls.every(([, roles]) => roles.length === 0)).toBe(
+    true,
+  );
+});
+
+it.each(["", "+44 20 7946 0958"])(
+  "cannot bypass a saved-contact opt-out by replacing To with %s",
+  (replacement) => {
+    capability("share", vi.fn());
+    query((to) => permitted(to, to !== "+18655550123"));
+    composer();
+    fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
+      target: { value: replacement },
+    });
     expect(
       screen.getByRole("button", { name: "Share from device" }),
     ).toBeDisabled();
@@ -356,62 +176,254 @@ it.each(["isFetching", "isError"])(
       screen.queryByRole("link", { name: "Open Messages" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Send from company number" }),
-    ).not.toBeInTheDocument();
-    expect(share).not.toHaveBeenCalled();
-    expect(copy).not.toHaveBeenCalled();
-    expect(onSend).not.toHaveBeenCalled();
+      screen.getByText("Recipient +18655550123 is opted out"),
+    ).toBeVisible();
   },
 );
 
-it("keeps device sharing available for a checked recipient with no server-send evidence", async () => {
-  const share = vi.fn().mockResolvedValue(undefined),
-    onSend = vi.fn();
-  setCapability("share", share);
-  useOperation.mockImplementation((path: string) =>
-    path.startsWith("/sms-preferences/")
-      ? {
-          data: {
-            to: "+18655550123",
-            permission: {
-              status: "unknown",
-              canSendLive: false,
-              canDeviceShare: true,
-              reason: "No owner-reviewed permission is recorded.",
-            },
-          },
-          refetch: vi.fn(),
-        }
-      : { data: { serverSendAvailable: true, mode: "live" } },
-  );
-  composer(onSend, "Prepared operational message");
-  fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
-  await waitFor(() =>
-    expect(share).toHaveBeenCalledWith({
-      text: "Prepared operational message",
-    }),
-  );
+it("also blocks a suppressed newly entered recipient when the saved contact permits preparation", () => {
+  capability("share", vi.fn());
+  query((to) => permitted(to, to !== "+442079460958"));
+  composer();
+  fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
+    target: { value: "+44 20 7946 0958" },
+  });
   expect(
-    screen.queryByRole("button", { name: "Send from company number" }),
+    screen.getByRole("button", { name: "Share from device" }),
+  ).toBeDisabled();
+  expect(
+    screen.queryByRole("link", { name: "Open Messages" }),
   ).not.toBeInTheDocument();
-  expect(onSend).not.toHaveBeenCalled();
 });
 
-it("never offers a provider action during role preview even with an earlier live status", () => {
-  auth.user = { role: "sales", actualRole: "owner", previewRole: "sales" };
-  queryWithProvider({ serverSendAvailable: true, mode: "live" });
-  const onSend = vi.fn();
-  composer(onSend);
+it.each(["isFetching", "isError"])(
+  "fails closed for a saved contact lookup with %s, even after To is cleared",
+  (state) => {
+    capability("share", vi.fn());
+    useOperation.mockImplementation((path: string, roles: string[]) => ({
+      data: roles.length
+        ? permitted(new URLSearchParams(path.split("?")[1]).get("to") ?? "")
+        : undefined,
+      [state]: true,
+      refetch: vi.fn(),
+    }));
+    composer();
+    fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
+      target: { value: "" },
+    });
+    expect(
+      screen.getByRole("button", { name: "Share from device" }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Copy message" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Refresh preference" }),
+    ).toBeVisible();
+  },
+);
+
+it.each([undefined, { to: "+18655550123" }, permitted("+19995550123")])(
+  "rejects missing, malformed or stale permission data: %j",
+  (data) => {
+    capability("share", vi.fn());
+    useOperation.mockImplementation(() => ({ data, refetch: vi.fn() }));
+    composer();
+    expect(
+      screen.getByRole("button", { name: "Share from device" }),
+    ).toBeDisabled();
+    expect(
+      screen.queryByRole("link", { name: "Open Messages" }),
+    ).not.toBeInTheDocument();
+  },
+);
+
+it("refreshes both saved and edited recipient checks without recording preference changes", () => {
+  const calls = new Map<string, ReturnType<typeof vi.fn>>();
+  useOperation.mockImplementation((path: string) => {
+    const to = new URLSearchParams(path.split("?")[1]).get("to") ?? "";
+    if (!calls.has(to)) calls.set(to, vi.fn());
+    return { data: undefined, refetch: calls.get(to) };
+  });
+  composer();
+  fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
+    target: { value: "+44 20 7946 0958" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh preference" }));
+  expect(calls.get("+18655550123")).toHaveBeenCalledOnce();
+  expect(calls.get("+442079460958")).toHaveBeenCalledOnce();
+});
+
+it("keeps invalid phone input out of all device handoffs", () => {
+  capability("share", vi.fn());
+  composer();
+  fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
+    target: { value: "+18655550123?body=Injected" },
+  });
   expect(
-    screen.getByText(
-      "Company texts are not sent while role preview is active.",
-    ),
+    screen.getByRole("button", { name: "Share from device" }),
+  ).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Copy message" })).toBeDisabled();
+  expect(
+    screen.queryByRole("link", { name: "Open Messages" }),
+  ).not.toBeInTheDocument();
+});
+
+it("puts the complete encoded body into the addressed Messages link and explains paste fallback before leaving", () => {
+  composer();
+  const href = screen
+    .getByRole("link", { name: "Open Messages" })
+    .getAttribute("href")!;
+  expect(href).toBe(
+    "sms:+18655550123?body=Prepared%20text%20%3F%20%23%20%26%20%2B%0ANext%20line%20%F0%9F%9A%80",
+  );
+  expect(
+    screen.getByText(/For a reliable fallback, copy the message here first/),
   ).toBeVisible();
+  screen
+    .getByRole("link", { name: "Open Messages" })
+    .addEventListener("click", (event) => event.preventDefault());
+  fireEvent.click(screen.getByRole("link", { name: "Open Messages" }));
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Works does not record this as sent",
+  );
+});
+
+it("encodes valid emoji and safely replaces an unpaired surrogate rather than crashing", () => {
+  expect(messagesHref("8655550123", "🚀 \ud83d")).toBe(
+    "sms:+18655550123?body=%F0%9F%9A%80%20%EF%BF%BD",
+  );
+  expect(messagesHref("+18655550123?body=bad", "hello")).toBeNull();
+});
+
+it("copies exactly what was typed, including when To is blank", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  capability("clipboard", { writeText });
+  composer();
+  fireEvent.change(screen.getByRole("textbox", { name: "To" }), {
+    target: { value: "" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(
+      "Prepared text ? # & +\nNext line 🚀",
+    ),
+  );
+  expect(screen.getByRole("status")).toHaveTextContent("Message copied");
+});
+
+it("keeps the complete message available for manual copying when clipboard access fails", async () => {
+  capability("clipboard", {
+    writeText: vi
+      .fn()
+      .mockRejectedValue(new DOMException("Denied", "NotAllowedError")),
+  });
+  composer();
+  fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Copy the selected text before opening",
+  );
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Message",
+  });
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(0);
+  expect(input.selectionEnd).toBe(input.value.length);
+});
+
+it.each(["AbortError", "NotAllowedError"])(
+  "keeps an unsent draft available after a native share %s",
+  async (name) => {
+    const share = vi
+      .fn()
+      .mockRejectedValue(new DOMException("Not shared", name));
+    capability("share", share);
+    composer();
+    fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Share from device" }),
+      ).toBeEnabled(),
+    );
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+      "Prepared text ? # & +\nNext line 🚀",
+    );
+    if (name === "AbortError")
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    else
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Sharing is unavailable",
+      );
+  },
+);
+
+it("does not start a second share while the native chooser is open", async () => {
+  let finish!: () => void;
+  const share = vi.fn().mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  capability("share", share);
+  composer();
+  fireEvent.click(screen.getByRole("button", { name: "Share from device" }));
+  expect(screen.getByRole("button", { name: "Sharing…" })).toBeDisabled();
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeDisabled();
+  expect(share).toHaveBeenCalledOnce();
+  finish();
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Share from device" }),
+    ).toBeEnabled(),
+  );
+});
+
+it("does not expose handoffs to a non-office role even with cached positive data", () => {
+  auth.user.role = "installer";
+  capability("share", vi.fn());
+  useOperation.mockReturnValue({
+    data: permitted("+18655550123"),
+    refetch: vi.fn(),
+  });
+  composer({ toNumber: "" });
   expect(
-    screen.queryByRole("button", { name: "Send from company number" }),
-  ).not.toBeInTheDocument();
+    screen.getByRole("button", { name: "Share from device" }),
+  ).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Copy message" })).toBeDisabled();
   expect(
-    screen.queryByRole("button", { name: "Submit company test" }),
+    screen.getByText("Text sharing is available to office staff only."),
+  ).toBeVisible();
+});
+
+it("offers no native action for an empty message", () => {
+  capability("share", vi.fn());
+  composer({ defaultBody: "  " });
+  expect(
+    screen.getByRole("button", { name: "Share from device" }),
+  ).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Copy message" })).toBeDisabled();
+  expect(
+    screen.queryByRole("link", { name: "Open Messages" }),
   ).not.toBeInTheDocument();
-  expect(onSend).not.toHaveBeenCalled();
+});
+
+it("resets the draft and permission binding when the source contact changes", () => {
+  const view = composer();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Old contact draft" },
+  });
+  view.rerender(
+    <SmsComposeDialog
+      open
+      onOpenChange={vi.fn()}
+      toNumber="+442079460958"
+      customerName="Other fictional customer"
+      defaultBody="Other contact message"
+    />,
+  );
+  expect(screen.getByRole("textbox", { name: "To" })).toHaveValue(
+    "+442079460958",
+  );
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+    "Other contact message",
+  );
 });
