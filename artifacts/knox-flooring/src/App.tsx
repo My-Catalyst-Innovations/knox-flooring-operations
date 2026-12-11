@@ -26,6 +26,7 @@ import Commissions from "@/pages/commissions";
 import Invoices from "@/pages/invoices";
 import Customers from "@/pages/customers";
 import LegacyHistory from "@/pages/legacy-history";
+import FinancialCutoverImports from "@/pages/financial-cutover-imports";
 import Suppliers from "@/pages/suppliers";
 import CustomerDetail from "@/pages/customer-detail";
 import Materials from "@/pages/materials";
@@ -80,6 +81,7 @@ function AdminRouter() {
         <Route path="/customers/:key" component={CustomerDetail} />
         <Route path="/customers" component={Customers} />
         <Route path="/legacy-history" component={LegacyHistory} />
+        <Route path="/financial-cutover-imports" component={FinancialCutoverImports} />
         <Route path="/suppliers" component={Suppliers} />
         <Route path="/materials" component={Materials} />
         <Route path="/inventory" component={Inventory} />

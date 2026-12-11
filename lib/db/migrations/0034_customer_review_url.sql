@@ -1,0 +1,1 @@
+ALTER TABLE "settings" ADD COLUMN "customer_review_url" text DEFAULT '' NOT NULL;
