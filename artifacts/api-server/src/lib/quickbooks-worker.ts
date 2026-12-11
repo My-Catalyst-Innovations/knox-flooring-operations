@@ -340,9 +340,12 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
     const createState = job.payload[invoiceCreateStateRecord];
     if (createState !== undefined && createState !== "prepared" && createState !== "unconfirmed")
       throw new Error("The saved invoice recovery state is invalid. Reconcile it in QuickBooks; no invoice was sent.");
-    if (createState === "unconfirmed" && job.action !== "create")
+    const savedCreate = invoiceCreateAttempt.safeParse(job.payload[invoiceCreateRecord]);
+    // Queue API upserts can create too. The durable attempt, not an action
+    // label, establishes whether an interrupted request was a first create.
+    if (createState === "unconfirmed" && !savedCreate.success && (existing || job.action === "update"))
       throw new Error("The earlier invoice update is unconfirmed. Review the existing invoice in QuickBooks before approving another update; no write was repeated.");
-    if (createState !== undefined && !invoiceCreateAttempt.safeParse(job.payload[invoiceCreateRecord]).success)
+    if (createState !== undefined && !savedCreate.success)
       throw new Error("The interrupted invoice has no valid saved create attempt. Reconcile the original record in QuickBooks before making another export; no write was repeated.");
     const accountingReview = reviewedInvoiceApproval.safeParse(job.payload[reviewedInvoiceRecord]);
     if (requiresInvoiceReview(source) && !accountingReview.success)
@@ -371,7 +374,7 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
     }
     if (existing) {
       assertQuickBooksCompanyLink("invoice", existing, connection);
-      if (job.action === "create") return;
+      if (job.action === "create" || (createState === "unconfirmed" && savedCreate.success)) return;
     }
     if (existing) {
       const payload = { ...await compileInvoice(source, connection, false), Id: existing.quickbooksId, SyncToken: existing.syncToken, sparse: false };
@@ -414,11 +417,23 @@ export async function processQuickBooksQueue() {
   // its immutable attempt and require reconciliation before any further write.
   await db.update(quickbooksSyncJobsTable).set({ status: "failed", lastError: "An earlier export was interrupted. Retry to reconcile its original QuickBooks record; an unconfirmed create will not be resubmitted.", updatedAt: now })
     .where(and(inArray(quickbooksSyncJobsTable.entityType, ["customer", "estimate"]), eq(quickbooksSyncJobsTable.status, "processing"), lte(quickbooksSyncJobsTable.startedAt, new Date(Date.now() - 120_000).toISOString())));
-  await db.update(quickbooksSyncJobsTable).set({ status: "failed",
-    lastError: "This invoice export was interrupted. Retry to check for the original invoice in QuickBooks. An uncertain write will not be repeated.",
-    payload: sql`${quickbooksSyncJobsTable.payload} || ${JSON.stringify({ [invoiceCreateStateRecord]: "unconfirmed" })}::jsonb`, updatedAt: now })
-    .where(and(eq(quickbooksSyncJobsTable.entityType, "invoice"), eq(quickbooksSyncJobsTable.status, "processing"),
-      lte(quickbooksSyncJobsTable.startedAt, new Date(Date.now() - 120_000).toISOString())));
+  const invoiceQueue = quickbooksSyncJobsTable;
+  const staleInvoices = await db.select().from(invoiceQueue).where(and(
+    eq(invoiceQueue.entityType, "invoice"), eq(invoiceQueue.status, "processing"),
+    lte(invoiceQueue.startedAt, new Date(Date.now() - 120_000).toISOString())));
+  for (const stale of staleInvoices) {
+    const neverSubmitted = stale.payload[invoiceCreateStateRecord] === "prepared" &&
+      invoiceCreateAttempt.safeParse(stale.payload[invoiceCreateRecord]).success;
+    await db.update(invoiceQueue).set({ status: "failed",
+      lastError: neverSubmitted
+        ? "This invoice export stopped before submission. Retry the saved approved invoice; its details will be checked before sending."
+        : "This invoice export was interrupted. Retry to check for the original invoice in QuickBooks. An uncertain write will not be repeated.",
+      payload: { ...stale.payload, [invoiceCreateStateRecord]: neverSubmitted ? "prepared" : "unconfirmed" }, updatedAt: now })
+      // An old worker may have resumed after our read. Do not overwrite its
+      // committed POST boundary or a newer claim with a stale prepared state.
+      .where(and(eq(invoiceQueue.id, stale.id), eq(invoiceQueue.status, "processing"),
+        eq(invoiceQueue.startedAt, stale.startedAt!), sql`${invoiceQueue.payload} = ${JSON.stringify(stale.payload)}::jsonb`));
+  }
   const rows = await db.select().from(quickbooksSyncJobsTable).where(and(inArray(quickbooksSyncJobsTable.status, ["approved", "retry"]), lte(quickbooksSyncJobsTable.nextAttemptAt, now))).orderBy(asc(quickbooksSyncJobsTable.createdAt)).limit(10);
   for (const row of rows) {
     const started = await db.update(quickbooksSyncJobsTable).set({ status: "processing", startedAt: now, attempts: row.attempts + 1, updatedAt: now }).where(and(eq(quickbooksSyncJobsTable.id, row.id), inArray(quickbooksSyncJobsTable.status, ["approved", "retry"]))).returning(); if (!started.length) continue;

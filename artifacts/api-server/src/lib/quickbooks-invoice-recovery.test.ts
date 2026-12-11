@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const fixture = vi.hoisted(() => ({
   engine: null as any, database: null as any,
   remote: [] as any[], posts: [] as any[], queries: [] as string[], countryReads: 0,
+  preflight: [] as (() => void)[], pausePreferences: false, audits: vi.fn(), errors: vi.fn(),
   reply: "success", customNumbers: true, request: vi.fn(), query: vi.fn(),
 }));
 vi.mock("@workspace/db", async () => {
@@ -36,8 +37,8 @@ vi.mock("@workspace/db", async () => {
   return { ...schema, db: fixture.database, withWorkspaceConnection: async (_workspace: unknown, work: () => unknown) => work() };
 });
 vi.mock("@workspace/db/workspace", () => ({ workspaceEnvironment: () => ({ QUICKBOOKS_ENVIRONMENT: "sandbox", DEMO_MODE: "false" }), workspaceScopeKey: () => "recovery-fixture" }));
-vi.mock("./auth", () => ({ audit: vi.fn(), getSession: vi.fn(), SESSION_COOKIE: "test-session" }));
-vi.mock("./logger", () => ({ logger: { error: vi.fn() } }));
+vi.mock("./auth", () => ({ audit: fixture.audits, getSession: vi.fn(), SESSION_COOKIE: "test-session" }));
+vi.mock("./logger", () => ({ logger: { error: fixture.errors } }));
 vi.mock("./quickbooks-projects", () => ({ verifiedProjectForJob: async () => undefined, projectsCapability: async () => ({ available: false }) }));
 vi.mock("./quickbooks", async original => ({ ...await original<any>(), qboRequest: fixture.request, qboQuery: fixture.query }));
 
@@ -83,6 +84,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
   await fixture.engine.exec("TRUNCATE quickbooks_sync_jobs,quickbooks_entity_mappings,quickbooks_connections,invoices,jobs CASCADE");
   fixture.remote = []; fixture.posts = []; fixture.queries = []; fixture.countryReads = 0; fixture.reply = "success"; fixture.customNumbers = true;
+  fixture.preflight = []; fixture.pausePreferences = false; fixture.audits.mockClear(); fixture.errors.mockClear();
   jobId = randomUUID(); queueId = randomUUID();
   await db.insert(companies).values({ id: "company-a", realmId: "99999", environment: "sandbox", companyName: "Fictional only", encryptedAccessToken: "not-real", encryptedRefreshToken: "not-real", accessTokenExpiresAt: "2099-01-01", refreshTokenExpiresAt: "2099-01-01", status: "connected", createdAt: now, updatedAt: now });
   await db.insert(jobsTable).values({ id: jobId, jobNumber: "J-RECOVERY", customerName: "Fictional only", flooringType: "Tile", materialStatus: "Not Ordered", priorityLevel: "Low", riskLevel: "Low", status: "Approved", createdAt: now, updatedAt: now });
@@ -92,7 +94,10 @@ beforeEach(async () => {
   fixture.query.mockReset().mockImplementation(async (statement, id) => { expect(id).toBe("company-a"); fixture.queries.push(statement); return { QueryResponse: { Invoice: structuredClone(fixture.remote) } }; });
   fixture.request.mockReset().mockImplementation(async (path, init, id) => {
     expect(id).toBe("company-a");
-    if (path === "/preferences") return { Preferences: { SalesFormsPrefs: { CustomTxnNumbers: fixture.customNumbers } } };
+    if (path === "/preferences") {
+      if (fixture.pausePreferences) await new Promise<void>(resolve => fixture.preflight.push(resolve));
+      return { Preferences: { SalesFormsPrefs: { CustomTxnNumbers: fixture.customNumbers } } };
+    }
     if (path === "/companyinfo/99999") { fixture.countryReads++; return { CompanyInfo: { Country: "US" } }; }
     if ((path.startsWith("/invoice?") || path === "/invoice") && init?.method === "POST") {
       const document = JSON.parse(String(init.body));
@@ -149,6 +154,47 @@ describe("ordinary invoice worker interrupted-send recovery", () => {
     await db.update(queue).set({ status: "processing", startedAt: now }).where(eq(queue.id, queueId));
     await processQuickBooksQueue();
     expect((await row()).status).toBe("processing"); expect(fixture.request).not.toHaveBeenCalled();
+  });
+
+  it("keeps a stale known-never-submitted approval retryable and posts its saved document once", async () => {
+    const original = await frozenAttempt("prepared");
+    await db.update(queue).set({ status: "processing", startedAt: "2026-12-11T11:55:00.000Z" }).where(eq(queue.id, queueId));
+    await processQuickBooksQueue();
+    expect((await row()).status).toBe("failed"); expect((await row()).payload[invoiceCreateStateRecord]).toBe("prepared");
+    expect((await row()).lastError).toContain("stopped before submission");
+    await retry();
+    expect((await row()).status).toBe("completed"); expect(fixture.posts).toHaveLength(1);
+    expect((await row()).payload[invoiceCreateRecord]).toEqual(original); expect(fixture.remote).toHaveLength(1);
+  });
+
+  it("allows at most one POST when an old preflight resumes against a new retry claim", async () => {
+    fixture.pausePreferences = true;
+    const originalWorker = processQuickBooksQueue();
+    await vi.waitFor(() => expect(fixture.preflight).toHaveLength(1));
+    expect((await row()).payload[invoiceCreateStateRecord]).toBe("prepared");
+    vi.setSystemTime(new Date(Date.parse(now) + 125_000));
+    await processQuickBooksQueue(); expect((await row()).status).toBe("failed");
+    await request(app).post(`/quickbooks/queue/${queueId}/retry`).send({}).expect(200);
+    await vi.waitFor(() => expect(fixture.preflight).toHaveLength(2));
+    fixture.pausePreferences = false; fixture.preflight.splice(0).forEach(resume => resume());
+    await originalWorker;
+    await vi.waitFor(() => expect(fixture.audits.mock.calls.length + fixture.errors.mock.calls.length).toBe(2));
+    expect(fixture.posts).toHaveLength(1); expect(fixture.remote).toHaveLength(1); expect(await invoiceLinks()).toHaveLength(1);
+    if ((await row()).status === "failed") await retry();
+    expect((await row()).status).toBe("completed"); expect(fixture.posts).toHaveLength(1);
+  });
+
+  it("recovers the existing generic queue API's default upsert create after a lost accepted reply", async () => {
+    await db.delete(queue).where(eq(queue.id, queueId));
+    await request(app).post("/quickbooks/queue").send({ entityType: "invoice", localId: source.id, payload: { [invoiceCreateStateRecord]: "prepared" } }).expect(400);
+    const queued = await request(app).post("/quickbooks/queue").send({ entityType: "invoice", localId: source.id, payload: {} }).expect(201);
+    queueId = queued.body.id; expect(queued.body.action).toBe("upsert");
+    fixture.reply = "lost";
+    await request(app).post("/quickbooks/queue/approve").send({ ids: [queueId] }).expect(200);
+    await vi.waitFor(async () => expect((await row()).status).toBe("retry"));
+    expect(fixture.posts).toHaveLength(1); expect(await invoiceLinks()).toHaveLength(0);
+    await retry(); expect((await row()).status).toBe("completed");
+    expect(fixture.posts).toHaveLength(1); expect(await invoiceLinks()).toHaveLength(1);
   });
 
   it("discovers a persisted accepted create as failed and exposes supported retry after restart", async () => {
