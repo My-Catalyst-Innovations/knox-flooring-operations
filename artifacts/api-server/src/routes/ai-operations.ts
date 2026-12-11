@@ -1,8 +1,9 @@
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { Router, type IRouter } from "express";
 import { aiRequestAuditsTable, db, invoicesTable, jobsTable, leadsTable, materialsTable, proposalsTable, tasksTable } from "@workspace/db";
 import { requireRole } from "../middlewares/auth";
-import { createStructuredResponse, getOpenAIModel, getOpenAIUsageToday, hasOpenAI } from "../lib/openai";
+import { createStructuredResponse, InvalidStructuredResponseError, getOpenAIModel, getOpenAIUsageToday, hasOpenAI } from "../lib/openai";
 
 const router: IRouter = Router();
 const PROMPT_VERSION = "knox-operations-brief-privacy-2026.2";
@@ -39,6 +40,15 @@ const briefingSchema = {
     confidence: { type: "string", enum: ["low", "medium", "high"] },
   },
 };
+
+const briefingOutput = z.object({
+  executiveSummary: z.string().trim().min(1),
+  priorityIds: z.array(z.string().trim().min(1)),
+  handoffs: z.array(z.string().trim().min(1)),
+  opportunities: z.array(z.string().trim().min(1)),
+  risks: z.array(z.string().trim().min(1)),
+  confidence: z.enum(["low", "medium", "high"]),
+}).strict();
 
 const urgencyWeight = { critical: 0, high: 1, normal: 2 } as const;
 
@@ -168,6 +178,12 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
   if (hasOpenAI() && budget && budget.remaining > 0) {
     try {
       const ai = await createStructuredResponse<BriefingAI>({
+        parse: value => {
+          const parsed = briefingOutput.parse(value);
+          const allowedIds = new Set(orderedCandidates.map(item => item.id));
+          if (parsed.priorityIds.some(id => !allowedIds.has(id))) throw new Error("Ungrounded priority ID");
+          return parsed;
+        },
         schemaName: "knox_operations_brief",
         schema: briefingSchema,
         instructions: "You are the Knoxville Flooring operations chief of staff. Prioritize only the supplied candidate IDs. Do not invent customers, amounts, dates, jobs, or actions. Use only the role-authorized metrics and candidates provided; omitted metrics are restricted, not zero. Connect only the supplied operational handoffs. Keep the executive summary and recommendations concise and operational. Return each supplied priority ID at most once.",
@@ -181,10 +197,13 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
       inputTokens = ai.usage.inputTokens;
       outputTokens = ai.usage.outputTokens;
       mode = "live";
-    } catch {
+    } catch (error) {
+      if (error instanceof InvalidStructuredResponseError) {
+        inputTokens = error.usage.inputTokens; outputTokens = error.usage.outputTokens; model = error.model;
+      }
       // Provider errors can quote request content. Return a readable reason,
       // not an untrusted provider diagnostic from a different access context.
-      fallbackReason = "OpenAI could not complete this request. This briefing is calculated from saved system records.";
+      fallbackReason = error instanceof InvalidStructuredResponseError ? error.message : "OpenAI could not complete this request. This briefing is calculated from saved system records.";
     }
   } else if (hasOpenAI()) {
     fallbackReason = `Daily OpenAI request limit reached (${budget?.limit ?? 100})`;

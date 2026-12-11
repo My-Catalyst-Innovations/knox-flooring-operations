@@ -20,7 +20,8 @@ vi.mock("@workspace/db/workspace", () => ({ workspaceEnvironment: () => ({ APP_B
 vi.mock("./staff", () => ({ default: express.Router() }));
 vi.mock("./profile", () => ({ default: express.Router() }));
 vi.mock("../lib/comms", () => ({ CommsError: class extends Error {}, availableCommunicationProviders: () => ({ email: false }), emailAddress: () => false, isDemoDeliveryEnvironment: () => false, passwordResetLink: () => null, sendPasswordResetEmail: vi.fn(() => { throw new Error("No email allowed in fixture"); }) }));
-vi.mock("../lib/openai", () => ({ hasOpenAI: () => fixture.configured, getOpenAIModel: () => "controlled-provider", getOpenAIUsageToday: async () => ({ remaining: 10, limit: 10 }), createStructuredResponse: fixture.ai }));
+vi.mock("../lib/openai", async importOriginal => ({
+  ...await importOriginal<typeof import("../lib/openai")>(), hasOpenAI: () => fixture.configured, getOpenAIModel: () => "controlled-provider", getOpenAIUsageToday: async () => ({ remaining: 10, limit: 10 }), createStructuredResponse: fixture.ai }));
 import { db, usersTable, invoicesTable, jobsTable, leadsTable, proposalsTable, materialsTable, tasksTable, sessionsTable, quickbooksSyncJobsTable } from "@workspace/db";
 import { hashPassword } from "../lib/auth";
 import { requireAuth, enforceRoleAccess } from "../middlewares/auth";

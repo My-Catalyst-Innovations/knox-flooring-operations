@@ -24,7 +24,8 @@ vi.mock("@workspace/db", async () => {
   } };
 });
 vi.mock("../lib/auth", () => ({ getSession: vi.fn(), SESSION_COOKIE: "test_session" }));
-vi.mock("../lib/openai", () => ({
+vi.mock("../lib/openai", async importOriginal => ({
+  ...await importOriginal<typeof import("../lib/openai")>(),
   hasOpenAI: () => fixture.configured,
   getOpenAIModel: () => "controlled-provider",
   getOpenAIUsageToday: async () => ({ remaining: fixture.remaining, limit: 10 }),

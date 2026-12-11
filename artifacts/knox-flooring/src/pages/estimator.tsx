@@ -67,6 +67,7 @@ function productInput(p: Product): EstimateProductInput {
 }
 type Guidance = {
   mode: string;
+  fallbackReason?: string;
   scopeOfWork: string;
   wasteFactor: number;
   risks: string[];
@@ -971,6 +972,7 @@ export default function Estimator() {
                       ? "AI-assisted review"
                       : "Rule-based fallback"}
                   </span>
+                  {guidance.fallbackReason && <p role="status" className="text-sm text-amber-800">{guidance.fallbackReason}</p>}
                   <p>{guidance.scopeOfWork}</p>
                   <ul className="list-disc space-y-1 pl-4">
                     {[...guidance.risks, ...guidance.missingInformation].map(
