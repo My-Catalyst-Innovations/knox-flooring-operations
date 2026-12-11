@@ -8,7 +8,7 @@ import { getConnection, qboQuery, qboRequest, QuickBooksRequestError, requireQui
 import { logger } from "./logger";
 import { assertQuickBooksCompanyLink, invoiceServiceEntity, invoiceServiceMappingKey, quickBooksInvoiceLines, quickBooksInvoicePaymentState } from "./quickbooks-invoice";
 import { quickBooksWebhookChanges } from "./quickbooks-webhooks";
-import { invoiceCreateAttempt, invoiceCreateRecord, prepareQuickBooksInvoiceCreate, QuickBooksInvoiceValidationError, reconcileQuickBooksInvoiceCreate } from "./quickbooks-invoice-create";
+import { invoiceCreateAttempt, invoiceCreateRecord, invoiceCreateStateRecord, prepareQuickBooksInvoiceCreate, QuickBooksInvoiceValidationError, reconcileQuickBooksInvoiceCreate } from "./quickbooks-invoice-create";
 import { quickBooksCdcInvoiceIds, quickBooksPaymentInvoiceIds } from "./quickbooks-cdc";
 import { invoiceReviewFingerprint, isReviewedInvoiceAmount, requiresInvoiceReview, reviewedInvoiceApproval, reviewedInvoiceRecord, reviewedInvoicesAvailable, verifyClassicInvoiceTax, verifyExistingInvoice, verifyInvoiceDiscountAccount, verifyInvoiceReviewCompany, type InvoiceReviewInput } from "./quickbooks-invoice-review";
 import { assertGenericExportCompany, genericExportAttempt, genericExportRecord, GenericExportReviewRequired, prepareGenericExport, reconcileGenericExport } from "./quickbooks-generic-export";
@@ -121,19 +121,23 @@ async function holdInvoiceCreateAttempt(
     if (current?.updatedAt !== source.updatedAt) throw new Error("The invoice changed before export. Review it and retry.");
 
     const queue = quickbooksSyncJobsTable;
-    const [prior] = await tx.select({ payload: queue.payload }).from(queue).where(and(
+    const [prior] = await tx.select({ id: queue.id, payload: queue.payload }).from(queue).where(and(
       eq(queue.entityType, "invoice"), eq(queue.localId, source.id), sql`${queue.payload} ? ${invoiceCreateRecord}`,
     )).limit(1);
     if (prior) {
-      const attempt = invoiceCreateAttempt.parse(prior.payload[invoiceCreateRecord]);
+      const saved = invoiceCreateAttempt.safeParse(prior.payload[invoiceCreateRecord]);
+      if (!saved.success) throw new Error("The saved invoice export is incomplete. Reconcile it in QuickBooks before retrying; no invoice was sent.");
+      const attempt = saved.data;
       if (attempt.requestId !== desired.requestId) throw new Error("The first invoice export belongs to a different QuickBooks company. Reconcile before exporting.");
-      return attempt;
+      // Only a known never-submitted attempt on this exact queue row may write.
+      // Legacy attempts have no durable send boundary and must reconcile only.
+      return { attempt, mayCreate: prior.id === job.id && prior.payload[invoiceCreateStateRecord] === "prepared" };
     }
 
-    const [held] = await tx.update(queue).set({ payload: { ...job.payload, [invoiceCreateRecord]: desired } })
+    const [held] = await tx.update(queue).set({ payload: { ...job.payload, [invoiceCreateRecord]: desired, [invoiceCreateStateRecord]: "prepared" } })
       .where(and(eq(queue.id, job.id), eq(queue.status, "processing"))).returning({ id: queue.id });
     if (!held) throw new Error("The invoice export is no longer being processed. Review the queue and retry.");
-    return desired;
+    return { attempt: desired, mayCreate: true };
   });
 }
 
@@ -309,16 +313,37 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
         }
         await db.transaction(async tx=>{
           await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
+          const queue = quickbooksSyncJobsTable;
+          const [current] = await tx.select().from(queue).where(eq(queue.id, job.id)).for("update");
+          if (current?.status !== "processing" || current.payload[invoiceCreateStateRecord] === "unconfirmed")
+            throw new Error("The earlier invoice submission is unconfirmed. Reconcile the original QuickBooks invoice; no write was repeated.");
+          if (!existing) {
+            const held = invoiceCreateAttempt.safeParse(current.payload[invoiceCreateRecord]);
+            if (!held.success || current.payload[invoiceCreateStateRecord] !== "prepared" ||
+              path !== `/invoice?requestid=${held.data.requestId}` || JSON.stringify(held.data.document) !== JSON.stringify(document))
+              throw new Error("The saved invoice approval changed before submission. Reconcile its original details; no invoice was sent.");
+          }
           const [currentCompany]=await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id,connection.id)).for("share");
           if(currentCompany?.status!=="connected"||currentCompany.realmId!==connection.realmId||currentCompany.environment!==connection.environment)throw new Error("The approved QuickBooks company changed before invoice submission.");
           const proof=await assertCutoverInvoiceSubmission(tx,source,false);
           if(proof&&(approvedCutover===undefined||cutoverHash({...proof,company:{connectionId:connection.id,realmId:connection.realmId,environment:connection.environment}})!==cutoverHash(approvedCutover)))throw new Error("The imported-job billing scope or connected company changed after invoice approval. Review the current invoice before any accounting write.");
           await assertCutoverInvoiceSubmission(tx,source,true);
+          // Persist before the network call. A crash, timeout or lost reply must
+          // never turn a possibly accepted write into an automatic second POST.
+          await tx.update(queue).set({ payload: { ...current.payload, [invoiceCreateStateRecord]: "unconfirmed" } })
+            .where(eq(queue.id, job.id));
         });
       }
       return qboRequest(path,init,connection.id);
     };
     const existing = await mapping("invoice", source.id);
+    const createState = job.payload[invoiceCreateStateRecord];
+    if (createState !== undefined && createState !== "prepared" && createState !== "unconfirmed")
+      throw new Error("The saved invoice recovery state is invalid. Reconcile it in QuickBooks; no invoice was sent.");
+    if (createState === "unconfirmed" && job.action !== "create")
+      throw new Error("The earlier invoice update is unconfirmed. Review the existing invoice in QuickBooks before approving another update; no write was repeated.");
+    if (createState !== undefined && !invoiceCreateAttempt.safeParse(job.payload[invoiceCreateRecord]).success)
+      throw new Error("The interrupted invoice has no valid saved create attempt. Reconcile the original record in QuickBooks before making another export; no write was repeated.");
     const accountingReview = reviewedInvoiceApproval.safeParse(job.payload[reviewedInvoiceRecord]);
     if (requiresInvoiceReview(source) && !accountingReview.success)
       throw new Error("Review and approve this invoice’s tax, discount, or deposit before exporting it to QuickBooks.");
@@ -354,18 +379,19 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
       await saveMapping("invoice", source.id, result.Invoice, connection);
     } else {
       const desired = reviewed?.attempt ?? prepareQuickBooksInvoiceCreate(connection, source.id, await compileInvoice(source, connection, connection.environment === "sandbox"));
-      const attempt = await holdInvoiceCreateAttempt(job, source, desired);
+      const held = await holdInvoiceCreateAttempt(job, source, desired);
+      const attempt = held.attempt;
       const matchesApproval = JSON.stringify(attempt.document) === JSON.stringify(desired.document);
       let posted: unknown;
       try {
         posted = await reconcileQuickBooksInvoiceCreate(attempt, {
           query: (statement) => qboQuery(statement, connection.id),
           request: invoiceRequest,
-        }, matchesApproval);
+        }, matchesApproval && held.mayCreate);
       } catch (error) {
         if (error instanceof QuickBooksInvoiceValidationError) {
           const queue = quickbooksSyncJobsTable;
-          await db.update(queue).set({ payload: sql`${queue.payload} - ${invoiceCreateRecord}` }).where(and(
+          await db.update(queue).set({ payload: sql`${queue.payload} - ${invoiceCreateRecord} - ${invoiceCreateStateRecord}` }).where(and(
             eq(queue.entityType, "invoice"), eq(queue.localId, source.id),
             sql`${queue.payload} -> ${invoiceCreateRecord} = ${JSON.stringify(attempt)}::jsonb`,
           ));
@@ -388,6 +414,11 @@ export async function processQuickBooksQueue() {
   // its immutable attempt and require reconciliation before any further write.
   await db.update(quickbooksSyncJobsTable).set({ status: "failed", lastError: "An earlier export was interrupted. Retry to reconcile its original QuickBooks record; an unconfirmed create will not be resubmitted.", updatedAt: now })
     .where(and(inArray(quickbooksSyncJobsTable.entityType, ["customer", "estimate"]), eq(quickbooksSyncJobsTable.status, "processing"), lte(quickbooksSyncJobsTable.startedAt, new Date(Date.now() - 120_000).toISOString())));
+  await db.update(quickbooksSyncJobsTable).set({ status: "failed",
+    lastError: "This invoice export was interrupted. Retry to check for the original invoice in QuickBooks. An uncertain write will not be repeated.",
+    payload: sql`${quickbooksSyncJobsTable.payload} || ${JSON.stringify({ [invoiceCreateStateRecord]: "unconfirmed" })}::jsonb`, updatedAt: now })
+    .where(and(eq(quickbooksSyncJobsTable.entityType, "invoice"), eq(quickbooksSyncJobsTable.status, "processing"),
+      lte(quickbooksSyncJobsTable.startedAt, new Date(Date.now() - 120_000).toISOString())));
   const rows = await db.select().from(quickbooksSyncJobsTable).where(and(inArray(quickbooksSyncJobsTable.status, ["approved", "retry"]), lte(quickbooksSyncJobsTable.nextAttemptAt, now))).orderBy(asc(quickbooksSyncJobsTable.createdAt)).limit(10);
   for (const row of rows) {
     const started = await db.update(quickbooksSyncJobsTable).set({ status: "processing", startedAt: now, attempts: row.attempts + 1, updatedAt: now }).where(and(eq(quickbooksSyncJobsTable.id, row.id), inArray(quickbooksSyncJobsTable.status, ["approved", "retry"]))).returning(); if (!started.length) continue;

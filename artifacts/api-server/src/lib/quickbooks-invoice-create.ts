@@ -37,6 +37,7 @@ const document = z.object({
 
 export type QuickBooksInvoiceDocument = z.infer<typeof document>;
 export const invoiceCreateRecord = "quickBooksInvoiceCreateAttempt";
+export const invoiceCreateStateRecord = "quickBooksInvoiceCreateState";
 export const invoiceCreateAttempt = z.object({
   requestId: z.string().regex(/^cwinv-[a-f0-9]{44}$/),
   document,
@@ -120,7 +121,7 @@ export async function reconcileQuickBooksInvoiceCreate(attempt: CreateAttempt, p
   const { requestId, document: invoice } = attempt;
   const existing = await findQuickBooksInvoice(invoice, provider.query);
   if (existing) return existing;
-  if (!mayCreate) throw new Error("The first QuickBooks export has a different approved invoice version. Review the original export before retrying.");
+  if (!mayCreate) throw new Error("The first QuickBooks export has a different approved invoice version or an unconfirmed result. Reconcile the original invoice before retrying. No new invoice was sent.");
 
   const preferences = z.object({ Preferences: z.object({ SalesFormsPrefs: z.object({ CustomTxnNumbers: z.literal(true) }) }) })
     .safeParse(await provider.request("/preferences"));
