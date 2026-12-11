@@ -170,6 +170,19 @@ function LaborAccounting({
   const [onePerson, setOnePerson] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  function resetReview() {
+    setWorkerType(entry.workerType === "unmapped" ? "" : entry.workerType);
+    setWorkerId(entry.workerExternalId ?? "");
+    setServiceId(entry.serviceItemExternalId ?? "");
+    setRate(entry.hourlyCost === null ? "" : String(entry.hourlyCost));
+    setOnePerson(false);
+    setError("");
+  }
+  function cancelReview() {
+    if (busy) return;
+    resetReview();
+    setEditing(false);
+  }
   const workers =
     workerType === "Employee"
       ? (options?.employees ?? [])
@@ -228,7 +241,10 @@ function LaborAccounting({
         <Button
           variant="outline"
           disabled={!options?.company}
-          onClick={() => setEditing(true)}
+          onClick={() => {
+            resetReview();
+            setEditing(true);
+          }}
         >
           Review individual worker and cost
         </Button>
@@ -313,7 +329,7 @@ function LaborAccounting({
             >
               Save reviewed labor cost
             </Button>
-            <Button variant="outline" onClick={() => setEditing(false)}>
+            <Button variant="outline" onClick={cancelReview}>
               Cancel worker review
             </Button>
           </div>
