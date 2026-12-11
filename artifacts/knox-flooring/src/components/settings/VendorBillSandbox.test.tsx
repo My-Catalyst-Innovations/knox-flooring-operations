@@ -1,3 +1,4 @@
+vi.mock("./QuickBooksQueueBrowser", () => ({ QuickBooksQueueBrowser: () => null }));
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QuickBooksSettings } from "./QuickBooksSettings";
@@ -8,6 +9,7 @@ const { customFetch, operation, useOperation } = vi.hoisted(() => ({
   operation: vi.fn(),
   useOperation: vi.fn(),
 }));
+vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { id: "owner", role: "owner", actualRole: "owner", previewRole: null } }) }));
 vi.mock("@workspace/api-client-react", () => ({ customFetch }));
 vi.mock("@/lib/operations", () => ({ operation, useOperation }));
 

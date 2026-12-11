@@ -5,6 +5,7 @@ import { QuickBooksSettings } from "./QuickBooksSettings";
 const state = vi.hoisted(() => ({
   fetch: vi.fn(), toast: vi.fn(), environment: "sandbox", capabilityEnvironment: "sandbox", jobRefetch: vi.fn(),
 }));
+vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { id: "owner", role: "owner", actualRole: "owner", previewRole: null } }) }));
 vi.mock("@workspace/api-client-react", () => ({ customFetch: state.fetch }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: state.toast }) }));
 vi.mock("@/lib/operations", () => ({ useOperation: (path: string) => path === "/jobs" ? { data: [], refetch: state.jobRefetch } : ({ data: {
@@ -26,6 +27,10 @@ beforeEach(() => {
       connection: { connected: true, status: "connected", realmId: "111", companyName: "Internal sandbox",
         environment: state.environment, readinessStatus: "ready" },
     };
+    if (path.startsWith("/api/quickbooks/queue/page?")) {
+      const items = await state.fetch("/api/quickbooks/queue");
+      return { items, total:items.length,filteredTotal:items.length,viewTotal:items.length,statusCounts:Object.fromEntries([...new Set(items.map((item:any)=>item.status))].map(status=>[status,items.filter((item:any)=>item.status===status).length])),entityCounts:{customer:1,invoice:1,estimate:1},pageSize:50,nextCursor:null,hasMore:false,readAt:"2026-12-11T12:00:00Z" };
+    }
     if (path === "/api/quickbooks/queue") return [
       { id: "taxed-invoice", entityType: "invoice", localId: "invoice", action: "create", status: "pending_approval", accountingReviewRequired: true },
       { id: "plain-customer", entityType: "customer", localId: "job", action: "create", status: "pending_approval", accountingReviewRequired: false },
@@ -63,7 +68,7 @@ it("keeps sandbox accounting-review invoices out of generic approval", async () 
   const selectable = screen.getAllByRole("checkbox");
   expect(selectable).toHaveLength(1);
   fireEvent.click(selectable[0]);
-  fireEvent.click(screen.getByRole("button", { name: "Approve selected for real QuickBooks" }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve selected records" }));
   await waitFor(() => expect(state.fetch).toHaveBeenCalledWith("/api/quickbooks/queue/approve", {
     method: "POST", body: JSON.stringify({ ids: ["plain-customer"] }), responseType: "json",
   }));
@@ -85,7 +90,7 @@ it("requires an explicit mapped sales category before approving an estimate", as
   render(<QuickBooksSettings />);
   const category = await screen.findByRole("combobox", { name: "Estimate sales category for proposal-1" });
   fireEvent.click(screen.getByRole("checkbox"));
-  const approve = screen.getByRole("button", { name: "Approve selected for real QuickBooks" });
+  const approve = screen.getByRole("button", { name: "Approve selected records" });
   expect(approve).toBeDisabled();
   fireEvent.change(category, { target: { value: "Labor" } });
   expect(approve).toBeEnabled();
