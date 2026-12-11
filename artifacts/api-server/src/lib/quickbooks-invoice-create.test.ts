@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { prepareQuickBooksInvoiceCreate, QuickBooksInvoiceValidationError, reconcileQuickBooksInvoiceCreate,sameInvoice } from "./quickbooks-invoice-create";
 import { QuickBooksRequestError } from "./quickbooks";
+import { quickBooksInvoiceLines } from "./quickbooks-invoice";
 
 vi.mock("@workspace/db", () => ({ db: {}, quickbooksConnectionsTable: {} }));
 
@@ -32,6 +33,43 @@ function mockProvider(query: (statement: string) => Promise<unknown>, post: (pat
 }
 
 describe("first QuickBooks customer invoice creation", () => {
+  it("keeps a zero-tax invoice non-taxable when provider defaults would otherwise add tax", async () => {
+    const lines = quickBooksInvoiceLines({
+      lineItems: [
+        { id: "material", productId: "product-19", sku: "MOCK-KFC-0001", description: "Fictional material",
+          category: "Materials", quantity: 100, unitPrice: 2.2308 },
+        { id: "labor", description: "Fictional labor", category: "Labor", quantity: 100, unitPrice: 0 },
+      ], total: 223.08, discountAmount: 0, taxAmount: 0, depositAmount: 0,
+    }, new Map([["product-19", "19"]]), new Map([["Labor", "7"]]));
+    const approved = prepareQuickBooksInvoiceCreate(company, "fictional-zero-tax", {
+      DocNumber: "INV-NONTAX", CustomerRef: { value: "58" }, Line: lines,
+    });
+    const request = vi.fn(async (_path: string, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body)) as typeof approved.document;
+      // Simulate the documented automated-tax default: omitted intent is taxable.
+      const allNonTaxable = payload.Line.every((line) => line.DetailType === "SalesItemLineDetail" &&
+        line.SalesItemLineDetail.TaxCodeRef?.value === "NON");
+      const tax = allNonTaxable ? 0 : 22.31;
+      return { Invoice: { ...payload, Id: "1122", SyncToken: "0", TotalAmt: 223.08 + tax,
+        Balance: 223.08 + tax, TxnTaxDetail: { TotalTax: tax },
+        Line: payload.Line.map((line) => line.DetailType === "SalesItemLineDetail" ? {
+          ...line, SalesItemLineDetail: { ...line.SalesItemLineDetail,
+            TaxCodeRef: line.SalesItemLineDetail.TaxCodeRef ?? { value: "TAX" } },
+        } : line),
+      } };
+    });
+    await expect(reconcileQuickBooksInvoiceCreate(approved, mockProvider(vi.fn().mockResolvedValue(empty), request)))
+      .resolves.toMatchObject({ Id: "1122", TotalAmt: 223.08, Balance: 223.08, TxnTaxDetail: { TotalTax: 0 } });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(approved.document.Line.map((line) => line.DetailType === "SalesItemLineDetail" &&
+      line.SalesItemLineDetail.TaxCodeRef?.value)).toEqual(["NON", "NON"]);
+    expect(sameInvoice(approved.document, { ...approved.document, Id: "1122", TotalAmt: 223.08,
+      Line: approved.document.Line.map((line) => line.DetailType === "SalesItemLineDetail" ? {
+        ...line, SalesItemLineDetail: { ...line.SalesItemLineDetail, TaxCodeRef: { value: "TAX" } },
+      } : line),
+    })).toBe(false);
+  });
+
   it("preserves the approved true ProjectRef and refuses a posted invoice with a different or unexpected project",()=>{
     const approved=prepareQuickBooksInvoiceCreate(company,"project-invoice",{...invoice,ProjectRef:{value:"000-project-42"}});
     expect(approved.document.ProjectRef).toEqual({value:"000-project-42"});

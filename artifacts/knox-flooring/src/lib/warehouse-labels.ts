@@ -41,3 +41,9 @@ export function readLocationBarcode(value: string): LocationLabel | null {
 }
 
 export const pieceBarcode = (label: string) => `PIECE:${label}`;
+
+// This is the same label alphabet and length accepted by the stock-piece API.
+// Reject another symbology or a damaged prefix instead of turning it into a search.
+export function readPieceBarcode(value: string): string | null {
+  return /^PIECE:([a-zA-Z0-9][a-zA-Z0-9 ._/-]{0,79})$/i.exec(value.trim())?.[1] ?? null;
+}

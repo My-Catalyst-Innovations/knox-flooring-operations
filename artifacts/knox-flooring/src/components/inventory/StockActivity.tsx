@@ -364,9 +364,13 @@ export function StockActivity({
                   }}
                 />
               </label>
-              <CameraScanButton disabled={busy || transferBusy || checkingLabel} onScan={(code) => {
-                setLabelCode(code); setLabelCheck(undefined); setError(""); change();
-              }} />
+              <CameraScanButton disabled={busy || transferBusy || checkingLabel} title="Scan a product label" confirmLabel="Use product label"
+                validateCode={async (code, signal) => {
+                  await operation("/inventory/verify-product-label", "POST", { productId: product.id, labelCode: code }, signal);
+                  return { title: product.name, description: "This label matches the selected product. Recording stock use still needs a separate confirmation." };
+                }} onScan={(code) => {
+                  setLabelCode(code); setLabelCheck({ code }); setError(""); change();
+                }} />
               <Button
                 type="button"
                 variant="outline"

@@ -1221,6 +1221,7 @@ try {
       );
   });
   let staleAtPreferences = false;
+  let simulatedCompanyReads = 0;
   const remoteInvoices: any[] = [];
   globalThis.fetch = (async (input: any, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -1243,6 +1244,11 @@ try {
         },
       });
     }
+    if (url.pathname === `/v3/company/${realm}/companyinfo/${realm}` &&
+      (!init?.method || init.method === "GET")) {
+      simulatedCompanyReads++;
+      return json({ CompanyInfo: { Country: "US" } });
+    }
     if (url.pathname.endsWith("/preferences")) {
       if (staleAtPreferences) {
         staleAtPreferences = false;
@@ -1257,6 +1263,9 @@ try {
     }
     if (url.pathname.endsWith("/invoice") && init?.method === "POST") {
       const document = JSON.parse(String(init.body));
+      assert.equal(simulatedCompanyReads, 1, "US company must be verified before the first invoice write");
+      assert.ok(document.Line.every((line: any) => line.DetailType !== "SalesItemLineDetail" ||
+        line.SalesItemLineDetail.TaxCodeRef?.value === "NON"));
       assert.ok(url.searchParams.get("requestid"));
       const invoice = (
         await pool.query("SELECT id FROM invoices WHERE invoice_number=$1", [
@@ -1359,6 +1368,7 @@ try {
       unexpectedProviderCalls,
       protectedRecordsChanged: false,
       simulatedInvoicePosts,
+      simulatedCompanyReads,
     }),
   );
 } finally {

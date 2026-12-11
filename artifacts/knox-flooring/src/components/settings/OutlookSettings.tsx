@@ -15,6 +15,8 @@ const path = "/calendar/outlook";
 
 interface OutlookStatus {
   configured: boolean;
+  publicationAllowed?: boolean;
+  publicationBlockedReason?: string | null;
   status:
     | "not_configured"
     | "disconnected"
@@ -55,11 +57,12 @@ export function OutlookSettings() {
 
   const connected = status?.status === "connected";
   const pending = status?.pending.length ?? 0;
+  const publicationBlocked = status?.publicationAllowed === false;
   useEffect(() => {
-    if (!connected || !pending) return;
+    if (publicationBlocked || !connected || !pending) return;
     const timer = window.setInterval(() => void refetch(), 8000);
     return () => window.clearInterval(timer);
-  }, [connected, pending, refetch]);
+  }, [connected, pending, publicationBlocked, refetch]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -105,7 +108,8 @@ export function OutlookSettings() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        {connected && <OutlookChangeReviews />}
+        {status?.publicationBlockedReason && <p role="status" className="text-sm text-muted-foreground">{status.publicationBlockedReason}</p>}
+        {connected && !publicationBlocked && <OutlookChangeReviews />}
         {isLoading && (
           <p role="status" className="text-sm">
             Checking Outlook connection…
@@ -129,7 +133,9 @@ export function OutlookSettings() {
             {connected ? (
               <p className="text-sm">
                 {status.accountName} connected.{" "}
-                {status.calendar
+                {publicationBlocked
+                  ? "Calendar changes stay local in this workspace."
+                  : status.calendar
                   ? `Publishing new bookings to ${status.calendar.name ?? "the selected calendar"}.`
                   : "Choose a calendar to begin publishing."}
               </p>
@@ -143,7 +149,7 @@ export function OutlookSettings() {
             <div className="flex flex-wrap gap-2">
               {!connected && (
                 <Button
-                  disabled={busy}
+                  disabled={busy || publicationBlocked}
                   onClick={() =>
                     void run(async () => {
                       await connect();
@@ -157,7 +163,7 @@ export function OutlookSettings() {
                 <>
                   <Button
                     variant="outline"
-                    disabled={busy}
+                    disabled={busy || publicationBlocked}
                     onClick={() =>
                       void run(async () => {
                         const next = await operation<CalendarOption[]>(
@@ -195,7 +201,7 @@ export function OutlookSettings() {
                 </>
               )}
             </div>
-            {connected && (
+            {connected && !publicationBlocked && (
               <div className="space-y-2 rounded-md border p-3 text-sm">
                 <p className="font-medium">Outlook email</p>
                 {status.mailConnected ? (
@@ -213,7 +219,7 @@ export function OutlookSettings() {
                     </p>
                     <Button
                       variant="outline"
-                      disabled={busy}
+                      disabled={busy || publicationBlocked}
                       onClick={() => void run(() => connect(true))}
                     >
                       Enable Outlook email
@@ -233,7 +239,7 @@ export function OutlookSettings() {
                     <span>Writable calendar</span>
                     <select
                       className="block h-10 w-full rounded-md border bg-background px-3"
-                      disabled={busy}
+                      disabled={busy || publicationBlocked}
                       value={calendarId}
                       onChange={(event) => setCalendarId(event.target.value)}
                     >
@@ -249,7 +255,7 @@ export function OutlookSettings() {
                     </select>
                   </label>
                   <Button
-                    disabled={busy || !calendarId}
+                    disabled={busy || publicationBlocked || !calendarId}
                     onClick={() =>
                       void run(async () => {
                         const selected = await operation<{ name: string }>(
@@ -278,7 +284,7 @@ export function OutlookSettings() {
               <div className="flex flex-wrap gap-2">
                 <Button
                   variant="outline"
-                  disabled={busy}
+                  disabled={busy || publicationBlocked}
                   onClick={() =>
                     void run(async () => {
                       const result = await operation<{ queued: number }>(
@@ -299,7 +305,7 @@ export function OutlookSettings() {
                 {pending > 0 && (
                   <Button
                     variant="outline"
-                    disabled={busy}
+                    disabled={busy || publicationBlocked}
                     onClick={() =>
                       void run(async () => {
                         await operation(`${path}/retry`, "POST");
