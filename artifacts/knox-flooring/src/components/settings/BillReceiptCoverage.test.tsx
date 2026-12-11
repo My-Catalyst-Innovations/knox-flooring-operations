@@ -719,15 +719,112 @@ it("does not expose a provider review when the returned company scope is missing
   expect(screen.queryByLabelText("Bill line 1")).not.toBeInTheDocument();
   expect(screen.getByText("Private originals for bill-a")).toBeVisible();
 });
-it("accepts verified realm, connection and environment when the display name is unavailable", async () => {
-  saved.mode="quickbooks_verified";
-  options.mode="quickbooks_verified";
-  options.company={connectionId:"connection-a",realmId:"9341458634589489",environment:"sandbox",companyName:""};
+it.each([
+  { label: "an empty display name", companyName: "" },
+  { label: "a whitespace-only display name", companyName: "   " },
+])("accepts verified identity with $label", async ({ companyName }) => {
+  saved.mode = "quickbooks_verified";
+  options.mode = "quickbooks_verified";
+  options.company = {
+    connectionId: "connection-a",
+    realmId: "9341458634589489",
+    environment: "sandbox",
+    companyName,
+  };
   render(<BillReceiptCoverage billId="bill-a" onClose={vi.fn()} />);
   expect(await screen.findByLabelText("Bill line 1")).toBeVisible();
-  expect(screen.getByText(/Company 9341458634589489 \(name unavailable\)/)).toBeVisible();
-  expect(screen.queryByText(/accounting scope could not be verified/)).not.toBeInTheDocument();
+  expect(
+    screen.getByText(/Company 9341458634589489 \(name unavailable\)/),
+  ).toBeVisible();
+  expect(
+    screen.queryByText(/accounting scope could not be verified/),
+  ).not.toBeInTheDocument();
+  expect(state.operation.mock.calls.map(([path]) => path)).toEqual([
+    "/quickbooks/receipt-coverage/bills/bill-a",
+    "/quickbooks/receipt-coverage/options?billId=bill-a",
+  ]);
 });
+it.each([
+  { label: "a missing realm", change: { realmId: undefined } },
+  { label: "a null realm", change: { realmId: null } },
+  { label: "a blank realm", change: { realmId: "" } },
+  { label: "a nonnumeric realm", change: { realmId: "other-company" } },
+  { label: "an unsupported environment", change: { environment: "review" } },
+  { label: "a missing connection", change: { connectionId: undefined } },
+  { label: "a null connection", change: { connectionId: null } },
+  { label: "a numeric connection", change: { connectionId: 123 } },
+  { label: "a blank connection", change: { connectionId: "" } },
+  { label: "a whitespace-only connection", change: { connectionId: "   " } },
+])("keeps provider review closed for $label", async ({ change }) => {
+  saved.mode = "quickbooks_verified";
+  options.mode = "quickbooks_verified";
+  // Model a malformed protocol reply, rather than a valid typed company.
+  options.company = {
+    connectionId: "connection-a",
+    realmId: "9341458634589489",
+    environment: "sandbox",
+    companyName: "Sandbox company",
+    ...change,
+  } as unknown as NonNullable<CoverageOptions["company"]>;
+  render(<BillReceiptCoverage billId="bill-a" onClose={vi.fn()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "accounting scope could not be verified",
+  );
+  expect(screen.queryByLabelText("Bill line 1")).not.toBeInTheDocument();
+  expect(screen.getByText("Private originals for bill-a")).toBeVisible();
+  expect(state.operation.mock.calls.map(([path]) => path)).toEqual([
+    "/quickbooks/receipt-coverage/bills/bill-a",
+    "/quickbooks/receipt-coverage/options?billId=bill-a",
+  ]);
+});
+it.each([
+  { label: "connection", change: { connectionId: "connection-b" } },
+  { label: "realm", change: { realmId: "9999999999999999" } },
+  { label: "environment", change: { environment: "production" } },
+])(
+  "refuses a verified preview that changes only its $label",
+  async ({ change }) => {
+    saved.mode = "quickbooks_verified";
+    options.mode = "quickbooks_verified";
+    options.company = {
+      connectionId: "connection-a",
+      realmId: "9341458634589489",
+      environment: "sandbox",
+      companyName: "",
+    };
+    options.bills[0] = {
+      ...line,
+      verification: "verified",
+      vendorId: "001",
+      itemId: "002",
+      postedBillId: "003",
+    };
+    preview.mode = options.mode;
+    preview.company = { ...options.company, ...change };
+    preview.lines[0].bill = options.bills[0];
+    await open();
+    fill();
+    const button = screen.getByRole("button", {
+      name: "Preview receipt coverage",
+    });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "accounting scope changed",
+    );
+    expect(
+      screen.queryByLabelText("Reviewed receipt coverage"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Save reviewed receipt coverage" }),
+    ).not.toBeInTheDocument();
+    expect(state.operation.mock.calls.map(([path]) => path)).toEqual([
+      "/quickbooks/receipt-coverage/bills/bill-a",
+      "/quickbooks/receipt-coverage/options?billId=bill-a",
+      "/quickbooks/receipt-coverage/preview",
+    ]);
+  },
+);
 it("does not offer equal-priced receipt stock from a different supplier", async () => {
   options.receipts.push({
     ...receipt,
@@ -743,3 +840,71 @@ it("does not offer equal-priced receipt stock from a different supplier", async 
     screen.queryByRole("option", { name: /OTHER-PO/ }),
   ).not.toBeInTheDocument();
 });
+
+it("explains missing accepted receipts before an empty review can be previewed", async () => {
+  options.receipts = [];
+  await open();
+  expect(
+    screen.getByText(
+      /No accepted purchase-order receipts are available for this review/,
+    ),
+  ).toBeVisible();
+  const receiptLink = screen.getByRole("link", {
+    name: "Review purchase orders",
+  });
+  expect(receiptLink).toHaveAttribute("target", "_blank");
+  expect(receiptLink).toHaveAttribute("rel", "noopener noreferrer");
+  expect(
+    screen.getByText(/A matching accepted receipt is required/),
+  ).toBeVisible();
+  expect(
+    screen.getByText(/return here and choose Refresh saved coverage/),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: "Review purchase orders" }),
+  ).toHaveAttribute("href", "/inventory/purchase-orders");
+  expect(
+    screen.getByRole("button", { name: "Preview receipt coverage" }),
+  ).toBeDisabled();
+  expect(state.operation.mock.calls.map(([path]) => path)).toEqual([
+    "/quickbooks/receipt-coverage/bills/bill-a",
+    "/quickbooks/receipt-coverage/options?billId=bill-a",
+  ]);
+});
+it.each([
+  { label: "product", change: { productId: "another-product" } },
+  { label: "stock unit", change: { stockUnit: "sqft" } },
+  { label: "supplier", change: { supplier: "Another supplier" } },
+])(
+  "explains a selected bill's unmatched $label and clears guidance for a matching receipt",
+  async ({ change }) => {
+    options.bills[0] = { ...line, ...change };
+    await open();
+    expect(screen.queryByText(/No accepted receipt/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Bill line 1"), {
+      target: { value: "bill-a:0" },
+    });
+    expect(
+      screen.getByText(/No accepted receipt matches this bill line/),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Review purchase orders" }),
+    ).toHaveAttribute("href", "/inventory/purchase-orders");
+    expect(
+      screen.queryByRole("option", { name: /PO-12/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Preview receipt coverage" }),
+    ).toBeDisabled();
+    fill(1, "bill-b:0");
+    expect(screen.queryByText(/No accepted receipt/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Receipt line 1")).toHaveValue(receipt.id);
+    expect(
+      screen.getByRole("button", { name: "Preview receipt coverage" }),
+    ).toBeEnabled();
+    expect(state.operation.mock.calls.map(([path]) => path)).toEqual([
+      "/quickbooks/receipt-coverage/bills/bill-a",
+      "/quickbooks/receipt-coverage/options?billId=bill-a",
+    ]);
+  },
+);

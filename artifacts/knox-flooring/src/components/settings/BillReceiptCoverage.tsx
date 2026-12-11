@@ -463,6 +463,13 @@ function CoverageWorkspace({
               const bill = selected[index].bill;
               const receipt = selected[index].receipt;
               const base = selected[index].base;
+              const matchingReceipts = options.receipts.filter(
+                (line) =>
+                  !bill ||
+                  (line.productId === bill.productId &&
+                    line.stockUnit === bill.stockUnit &&
+                    sameText(line.supplier, bill.supplier)),
+              );
               return (
                 <div key={row.id} className="space-y-2 rounded border p-3">
                   <label className="block text-sm">
@@ -510,25 +517,37 @@ function CoverageWorkspace({
                       }
                     >
                       <option value="">Choose an accepted receipt</option>
-                      {options.receipts
-                        .filter(
-                          (line) =>
-                            !bill ||
-                            (line.productId === bill.productId &&
-                              line.stockUnit === bill.stockUnit &&
-                              sameText(line.supplier, bill.supplier)),
-                        )
-                        .map((line) => (
-                          <option key={line.id} value={line.id}>
-                            {line.orderNumber} ·{" "}
-                            {line.reference || line.receiptId} ·{" "}
-                            {line.warehouseName} · {line.sku} · Remaining{" "}
-                            {line.remainingQuantity} {line.stockUnit} · Cost{" "}
-                            {coverageUsd(line.unitCost)}
-                          </option>
-                        ))}
+                      {matchingReceipts.map((line) => (
+                        <option key={line.id} value={line.id}>
+                          {line.orderNumber} ·{" "}
+                          {line.reference || line.receiptId} ·{" "}
+                          {line.warehouseName} · {line.sku} · Remaining{" "}
+                          {line.remainingQuantity} {line.stockUnit} · Cost{" "}
+                          {coverageUsd(line.unitCost)}
+                        </option>
+                      ))}
                     </select>
                   </label>
+                  {matchingReceipts.length === 0 && (
+                    <p role="status" className="text-sm">
+                      {bill
+                        ? "No accepted receipt matches this bill line’s supplier, product and stock unit."
+                        : "No accepted purchase-order receipts are available for this review."}{" "}
+                      A matching accepted receipt is required before you can
+                      preview coverage.{" "}
+                      <a
+                        className="underline"
+                        href="/inventory/purchase-orders"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Opens in a new tab"
+                      >
+                        Review purchase orders
+                      </a>{" "}
+                      in a new tab, review their accepted deliveries, then
+                      return here and choose Refresh saved coverage.
+                    </p>
+                  )}
                   {options.mode === "quickbooks_verified" &&
                     bill &&
                     receipt && (
