@@ -44,18 +44,26 @@ type QueueItem = {
   };
 };
 type Candidate = { entityType: string; localId: string; localName: string; matches: { id: string; name: string; confidence: string }[] };
+type ReconciliationJob = { id: string; jobNumber: string; customerName: string };
+
+function reconciliationJob(candidate: Candidate, jobs?: ReconciliationJob[]) {
+  const matches = jobs?.filter((job) => job.id === candidate.localId && typeof job.jobNumber === "string" && !!job.jobNumber.trim() && typeof job.customerName === "string") ?? [];
+  return matches.length === 1 ? matches[0] : undefined;
+}
 
 const demoStages = ["Knox record", "Owner review", "QuickBooks posting", "Payment & balance return"];
 
 export function QuickBooksSettings() {
   const { toast } = useToast();
   const invoiceAccounting = useOperation<{ enabled: boolean; realmId: string | null; environment: string | null }>("/quickbooks/invoice-accounting/capabilities", ["owner"]);
+  const jobIdentities = useOperation<ReconciliationJob[]>("/jobs", ["owner"]);
   const [status, setStatus] = useState<Status>();
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [estimateCategories, setEstimateCategories] = useState<Record<string, string>>({});
   const [selectedDemo, setSelectedDemo] = useState<string[]>([]);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [reconciledJobs, setReconciledJobs] = useState<ReconciliationJob[]>();
   const [reconciledConnection, setReconciledConnection] = useState("");
   const [vendors, setVendors] = useState<SandboxVendor[]>([]);
   const [accounts, setAccounts] = useState<SandboxAccount[]>([]);
@@ -105,7 +113,11 @@ export function QuickBooksSettings() {
     }
   };
   const reconcile = async () => {
+    setCandidates([]);
+    setReconciledJobs(undefined);
     const result = await customFetch<{ candidates: Candidate[]; connectionId: string; lists: { vendor: SandboxVendor[]; item: QuickBooksCatalogItem[]; account: SandboxAccount[] } }>("/api/quickbooks/reconcile", { method: "POST", responseType: "json" });
+    const jobs = await jobIdentities.refetch();
+    if (!jobs.isError && Array.isArray(jobs.data)) setReconciledJobs(jobs.data);
     setCandidates(result.candidates);
     setReconciledConnection(result.connectionId);
     setVendors(result.lists.vendor);
@@ -113,6 +125,13 @@ export function QuickBooksSettings() {
     setCatalog({ connectionId: result.connectionId, items: result.lists.item });
   };
   const decide = async (candidate: Candidate, decision: "link" | "ignore", quickbooksId = "") => {
+    if (candidate.entityType === "customer") {
+      const job = reconciliationJob(candidate, reconciledJobs);
+      if (!job || job.customerName !== candidate.localName) {
+        toast({ title: "Refresh this job identity", description: "Import & reconcile again before changing this customer link.", variant: "destructive" });
+        return;
+      }
+    }
     const saved = await run(`map-${candidate.localId}`, () => customFetch(`/api/quickbooks/entity-mappings/${candidate.entityType}/${candidate.localId}`, { method: "PUT", body: JSON.stringify({ decision, quickbooksId, connectionId: reconciledConnection }), responseType: "json" }), `${candidate.localName} reconciled`);
     if (saved) {
       setCandidates((value) => value.filter((item) => item.localId !== candidate.localId || item.entityType !== candidate.entityType));
@@ -188,10 +207,19 @@ export function QuickBooksSettings() {
     {status && !status.demoAvailable && <VendorBillSandbox key="review" mode="review" vendors={[]} />}
     {status?.demoAvailable && !status.connection.connected && <VendorBillSandbox key="simulated" mode="simulated" vendors={[]} />}
 
-    {candidates.length > 0 && <Card><CardHeader><CardTitle>Reconcile existing records</CardTitle><CardDescription>Review suggested links and confirm the QuickBooks record for each product.</CardDescription></CardHeader><CardContent className="space-y-2">{candidates.map((candidate) => <div key={`${candidate.entityType}-${candidate.localId}`} className="rounded-lg border p-3"><div className="font-medium">{candidate.localName} <span className="text-xs font-normal text-muted-foreground">({candidate.entityType})</span></div><div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== ""} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}</Button>)}
+    {candidates.length > 0 && <Card><CardHeader><CardTitle>Reconcile existing records</CardTitle><CardDescription>Review each job's customer or catalog product before confirming its QuickBooks link.</CardDescription></CardHeader><CardContent className="space-y-2">{candidates.map((candidate) => {
+      const isCustomer = candidate.entityType === "customer";
+      const job = isCustomer ? reconciliationJob(candidate, reconciledJobs) : undefined;
+      const identityReady = !isCustomer || !!job && job.customerName === candidate.localName;
+      return <div key={`${candidate.entityType}-${candidate.localId}`} role="group" aria-label={isCustomer ? `Customer mapping for ${job?.jobNumber ?? "unverified job"}` : `Product mapping for ${candidate.localName}`} className="rounded-lg border p-3">
+        <div className="font-medium">{job && <span>{job.jobNumber} · </span>}{candidate.localName} <span className="text-xs font-normal text-muted-foreground">({candidate.entityType})</span></div>
+        {job && <a className="mt-1 inline-block text-sm underline" href={`/jobs/${encodeURIComponent(job.id)}`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${job.jobNumber} in a new tab`}>Open job details (new tab)</a>}
+        {isCustomer && !identityReady && <p role="status" className="mt-2 text-sm text-amber-700">{job ? "This job's customer changed after reconciliation." : "The exact job identity could not be verified."} Use Import &amp; reconcile again before changing its customer link.</p>}
+        <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}</Button>)}
     {candidate.entityType === "item" && manualItem.productId !== candidate.localId && <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => setManualItem({ productId: candidate.localId, itemId: "" })}>Link by item ID</Button>}
     {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="flex gap-2"><Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} value={manualItem.itemId} inputMode="numeric" onChange={(event) => setManualItem({ productId: candidate.localId, itemId: event.target.value })} /><Button size="sm" variant="outline" disabled={busy !== "" || !/^\d+$/.test(manualItem.itemId)} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button></div>}
-    <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>{candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div></div>)}</CardContent></Card>}
+    <Button size="sm" variant="ghost" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>{candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div></div>;
+    })}</CardContent></Card>}
 
     <Card><CardHeader><CardTitle>Real-company accounting approval queue</CardTitle><CardDescription>Operational edits never export automatically. These records remain parked until an owner connects and approves a real QuickBooks company.</CardDescription></CardHeader><CardContent className="space-y-3">
       {pending.length === 0 ? <p className="text-sm text-muted-foreground">No real-company records are awaiting approval.</p> : pending.map((item) => <div key={item.id} className="space-y-3 rounded-lg border p-3"><label className="flex items-start gap-3">{!needsInvoiceReview(item) && !legacyJobCost(item) && <input className="mt-1" type="checkbox" checked={selected.includes(item.id)} disabled={!status?.connection.connected} onChange={(event) => setSelected((value) => event.target.checked ? [...value, item.id] : value.filter((id) => id !== item.id))} />}<div className="min-w-0 flex-1"><div className="font-medium capitalize">{item.entityType} · {item.action}</div><div className="text-xs text-muted-foreground">Local record {item.localId}</div>{item.warnings?.map((warning) => <div key={warning} className="mt-1 text-xs text-amber-600">{warning}</div>)}</div></label>{estimateChoice(item)}{needsInvoiceReview(item) && reviewedInvoice(item)}{legacyJobCost(item) && <p className="text-sm text-muted-foreground">Open this job's actuals to review an individual time entry or receipt-backed expense. Generic approval cannot export this legacy request.</p>}</div>)}

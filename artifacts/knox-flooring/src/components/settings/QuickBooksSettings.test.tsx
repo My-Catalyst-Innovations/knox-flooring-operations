@@ -1,13 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QuickBooksSettings } from "./QuickBooksSettings";
 
 const state = vi.hoisted(() => ({
-  fetch: vi.fn(), toast: vi.fn(), environment: "sandbox", capabilityEnvironment: "sandbox",
+  fetch: vi.fn(), toast: vi.fn(), environment: "sandbox", capabilityEnvironment: "sandbox", jobRefetch: vi.fn(),
 }));
 vi.mock("@workspace/api-client-react", () => ({ customFetch: state.fetch }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: state.toast }) }));
-vi.mock("@/lib/operations", () => ({ useOperation: () => ({ data: {
+vi.mock("@/lib/operations", () => ({ useOperation: (path: string) => path === "/jobs" ? { data: [], refetch: state.jobRefetch } : ({ data: {
   enabled: true, realmId: "111", environment: state.capabilityEnvironment,
 } }) }));
 vi.mock("./InvoiceServiceMappings", () => ({ InvoiceServiceMappings: () => null }));
@@ -19,6 +19,7 @@ vi.mock("./QuickBooksInvoiceReview", () => ({ QuickBooksInvoiceReview: () => <p>
 beforeEach(() => {
   state.environment = "sandbox";
   state.capabilityEnvironment = "sandbox";
+  state.jobRefetch.mockResolvedValue({ data: [], isError: false });
   state.fetch.mockImplementation(async (path: string) => {
     if (path === "/api/quickbooks/status") return {
       configured: true, demoAvailable: false,
@@ -125,4 +126,72 @@ it("claims provider revocation only after an explicit confirmed response", async
   expect(state.toast).toHaveBeenCalledWith({ title: "QuickBooks access revoked", description: "Intuit confirmed revocation." });
   expect(screen.getByRole("button", { name: "Connect a real company" })).toBeEnabled();
   expect(screen.queryByRole("button", { name: "Retry revocation" })).not.toBeInTheDocument();
+});
+
+function reconciliationCandidates() {
+  return [
+    { entityType: "customer", localId: "job-new", localName: "MOCK — Catalyst Internal Test", matches: [{ id: "157", name: "MOCK — Catalyst Internal Test", confidence: "suggested" }] },
+    { entityType: "customer", localId: "job-old", localName: "MOCK — Catalyst Internal Test", matches: [{ id: "157", name: "MOCK — Catalyst Internal Test", confidence: "suggested" }] },
+    { entityType: "item", localId: "product-one", localName: "Catalog flooring", matches: [{ id: "19", name: "Existing inventory item", confidence: "exact" }] },
+  ];
+}
+function mockReconciliation() {
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => path === "/api/quickbooks/reconcile"
+    ? { connectionId: "connected-sandbox", candidates: reconciliationCandidates(), lists: { vendor: [], item: [], account: [] } }
+    : original(path, options));
+}
+
+it("identifies equal-name customer cards by exact job ID rather than either list order", async () => {
+  mockReconciliation();
+  // Deliberately reverse the ordinary job lookup order from the candidate order.
+  state.jobRefetch.mockResolvedValue({ isError: false, data: [
+    { id: "job-old", jobNumber: "J-1014", customerName: "MOCK — Catalyst Internal Test" },
+    { id: "job-new", jobNumber: "J-1019", customerName: "MOCK — Catalyst Internal Test" },
+  ] });
+  render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const current = await screen.findByRole("group", { name: "Customer mapping for J-1019" });
+  expect(within(current).getByText("J-1019 ·")).toBeVisible();
+  expect(screen.getByRole("group", { name: "Customer mapping for J-1014" })).toBeVisible();
+  const details = within(current).getByRole("link", { name: "Open J-1019 in a new tab" });
+  expect(details).toHaveAttribute("href", "/jobs/job-new");
+  expect(details).toHaveAttribute("target", "_blank");
+  expect(details).toHaveAttribute("rel", "noopener noreferrer");
+  expect(state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/") || path === "/api/quickbooks/queue/approve")).toEqual([]);
+  fireEvent.click(within(current).getByRole("button", { name: "Link to MOCK — Catalyst Internal Test · suggested" }));
+  await waitFor(() => expect(state.fetch).toHaveBeenCalledWith("/api/quickbooks/entity-mappings/customer/job-new", {
+    method: "PUT", body: JSON.stringify({ decision: "link", quickbooksId: "157", connectionId: "connected-sandbox" }), responseType: "json",
+  }));
+  expect(screen.getByRole("group", { name: "Customer mapping for J-1014" })).toBeVisible();
+  expect(state.fetch.mock.calls.some(([path]) => path === "/api/quickbooks/queue/approve")).toBe(false);
+});
+
+it("refuses ambiguous customer actions when fresh job identity loading fails, while preserving product reconciliation", async () => {
+  mockReconciliation();
+  state.jobRefetch.mockResolvedValue({ isError: true, data: [{ id: "job-new", jobNumber: "STALE-JOB", customerName: "MOCK — Catalyst Internal Test" }] });
+  render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const unverified = await screen.findAllByRole("group", { name: "Customer mapping for unverified job" });
+  for (const card of unverified) {
+    expect(within(card).getByText(/exact job identity could not be verified/)).toBeVisible();
+    expect(within(card).getByRole("button", { name: /Link to/ })).toBeDisabled();
+    expect(within(card).getByRole("button", { name: "Ignore" })).toBeDisabled();
+    expect(within(card).queryByRole("link")).toBeNull();
+  }
+  expect(screen.queryByText("STALE-JOB")).toBeNull();
+  expect(within(screen.getByRole("group", { name: "Product mapping for Catalog flooring" })).getByRole("button", { name: /Link to Existing inventory item/ })).toBeEnabled();
+  expect(state.fetch.mock.calls.some(([path]) => path.includes("/entity-mappings/"))).toBe(false);
+});
+
+it("keeps the exact job details available but blocks linking a changed customer identity until a fresh review", async () => {
+  mockReconciliation();
+  state.jobRefetch.mockResolvedValue({ isError: false, data: [{ id: "job-new", jobNumber: "J-1019", customerName: "Changed customer" }] });
+  render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const current = await screen.findByRole("group", { name: "Customer mapping for J-1019" });
+  expect(within(current).getByText(/customer changed after reconciliation/)).toBeVisible();
+  expect(within(current).getByRole("link", { name: "Open J-1019 in a new tab" })).toHaveAttribute("href", "/jobs/job-new");
+  expect(within(current).getByRole("button", { name: /Link to/ })).toBeDisabled();
+  expect(state.fetch.mock.calls.some(([path]) => path.includes("/entity-mappings/"))).toBe(false);
 });
