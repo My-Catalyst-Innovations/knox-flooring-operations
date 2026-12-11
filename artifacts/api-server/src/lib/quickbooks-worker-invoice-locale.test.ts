@@ -148,6 +148,7 @@ describe("worker invoice tax-code locale boundary", () => {
 
   it.each(["US", "GB"])("rechecks the country immediately before a reviewed TAX invoice submission (%s)", async finalCountry => {
     vi.stubEnv("QUICKBOOKS_ENVIRONMENT", "sandbox");
+    vi.stubEnv("DEMO_MODE", "false");
     try {
       Object.assign(state.invoice, { taxAmount: 10, total: 110, balanceAmount: 110 });
       const choice = { taxCodeId: "41", taxableLineIds: ["line-a"] };
