@@ -180,7 +180,7 @@ export const inventoryMovementsTable = pgTable(
     index("inventory_movements_bin_warehouse_idx").on(t.binId, t.warehouseId),
     index("inventory_movements_return_of_idx").on(t.returnOfMovementId),
     check("inventory_movements_issue_unit_cost_valid", sql`${t.issueUnitCost} IS NULL OR (${t.kind} = 'consume' AND ${t.jobId} IS NOT NULL AND ${t.issueUnitCost} >= 0 AND ${t.issueUnitCost} < 'Infinity'::numeric)`),
-    check("inventory_movements_acquisition_cost_valid", sql`${t.acquisitionUnitCost} IS NULL OR (${t.kind} = 'receipt' AND ${t.acquisitionUnitCost} >= 0 AND ${t.acquisitionUnitCost} < 'Infinity'::numeric)`),
+    check("inventory_movements_acquisition_cost_valid", sql`${t.acquisitionUnitCost} IS NULL OR (${t.kind} IN ('receipt', 'opening') AND ${t.acquisitionUnitCost} >= 0 AND ${t.acquisitionUnitCost} < 'Infinity'::numeric)`),
     check("inventory_movements_cost_allocations_valid", sql`${t.costAllocations} IS NULL OR jsonb_typeof(${t.costAllocations}) = 'array'`),
     check("inventory_movements_bin_requires_warehouse", sql`${t.binId} IS NULL OR ${t.warehouseId} IS NOT NULL`),
     foreignKey({ columns: [t.binId, t.warehouseId], foreignColumns: [warehouseBinsTable.id, warehouseBinsTable.warehouseId], name: "inventory_movements_bin_warehouse_fk" }).onDelete("restrict"),

@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 
-const readable = new Set(["jobs", "photos", "leads", "materials", "proposals", "salespeople", "invoices", "products", "settings", "tasks", "customers", "crews", "bookings", "callbacks", "inventory", "estimate-drafts", "metrics", "workspace-brand", "communications"]);
+const readable = new Set(["jobs", "photos", "leads", "materials", "proposals", "salespeople", "invoices", "products", "settings", "tasks", "customers", "crews", "bookings", "callbacks", "inventory", "estimate-drafts", "metrics", "workspace-brand", "communications", "financial-cutover-imports"]);
 const authReads = new Set(["/auth/session", "/auth/options", "/auth/profile"]);
 /** Recovery retains real authentication but pauses every business mutation and integration. */
 export function recoveryReadOnly(req: Request, res: Response, next: NextFunction) {
