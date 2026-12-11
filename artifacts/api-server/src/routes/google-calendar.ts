@@ -1,3 +1,4 @@
+import { calendarPublicationAllowed, CALENDAR_PUBLICATION_BLOCKED } from "../lib/calendar-publication-policy";
 import { Router, type IRouter } from "express";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -47,7 +48,9 @@ router.get("/calendar/google/status", async (_req, res): Promise<void> => {
       connected,
       calendarId: connected ? "primary" : null,
       lastSyncedAt: settings?.googleCalendarLastSyncedAt ?? null,
-      message: connected
+      message: !calendarPublicationAllowed()
+        ? CALENDAR_PUBLICATION_BLOCKED
+        : connected
         ? null
         : "Connect a Google Calendar account in the integrations panel to enable two-way sync.",
     }),
@@ -55,6 +58,10 @@ router.get("/calendar/google/status", async (_req, res): Promise<void> => {
 });
 
 router.post("/calendar/google/sync", async (_req, res): Promise<void> => {
+  if (!calendarPublicationAllowed()) {
+    res.status(409).json({ error: CALENDAR_PUBLICATION_BLOCKED });
+    return;
+  }
   if (!(await isGoogleCalendarConnected())) {
     res.status(503).json({
       error:

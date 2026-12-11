@@ -18,6 +18,8 @@ vi.mock("@workspace/db", async () => {
       case "jobs": return [{ id: state.invoice.jobId }];
       case "quickbooks_connections": return !params.length || params.includes(state.connection.id) ? [structuredClone(state.connection)] : [];
       case "quickbooks_sync_jobs":
+        if (state.queue.some(row => params.includes(row.id))) return state.queue.filter(row => params.includes(row.id)).map(row => structuredClone(row));
+        if (params.includes("processing")) return state.queue.filter(row => row.status === "processing" && row.startedAt <= String(params.at(-1))).map(row => structuredClone(row));
         return state.queue.filter(row => params.includes(row.localId)
           ? !!row.payload.quickBooksInvoiceCreateAttempt : ["approved", "retry"].includes(row.status)).map(row => structuredClone(row));
       case "quickbooks_entity_mappings":
