@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Link } from "wouter";
 import {
   activeJobSourceStages,
   type JobCutoverPayload,
@@ -106,6 +107,7 @@ export function JobMigrationCutover({ job }: { job: Job }) {
           Source dates and stages are retained as provenance; they do not prove
           a real booking, received stock, completion, payment or profit.
         </p>
+        {user.role === "owner" && (user.actualRole ?? user.role) === "owner" && !user.previewRole && <p className="text-sm"><Link className="underline" href="/financial-cutover-imports">Review historical balances separately</Link>. Imported source balances do not become new invoices or prove full-job profit.</p>}
         <dl className="grid gap-3 sm:grid-cols-2">
           <div>
             <dt>Full-job forecast revenue</dt>

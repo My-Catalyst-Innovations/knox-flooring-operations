@@ -36,6 +36,7 @@ export const navGroups: NavGroup[] = [
   ] },
 ];
 export const utilityItems: NavItem[] = [
+  { name: "Historical balances", href: "/financial-cutover-imports", icon: Receipt, keywords: "legacy financial balances receivables payables deposits source reconciliation cutover", roles: ["owner"] },
   { name: "Import open orders", href: "/open-po-imports", icon: ClipboardList, keywords: "purchase order migration outstanding supplier import cutover", roles: ["owner"] },
   { name: "Import active jobs", href: "/active-job-imports", icon: Briefcase, keywords: "legacy operational job migration cutover review", roles: ["owner"] },
   { name: "History archive", href: "/legacy-history", icon: ClipboardList, keywords: "legacy historical read-only source imports original files", roles: ["owner"] },
