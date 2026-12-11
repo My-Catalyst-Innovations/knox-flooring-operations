@@ -71,7 +71,9 @@ export function quickBooksInvoiceLines(
         ItemRef: { value: itemId },
         Qty: line.quantity,
         UnitPrice: line.unitPrice,
-        ...(taxSelection && taxSelection !== "existing" ? { TaxCodeRef: { value: taxSelection.has(line.id) ? "TAX" as const : "NON" as const } } : {}),
+        // An omitted tax intent can let automated sales tax change a zero-tax invoice.
+        // Retain the existing-invoice reconciliation mode; new exports are explicit.
+        ...(taxSelection !== "existing" ? { TaxCodeRef: { value: taxSelection?.has(line.id) ? "TAX" as const : "NON" as const } } : {}),
       },
     };
   });

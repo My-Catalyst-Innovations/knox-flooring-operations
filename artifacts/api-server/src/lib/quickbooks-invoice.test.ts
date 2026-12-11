@@ -34,9 +34,27 @@ describe("QuickBooks invoice lines", () => {
           ItemRef: { value: "123" },
           Qty: 3,
           UnitPrice: 23.4567,
+          TaxCodeRef: { value: "NON" },
         },
       },
     ]);
+  });
+
+  it("marks material, labor and add-on lines explicitly non-taxable for a zero-tax export", () => {
+    const mixed = quickBooksInvoiceLines({ ...exportable, lineItems: [line, labor, addOn], total: 127.37 }, links, services);
+    expect(mixed.map((item) => item.DetailType === "SalesItemLineDetail" && item.SalesItemLineDetail.TaxCodeRef?.value))
+      .toEqual(["NON", "NON", "NON"]);
+    const zeroLabor = quickBooksInvoiceLines({ ...exportable, lineItems: [line, { ...labor, quantity: 100, unitPrice: 0 }] }, links, services);
+    expect(zeroLabor.map((item) => item.DetailType === "SalesItemLineDetail" && item.SalesItemLineDetail.TaxCodeRef?.value))
+      .toEqual(["NON", "NON"]);
+    expect(zeroLabor.map((item) => item.Amount)).toEqual([70.37, 0]);
+  });
+
+  it("retains explicit reviewed taxable selections and existing-invoice mode", () => {
+    const taxed = quickBooksInvoiceLines({ ...exportable, taxAmount: 7.04, total: 77.41 }, links, services, false, new Set([line.id]));
+    expect(taxed[0]).toMatchObject({ SalesItemLineDetail: { TaxCodeRef: { value: "TAX" } } });
+    const existing = quickBooksInvoiceLines(exportable, links, services, false, "existing");
+    expect(existing[0].DetailType === "SalesItemLineDetail" && existing[0].SalesItemLineDetail.TaxCodeRef).toBeUndefined();
   });
 
   it("rejects missing item links and never falls back to SKU or placeholder item values", () => {
