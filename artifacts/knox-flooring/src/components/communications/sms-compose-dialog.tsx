@@ -72,7 +72,16 @@ export function SmsComposeDialog({
   const [body, setBody] = useState(defaultBody);
   const [sharing, setSharing] = useState(false);
   const [notice, setNotice] = useState("");
-  const pendingShare = useRef(false);
+  const pendingShare = useRef<symbol | null>(null);
+  const handoffGeneration = useRef(0);
+  const dialogIdentity = JSON.stringify([
+    open, toNumber, customerName, defaultBody,
+    user?.id, user?.role, user?.actualRole, user?.previewRole,
+  ]);
+  // Check during render too: a completion must not land between a contact or
+  // access change rendering and its effect clearing the previous draft.
+  const currentDraft = useRef("");
+  currentDraft.current = JSON.stringify([dialogIdentity, to, body]);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const fieldId = useId();
   const recipient = smsRecipient(to);
@@ -124,24 +133,41 @@ export function SmsComposeDialog({
         : blockedPreference?.permission.reason;
 
   useEffect(() => {
+    handoffGeneration.current++;
+    pendingShare.current = null;
+    setSharing(false);
+    setNotice("");
     if (open) {
       setTo(toNumber);
       setBody(defaultBody);
-      setNotice("");
     }
-  }, [open, toNumber, defaultBody, customerName]);
+    return () => {
+      handoffGeneration.current++;
+      pendingShare.current = null;
+    };
+  }, [dialogIdentity]);
+
+  const captureHandoff = () => {
+    const generation = handoffGeneration.current;
+    const draft = currentDraft.current;
+    return () => open && generation === handoffGeneration.current && draft === currentDraft.current;
+  };
 
   const shareMessage = async () => {
-    if (pendingShare.current || !hasMessage || !canPrepareOnDevice) return;
-    pendingShare.current = true;
+    if (!open || pendingShare.current || !hasMessage || !canPrepareOnDevice) return;
+    const isCurrent = captureHandoff();
+    const attempt = Symbol("native-share");
+    pendingShare.current = attempt;
     setNotice("");
     setSharing(true);
     try {
       await navigator.share({ text: body });
+      if (!isCurrent()) return;
       setNotice(
         "Finish in the app you chose. Check the recipient there before sending. Works does not record this as sent.",
       );
     } catch (error) {
+      if (!isCurrent()) return;
       const cancelled =
         typeof error === "object" &&
         error !== null &&
@@ -152,19 +178,24 @@ export function SmsComposeDialog({
           "Sharing is unavailable. Copy the message and paste it into your messaging app.",
         );
     } finally {
-      pendingShare.current = false;
-      setSharing(false);
+      if (pendingShare.current === attempt) {
+        pendingShare.current = null;
+        setSharing(false);
+      }
     }
   };
 
   const copyMessage = async () => {
-    if (!hasMessage || !canPrepareOnDevice) return;
+    if (!open || !hasMessage || !canPrepareOnDevice) return;
+    const isCurrent = captureHandoff();
     try {
       await navigator.clipboard.writeText(body);
+      if (!isCurrent()) return;
       setNotice(
         "Message copied. Open Messages, choose or check the recipient, and paste the text if needed.",
       );
     } catch {
+      if (!isCurrent()) return;
       messageInput.current?.focus();
       messageInput.current?.select();
       setNotice(
