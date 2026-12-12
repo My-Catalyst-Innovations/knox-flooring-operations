@@ -247,12 +247,14 @@ export function MeasurementsPanel({ scope }: MeasurementsPanelProps) {
   };
 
   useEffect(() => {
-    if (!requestedEdit || openedEdit.current === requestedEdit || !allowed || isLoading || measurementsError) return;
+    // A late list response must never replace a form the user already opened.
+    // Defer the requested editor until that form is intentionally closed.
+    if (!requestedEdit || openedEdit.current === requestedEdit || !allowed || isLoading || measurementsError || dialogOpen) return;
     const selected = measurements.find(record => record.id === requestedEdit);
     if (selected) { openedEdit.current = requestedEdit; openEdit(selected); }
     // A requested edit is opened once, never replayed over current form edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedEdit, allowed, isLoading, measurementsError, measurements]);
+  }, [requestedEdit, allowed, isLoading, measurementsError, measurements, dialogOpen]);
   if (!allowed) return <p className="text-sm text-muted-foreground">Measurement records are available to sales and operations.</p>;
 
   const computedSqft = sumRoomSqft(form.rooms);
