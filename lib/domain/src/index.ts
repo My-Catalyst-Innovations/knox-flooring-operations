@@ -1,4 +1,5 @@
 export * from "./estimate-engine";
+export * from "./measurement-estimate";
 export { readCsv } from "./csv";
 export * from "./catalog-import";
 export * from "./product-barcode";
