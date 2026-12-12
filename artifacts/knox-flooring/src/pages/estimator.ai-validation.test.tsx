@@ -7,6 +7,7 @@ vi.mock("@/hooks/use-store", () => ({ useStore: () => ({
   products: [{ id: "tile-one", name: "Fictional tile", sku: "TILE-ONE", active: true, category: "Tile", unit: "sqft", cost: 2, price: 4 }],
   queryState: { settings: { isSuccess: true }, products: { isSuccess: true } },
 }) }));
+vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { id: "fixture-owner", role: "owner" } }) }));
 vi.mock("@/hooks/use-estimate-draft", () => ({ useEstimateDraft: () => ({ inputs: fixture.inputs, loading: false, status: "Saved", draft: { id: "fixture", state: "Draft" }, update: fixture.update, persist: fixture.persist }) }));
 vi.mock("@/hooks/use-create-context", () => ({ useCreateContext: () => ({ key: "fixture", loading: false }) }));
 vi.mock("@/hooks/use-unsaved-changes", () => ({ useUnsavedChanges: () => {} }));

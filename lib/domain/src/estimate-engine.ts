@@ -1,3 +1,5 @@
+import type { EstimateMeasurementSource } from "./measurement-estimate";
+
 export interface EstimateProductInput {
   productId: string;
   name: string;
@@ -16,6 +18,7 @@ export interface EstimateInput {
   customerId?: string;
   siteId?: string;
   leadId?: string;
+  measurementSource?: EstimateMeasurementSource;
   city: string;
   flooringType: string;
   rooms: { id: string; name: string; length: number; width: number }[];
