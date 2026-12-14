@@ -20,6 +20,7 @@ import { domainRoute, id, parse } from "../lib/domain-http";
 import { lockStockProduct, roundStock } from "../lib/inventory-stock";
 import { DomainError } from "../lib/operations-rules";
 import { getConnection, qboQuery, qboRequest } from "../lib/quickbooks";
+import { assertQuantityPolicyApproval, lockQuantityPolicy, quantityPolicyRecord, readQuantityPolicy, reviewedQboQuantityPolicy } from "../lib/quickbooks-quantity-policy";
 import { loadQuickBooksCatalogEntity } from "../lib/quickbooks-catalog";
 import {
   adjustmentInput,
@@ -84,10 +85,10 @@ async function companyContext(connectionId?: string) {
   return company;
 }
 
-function providerFor(company: Company) {
+function providerFor(company: Company, quantityApproval?: unknown) {
   return {
     request: (path: string, init?: RequestInit) =>
-      qboRequest(path, init, company.id),
+      qboRequest(path, init, company.id, quantityApproval),
     query: (statement: string) => qboQuery(statement, company.id),
   };
 }
@@ -161,6 +162,7 @@ router.get(
   requireOwner,
   domainRoute(async (_req, res) => {
     const company = await companyContext();
+    const policy = await readQuantityPolicy(company);
     const provider = providerFor(company);
     const [local, catalog, shared] = await Promise.all([
       localBalances(company, db),
@@ -170,6 +172,8 @@ router.get(
     const byId = new Map(catalog.map((item) => [item.Id, item]));
     const sharedIds = new Set(shared.map((link) => link.itemId));
     const rows = local.map((row) => {
+      const catalogItem = row.itemId && !sharedIds.has(row.itemId) ? byId.get(row.itemId) : undefined;
+      const notTracked = catalogItem?.Active === true && ["NonInventory", "Service"].includes(catalogItem.Type ?? "");
       const parsed = inventoryItem.safeParse(
         row.itemId && !sharedIds.has(row.itemId)
           ? byId.get(row.itemId)
@@ -178,12 +182,13 @@ router.get(
       const quickBooksOnHand = parsed.success ? parsed.data.QtyOnHand : null;
       return {
         ...row,
+        itemType: catalogItem?.Type ?? null,
         quickBooksOnHand,
         difference:
           quickBooksOnHand === null
             ? null
             : roundStock(row.localOnHand - quickBooksOnHand),
-        status: !row.itemId
+        status: notTracked ? "not_tracked" : !row.itemId
           ? "unmapped"
           : quickBooksOnHand === null
             ? "unverified"
@@ -198,7 +203,7 @@ router.get(
       realmId: company.realmId,
       company: company.companyName || company.realmId,
       environment: company.environment,
-      adjustmentEnabled: stockAdjustmentsAvailable(company),
+      adjustmentEnabled: policy.mode === "qbo_quantities" && stockAdjustmentsAvailable(company),
       observedAt: new Date().toISOString(),
     });
   }),
@@ -416,6 +421,7 @@ const openingEvidence = z.object({
 });
 
 async function prepare(company: Company, choice: AdjustmentInput) {
+  const quantityApproval = await reviewedQboQuantityPolicy(company);
   if (!stockAdjustmentsAvailable(company))
     throw new Error(
       "Stock adjustment posting is disabled for this QuickBooks company.",
@@ -697,6 +703,7 @@ async function prepare(company: Company, choice: AdjustmentInput) {
       "Use an open accounting date on or after the return and both transactions, after inventory started, and no later than today.",
     );
   const evidence = {
+    quantityPolicy: quantityApproval,
     receiptId: receipt.receipt.id,
     receiptReference: [
       ...new Set(
@@ -736,7 +743,7 @@ async function prepare(company: Company, choice: AdjustmentInput) {
     item.Id,
     evidence,
   );
-  return { approved, evidence };
+  return { approved: { ...approved, [quantityPolicyRecord]: quantityApproval }, evidence };
 }
 
 async function review(company: Company, choice: AdjustmentInput) {
@@ -786,15 +793,16 @@ router.post(
       .select()
       .from(queue)
       .where(eq(queue.idempotencyKey, key));
-    const frozen =
-      prior?.payload.submitted === true || prior?.status === "completed";
+    // Every retained approval remains immutable, including a failed attempt
+    // without a confirmed POST. A policy change never replaces its snapshot.
+    const frozen = !!prior;
     if (adjustmentId && !frozen)
       throw new DomainError(
         409,
         "Enter a QuickBooks adjustment ID only to verify an earlier submission.",
       );
     const approval = frozen
-      ? approvedStockAdjustment.parse(prior.payload)
+      ? { ...approvedStockAdjustment.parse(prior.payload), [quantityPolicyRecord]: prior.payload[quantityPolicyRecord] }
       : (await review(company, choice)).approved;
     if (
       fingerprint !== approval.fingerprint ||
@@ -807,6 +815,10 @@ router.post(
     const now = new Date().toISOString();
     const claimed = await db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(1959031411)`);
+      if (!prior) {
+        await lockQuantityPolicy(tx, company);
+        await assertQuantityPolicyApproval(company, approval[quantityPolicyRecord], tx);
+      }
       await lockStockProduct(tx, choice.productId);
       await assertCoverageOwner(tx, req.auth!.userId);
       await assertNoAccountingCaseClaim(tx, choice.productId, choice.returnId, company.realmId, company.environment);
@@ -838,6 +850,7 @@ router.post(
       const existingId = providerId.safeParse(initial?.payload.postedId);
       const values = {
         payload: {
+          ...initial?.payload,
           ...approval,
           submitted: initial?.payload.submitted === true,
           ...(existingId.success ? { postedId: existingId.data } : {}),
@@ -889,7 +902,7 @@ router.post(
         );
       const result = await exportStockReturnAdjustment(
         approval,
-        providerFor(company),
+        providerFor(company, claimed.payload[quantityPolicyRecord]),
         {
           allowCreate: claimed.payload.submitted !== true,
           knownAdjustmentId: known.success ? known.data : adjustmentId,

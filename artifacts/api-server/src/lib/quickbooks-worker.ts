@@ -17,6 +17,7 @@ import { verifiedProjectForJob } from "./quickbooks-projects";
 import { assertCutoverInvoiceSubmission } from "./job-cutover-invoices";
 import { assertCutoverProviderJobAllowed } from "./job-cutover";
 import { cutoverHash } from "./cutover-hash";
+import { assertQuantityPolicyApproval, assertQuantityPolicyItem, quantityPolicyRecord, reviewedQuantityPolicy } from "./quickbooks-quantity-policy";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type QueueJob = typeof quickbooksSyncJobsTable.$inferSelect;
@@ -193,11 +194,23 @@ async function compileInvoice(
   };
 }
 
+export async function prepareInvoiceQuantityApproval(source: InvoiceSource, company: ConnectedCompany) {
+  const policy = await reviewedQuantityPolicy(company);
+  const document = await compileInvoice(source, company, false);
+  for (const [index, line] of document.Line.entries()) {
+    if (line.DetailType !== "SalesItemLineDetail") continue;
+    const id = line.SalesItemLineDetail.ItemRef.value;
+    assertQuantityPolicyItem(policy, (await qboRequest(`/item/${id}`, {}, company.id)).Item, id, !source.lineItems[index].productId);
+  }
+  return { policy, sourceUpdatedAt: source.updatedAt };
+}
+
 export async function prepareReviewedInvoice(
   source: InvoiceSource,
   connection: ConnectedCompany,
   choice: InvoiceReviewInput,
 ) {
+  const quantityPolicy = await reviewedQuantityPolicy(connection);
   const cutoverEvidence=await db.transaction(tx=>assertCutoverInvoiceSubmission(tx,source,false));
   if (!reviewedInvoicesAvailable(connection) || !requiresInvoiceReview(source))
     throw new Error("Reviewed invoice accounting is unavailable for this invoice and QuickBooks company.");
@@ -237,6 +250,7 @@ export async function prepareReviewedInvoice(
     });
     await Promise.all([...products].map(async ([id, forService]) => {
       const { Item: item } = await qboRequest(`/item/${id}`, {}, connection.id);
+      assertQuantityPolicyItem(quantityPolicy, item, id, forService);
       if (item?.Id !== id || item.Active !== true || !(forService ? item.Type === "Service" : ["Inventory", "NonInventory", "Service"].includes(item.Type)))
         throw new Error(`QuickBooks sales item ${id} no longer matches its active mapping.`);
     }));
@@ -255,7 +269,7 @@ export async function prepareReviewedInvoice(
       ...(source.discountAmount > 0 ? { ApplyTaxAfterDiscount: true as const } : {}) } : {}),
   });
   const reconciliation = choice.existingInvoiceId ? await verifyExistingInvoice(source, choice.existingInvoiceId, attempt.document, request) : undefined;
-  const evidence = { customer: company.customer, discountAccount, tax, reconciliation, ...(cutoverEvidence?{migrationCutover:cutoverEvidence}:{}) };
+  const evidence = { customer: company.customer, discountAccount, tax, reconciliation, quantityPolicy, ...(cutoverEvidence?{migrationCutover:cutoverEvidence}:{}) };
   const fingerprint = invoiceReviewFingerprint(connection, source, choice, attempt.document, evidence);
   return { fingerprint, attempt, evidence, companyName: connection.companyName, realmId: connection.realmId,
     total: source.total, discount: source.discountAmount, tax: source.taxAmount, deposit: source.depositAmount, balance: source.balanceAmount };
@@ -302,8 +316,11 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
     if (connection?.status !== "connected") throw new Error("QuickBooks is not connected");
     let approvedCutover:unknown=job.payload.migrationCutoverApproval;
     const invoiceRequest=async(path:string,init?:RequestInit)=>{
+      let serviceOnlyItems: string[] = [];
       if(init?.method?.toUpperCase()==="POST") {
+        await assertQuantityPolicyApproval(connection, job.payload[quantityPolicyRecord]);
         const document = JSON.parse(String(init.body));
+        serviceOnlyItems = Array.isArray(document.Line) ? document.Line.flatMap((line: any, index: number) => line?.DetailType === "SalesItemLineDetail" && !source.lineItems[index]?.productId ? [String(line.SalesItemLineDetail?.ItemRef?.value)] : []) : [];
         const usesUsTaxCodes = Array.isArray(document.Line) && document.Line.some((line: any) =>
           line?.DetailType === "SalesItemLineDetail" && ["TAX", "NON"].includes(line.SalesItemLineDetail?.TaxCodeRef?.value));
         if (usesUsTaxCodes) {
@@ -334,7 +351,7 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
             .where(eq(queue.id, job.id));
         });
       }
-      return qboRequest(path,init,connection.id);
+      return qboRequest(path,init,connection.id,job.payload[quantityPolicyRecord],serviceOnlyItems);
     };
     const existing = await mapping("invoice", source.id);
     const createState = job.payload[invoiceCreateStateRecord];
@@ -347,6 +364,26 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
       throw new Error("The earlier invoice update is unconfirmed. Review the existing invoice in QuickBooks before approving another update; no write was repeated.");
     if (createState !== undefined && !savedCreate.success)
       throw new Error("The interrupted invoice has no valid saved create attempt. Reconcile the original record in QuickBooks before making another export; no write was repeated.");
+    // A policy change never recomposes an uncertain old invoice. Recover only
+    // its immutable original request with provider reads before current-policy
+    // preparation; the request ID binds the original realm/environment/local ID.
+    if (savedCreate.success && (createState === "unconfirmed" || !job.payload[quantityPolicyRecord])) {
+      const expectedRequest = `cwinv-${createHash("sha256").update(JSON.stringify([connection.environment, connection.realmId, source.id])).digest("hex").slice(0, 44)}`;
+      if (savedCreate.data.requestId !== expectedRequest) throw new Error("The original invoice attempt belongs to a different QuickBooks company. Restore and reconcile that company; no invoice was sent.");
+      if (existing) assertQuickBooksCompanyLink("invoice", existing, connection);
+      const recovered = await reconcileQuickBooksInvoiceCreate(savedCreate.data, {
+        query: statement => qboQuery(statement, connection.id), request: (path, init) => {
+          if ((init?.method ?? "GET").toUpperCase() !== "GET") throw new Error("Earlier invoice recovery is read-only. No write was repeated.");
+          return qboRequest(path, init, connection.id);
+        },
+      }, false);
+      if (!recovered || typeof recovered !== "object" || !("Id" in recovered) || (existing && recovered.Id !== existing.quickbooksId)) throw new Error("The original invoice remains unresolved. Reconcile it in QuickBooks; no write was repeated.");
+      await saveCreatedInvoiceMapping(source.id, recovered, connection);
+      if (requiresInvoiceReview(source)) throw new Error("Recovered the original QuickBooks invoice link. Its earlier accounting approval stays held; review the original invoice before a separate accounting review.");
+      const latest = prepareQuickBooksInvoiceCreate(connection, source.id, await compileInvoice(source, connection, connection.environment === "sandbox"));
+      if (JSON.stringify(latest.document) !== JSON.stringify(savedCreate.data.document)) throw new Error("Recovered the original QuickBooks invoice link. Review the latest changes before retrying this export.");
+      return;
+    }
     const accountingReview = reviewedInvoiceApproval.safeParse(job.payload[reviewedInvoiceRecord]);
     if (requiresInvoiceReview(source) && !accountingReview.success)
       throw new Error("Review and approve this invoice’s tax, discount, or deposit before exporting it to QuickBooks.");

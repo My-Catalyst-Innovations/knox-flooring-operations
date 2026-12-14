@@ -9,10 +9,12 @@ import { accountingScope, projectsScope, grantedQuickBooksScopes, quickBooksOAut
 import { projectsCapability } from "../lib/quickbooks-projects";
 import { customerReconciliationMatches } from "../lib/quickbooks-reconciliation";
 import { loadQuickBooksCatalogEntity, quickBooksCatalogEntities } from "../lib/quickbooks-catalog";
-import { prepareGenericExportApproval, prepareReviewedInvoice, processQuickBooksQueue } from "../lib/quickbooks-worker";
+import { prepareGenericExportApproval, prepareInvoiceQuantityApproval, prepareReviewedInvoice, processQuickBooksQueue } from "../lib/quickbooks-worker";
 import { assertGenericExportCompany, genericExportAttempt, genericExportRecord, GenericExportReviewRequired } from "../lib/quickbooks-generic-export";
 import { requireOwner } from "../middlewares/auth";
 import queueViewRouter from "./quickbooks-queue-view";
+import quantityPolicyRouter from "./quickbooks-quantity-policy";
+import { assertQuantityPolicyItem, lockQuantityPolicy, quantityPolicyRecord, readQuantityPolicy, reviewedQuantityPolicy, withQuantityPolicyLock } from "../lib/quickbooks-quantity-policy";
 import { vendorBillEntity } from "../lib/vendor-bill";
 import { productionStockItemEntity, sandboxStockItemEntity } from "../lib/quickbooks-stock-item";
 import { stockAdjustmentEntity } from "../lib/quickbooks-inventory-reconciliation";
@@ -27,6 +29,7 @@ import { safeDiagnostic } from "../lib/safe-logging";
 import { assertCutoverInvoiceSubmission } from "../lib/job-cutover-invoices";
 
 const router: IRouter = Router();
+router.use(quantityPolicyRouter);
 const configured = () => Boolean(workspaceEnvironment().QUICKBOOKS_CLIENT_ID && workspaceEnvironment().QUICKBOOKS_CLIENT_SECRET && workspaceEnvironment().QUICKBOOKS_REDIRECT_URI && workspaceEnvironment().QUICKBOOKS_ENCRYPTION_KEY);
 const demoAvailable = () => workspaceEnvironment().DEMO_MODE === "true";
 const publicConnection = (c: Awaited<ReturnType<typeof getConnection>>) => c ? ({ connected: c.status === "connected", status: c.status, realmId: c.realmId, companyName: c.companyName, environment: c.environment, readinessStatus: c.readinessStatus, revocationRetryAvailable: quickBooksRevocationRetryAvailable(c), lastSyncAt: c.lastSyncAt, lastCdcAt: c.lastCdcAt, refreshTokenExpiresAt: c.refreshTokenExpiresAt }) : ({ connected: false, status: configured() ? "not_connected" : "not_configured", readinessStatus: "configuration_required", revocationRetryAvailable: false });
@@ -258,21 +261,36 @@ router.put("/quickbooks/invoice-service-mappings/:category", requireOwner, domai
 router.get("/quickbooks/mappings", async (_req, res) => res.json({ entities: await db.select().from(quickbooksEntityMappingsTable), accounting: await db.select().from(quickbooksAccountingMappingsTable) }));
 router.put("/quickbooks/entity-mappings/:entityType/:localId", async (req, res) => {
   const entityType = String(req.params.entityType); const localId = String(req.params.localId); const decision = String(req.body?.decision ?? "link"); const quickbooksId = String(req.body?.quickbooksId ?? "");
+  if (decision !== "link" && decision !== "ignore") { res.status(400).json({ error: "Choose link or ignore for this mapping." }); return; }
   if (entityType === invoiceServiceEntity) { res.status(400).json({ error: "Use Invoice service items to approve this mapping." }); return; }
   if (!quickbooksId && decision === "link") { res.status(400).json({ error: "quickbooksId is required to link a record" }); return; }
   const connectionId = typeof req.body?.connectionId === "string" ? req.body.connectionId : null;
   const connection = connectionId ? await getConnection() : null;
   if (connectionId && (connection?.status !== "connected" || connection.id !== connectionId)) { res.status(409).json({ error: "The QuickBooks connection changed. Import records again before linking this item." }); return; }
   let syncToken = String(req.body?.syncToken ?? "0");
+  let verifiedItem: any;
+  if (entityType === "item" && !connection) { res.status(400).json({ error: "Import the connected company's items before changing a product link." }); return; }
   if (connection && entityType === "item" && decision === "link") {
     if (!/^\d{1,30}$/.test(quickbooksId)) { res.status(400).json({ error: "Enter an item ID from this QuickBooks company." }); return; }
     const item = (await qboRequest(`/item/${quickbooksId}`, {}, connection.id)).Item;
+    verifiedItem = item;
     if (item?.Id !== quickbooksId || item.Active === false || item.Type === "Category") { res.status(409).json({ error: "The QuickBooks item is unavailable. Import the list again." }); return; }
+    const policy = await readQuantityPolicy(connection);
+    assertQuantityPolicyItem({ mode: policy.mode === "qbo_quantities" ? "qbo_quantities" : "works_only" }, item, quickbooksId);
     syncToken = String(item.SyncToken ?? "0");
   }
   const now = new Date().toISOString(); const [existing] = await db.select().from(quickbooksEntityMappingsTable).where(and(eq(quickbooksEntityMappingsTable.entityType, entityType), eq(quickbooksEntityMappingsTable.localId, localId))).limit(1);
   const values = { quickbooksId: quickbooksId || "ignored", realmId: connection?.realmId ?? null, environment: connection?.environment ?? null, status: decision === "ignore" ? "ignored" : "linked", syncToken, fingerprint: "", lastError: null, updatedAt: now };
-  const [saved] = existing ? await db.update(quickbooksEntityMappingsTable).set(values).where(eq(quickbooksEntityMappingsTable.id, existing.id)).returning() : await db.insert(quickbooksEntityMappingsTable).values({ id: randomUUID(), entityType, localId, ...values, createdAt: now }).returning();
+  const [saved] = entityType === "item" && connection ? await withQuantityPolicyLock(connection, async tx => {
+    const [current] = await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id, connection.id));
+    if (current?.status !== "connected" || current.realmId !== connection.realmId || current.environment !== connection.environment) throw new DomainError(409, "The QuickBooks company changed. Import items again.");
+    if (decision === "link") {
+      const policy = await readQuantityPolicy(connection, tx);
+      assertQuantityPolicyItem({ mode: policy.mode === "qbo_quantities" ? "qbo_quantities" : "works_only" }, verifiedItem, quickbooksId);
+    }
+    return tx.insert(quickbooksEntityMappingsTable).values({ id: randomUUID(), entityType, localId, ...values, createdAt: now })
+      .onConflictDoUpdate({ target: [quickbooksEntityMappingsTable.entityType, quickbooksEntityMappingsTable.localId], set: values }).returning();
+  }) : existing ? await db.update(quickbooksEntityMappingsTable).set(values).where(eq(quickbooksEntityMappingsTable.id, existing.id)).returning() : await db.insert(quickbooksEntityMappingsTable).values({ id: randomUUID(), entityType, localId, ...values, createdAt: now }).returning();
   await audit("quickbooks.entity_reconciled", { userId: req.auth!.userId, entityType, entityId: localId, details: { decision, quickbooksId } }); res.json(saved);
 });
 router.put("/quickbooks/mappings/:type/:key", async (req, res) => {
@@ -337,14 +355,20 @@ router.post(`${reviewPath}/preview`, requireOwner, domainRoute(async (req, res) 
 router.post(`${reviewPath}/approve`, requireOwner, domainRoute(async (req, res) => {
   const review = parse(reviewedInvoiceApproval.strict(), req.body);
   const { preview, job, sourceUpdatedAt } = await previewAccounting(String(req.params.id), review.request);
+  const company = await getConnection();
+  if (!company || company.id !== preview.connectionId) throw new DomainError(409, "The QuickBooks company changed. Preview again.");
+  const quantityApproval = preview.evidence.quantityPolicy;
   if (preview.fingerprint !== review.fingerprint) throw new DomainError(409, "The invoice or accounting details changed. Preview them again before approving.");
   const now = new Date().toISOString();
   const [accepted] = await db.transaction(async tx=>{
+    await lockQuantityPolicy(tx, company);
+    const currentPolicy = await reviewedQuantityPolicy(company, tx);
+    if (JSON.stringify(currentPolicy) !== JSON.stringify(quantityApproval)) throw new DomainError(409, "The quantity setting changed after preview. Review this invoice again.");
     const [source]=await tx.select().from(accountingSource).where(eq(accountingSource.id,job.localId));
     if(!source)throw new DomainError(404,"Invoice not found.");
     if(source.updatedAt!==sourceUpdatedAt)throw new DomainError(409,"The invoice changed after preview. Review the current source before approving.");
     await assertCutoverInvoiceSubmission(tx,source,false);
-    return tx.update(accountingQueue).set({ payload: { ...job.payload, [reviewedInvoiceRecord]: review },
+    return tx.update(accountingQueue).set({ payload: { ...job.payload, [reviewedInvoiceRecord]: review, [quantityPolicyRecord]: quantityApproval },
     status: "approved", approvedBy: req.auth!.userId, approvedAt: now, nextAttemptAt: now, updatedAt: now, lastError: null,
   }).where(and(eq(accountingQueue.id, job.id), eq(accountingQueue.updatedAt, job.updatedAt), inArray(accountingQueue.status, reviewableStates))).returning();
   });
@@ -359,7 +383,7 @@ router.post("/quickbooks/queue", async (req, res) => {
   const entityType = String(req.body?.entityType ?? ""); const localId = String(req.body?.localId ?? ""); const action = String(req.body?.action ?? "upsert"); if (!entityType || !localId || !["customer", "project", "estimate", "invoice", "item", "labor", "expense"].includes(entityType)) { res.status(400).json({ error: "Valid entityType and localId are required" }); return; }
   if(entityType==="project"){res.status(409).json({error:quickBooksProjectReadiness().detail});return;}
   if(["labor","expense",...costEntities].includes(entityType)){res.status(409).json({error:"Use the dedicated job-cost source and owner accounting review before exporting time or expenses."});return;}
-  if (req.body?.payload && [invoiceCreateRecord, invoiceCreateStateRecord, reviewedInvoiceRecord, genericExportRecord].some((key) => Object.hasOwn(req.body.payload, key))) { res.status(400).json({ error: "The QuickBooks accounting approval record is reserved." }); return; }
+  if (req.body?.payload && [invoiceCreateRecord, invoiceCreateStateRecord, reviewedInvoiceRecord, genericExportRecord, quantityPolicyRecord].some((key) => Object.hasOwn(req.body.payload, key))) { res.status(400).json({ error: "The QuickBooks accounting approval record is reserved." }); return; }
   const now = new Date().toISOString(); const version = createHash("sha256").update(JSON.stringify(req.body?.payload ?? {})).digest("hex").slice(0, 16); const [created] = await db.insert(quickbooksSyncJobsTable).values({ id: randomUUID(), idempotencyKey: `${entityType}:${localId}:${action}:${version}`, entityType, localId, action, payload: req.body?.payload ?? {}, warnings: req.body?.warnings ?? [], status: "pending_approval", nextAttemptAt: now, createdAt: now, updatedAt: now }).onConflictDoNothing().returning(); res.status(created ? 201 : 200).json(created ?? { duplicate: true });
 });
 const dedicatedApprovalEntities = [vendorBillEntity, sandboxStockItemEntity, productionStockItemEntity, stockAdjustmentEntity,"project","labor","expense",...costEntities];
@@ -370,6 +394,17 @@ router.post("/quickbooks/queue/approve", domainRoute(async (req, res) => {
   const input = parse(z.object({ ids: z.array(z.string().min(1)).min(1).max(100), estimateCategories: z.record(z.string(), z.enum(invoiceServiceCategories)).optional() }).strict(), req.body);
   const now = new Date().toISOString();
   let changed;
+  // Provider item reads happen before the connection row is locked. Token
+  // renewal must remain able to acquire that row in its own transaction.
+  const quantityChecks = new Map<string, Awaited<ReturnType<typeof prepareInvoiceQuantityApproval>>>();
+  const quantityRows = (await db.select().from(accountingQueue).where(and(inArray(accountingQueue.id, input.ids), eq(accountingQueue.entityType, "invoice"), eq(accountingQueue.status, "pending_approval"), genericApproval())).limit(100)).filter(row => row.entityType === "invoice");
+  const quantityCompany = quantityRows.length ? await getConnection() : null;
+  if (quantityRows.length && quantityCompany?.status !== "connected") throw new DomainError(409, "Connect the intended QuickBooks company before approving invoices.");
+  for (const row of quantityRows) {
+    const [source] = await db.select().from(invoicesTable).where(eq(invoicesTable.id, row.localId));
+    if (!source) throw new DomainError(404, "Invoice not found.");
+    quantityChecks.set(row.id, await prepareInvoiceQuantityApproval(source, quantityCompany!));
+  }
   try {
     changed = await db.transaction(async tx => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
@@ -380,6 +415,7 @@ router.post("/quickbooks/queue/approve", domainRoute(async (req, res) => {
       const [company] = await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.status, "connected")).for("update");
       if (!company) throw new DomainError(409, "Connect the intended QuickBooks company before approving exports.");
       const invoiceIds=candidates.filter(row=>row.entityType==="invoice").map(row=>row.localId);
+      if (invoiceIds.length) await lockQuantityPolicy(tx, company);
       const sources=invoiceIds.length?await tx.select({jobId:invoicesTable.jobId}).from(invoicesTable).where(inArray(invoicesTable.id,invoiceIds)).limit(100):[];
       const lockedJobs=[...new Set(sources.map(row=>row.jobId))].sort();
       for(const jobId of lockedJobs)await tx.select({id:jobsTable.id}).from(jobsTable).where(eq(jobsTable.id,jobId)).for("update");
@@ -389,8 +425,14 @@ router.post("/quickbooks/queue/approve", domainRoute(async (req, res) => {
       for (const row of rows) {
         let payload = row.payload;
         if(row.entityType==="invoice"){
+          const quantityApproval = await reviewedQuantityPolicy(company, tx);
+          const quantityCheck = quantityChecks.get(row.id);
+          if (!quantityCheck || JSON.stringify(quantityCheck.policy) !== JSON.stringify(quantityApproval)) throw new DomainError(409, "The quantity setting changed during approval. Review this invoice again.");
+          if (row.payload[quantityPolicyRecord] && JSON.stringify(row.payload[quantityPolicyRecord]) !== JSON.stringify(quantityApproval)) throw new DomainError(409, "This invoice's quantity policy changed. Preserve its earlier approval and reconcile before starting a new review.");
+          payload = { ...payload, [quantityPolicyRecord]: quantityApproval };
           const [invoice]=await tx.select().from(invoicesTable).where(eq(invoicesTable.id,row.localId));
           if(!invoice||!lockedJobs.includes(invoice.jobId))throw new DomainError(409,"Invoice attribution changed. Refresh before accounting approval.");
+          if (invoice.updatedAt !== quantityCheck.sourceUpdatedAt) throw new DomainError(409, "The invoice changed during item verification. Review it again.");
           const cutover=await assertCutoverInvoiceSubmission(tx,invoice,false);
           if(cutover)payload={...payload,migrationCutoverApproval:{...cutover,company:{connectionId:company.id,realmId:company.realmId,environment:company.environment}}};
         }

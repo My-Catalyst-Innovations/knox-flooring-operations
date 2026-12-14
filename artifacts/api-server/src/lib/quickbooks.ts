@@ -2,6 +2,7 @@ import { workspaceEnvironment } from "@workspace/db/workspace";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { auditEventsTable, db, quickbooksConnectionsTable } from "@workspace/db";
+import { guardQuantityPolicyWrite, quantityWriteKind } from "./quickbooks-quantity-policy";
 import { QuickBooksProjectsError, graphData } from "./quickbooks-projects-graph";
 import { DomainError } from "./operations-rules";
 
@@ -205,7 +206,7 @@ export class QuickBooksRequestError extends Error {
   }
 }
 
-export async function qboRequest(path: string, init: RequestInit = {}, expectedConnectionId?: string) {
+export async function qboRequest(path: string, init: RequestInit = {}, expectedConnectionId?: string, quantityApproval?: unknown, serviceOnlyItemIds: readonly string[] = []): Promise<any> {
   if(!path.startsWith("/")||path.startsWith("//")||path.includes("\\"))throw new Error("Invalid QuickBooks request path");
   let connection = await getConnection();
   if (connection?.status !== "connected") throw new Error("QuickBooks is not connected");
@@ -219,8 +220,12 @@ export async function qboRequest(path: string, init: RequestInit = {}, expectedC
     return fetch(`${apiBase(current.environment)}/v3/company/${encodeURIComponent(current.realmId)}${path}${path.includes("?") ? "&" : "?"}minorversion=75`, { ...init, signal:init.signal?AbortSignal.any([init.signal,AbortSignal.timeout(25_000)]):AbortSignal.timeout(25_000), headers });
   };
   if (new Date(connection.accessTokenExpiresAt).getTime() < Date.now() + 60_000) connection = await refresh(connection);
+  const dispatch = async () => {
   let response = await send(connection);
-  if (response.status === 401) response = await send(await refresh(connection));
+  // Guarded accounting POSTs hold lifecycle/policy locks. Do not perform a
+  // nested token-refresh transaction or automatically repost an accounting
+  // document while holding them; retain the original attempt for reconciliation.
+  if (response.status === 401 && !quantityWriteKind(path, init)) response = await send(await refresh(connection));
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
     const fault = (body as any)?.Fault;
@@ -231,6 +236,9 @@ export async function qboRequest(path: string, init: RequestInit = {}, expectedC
     );
   }
   return body as any;
+  };
+  return guardQuantityPolicyWrite(connection, path, init, quantityApproval,
+    target => qboRequest(target, {}, connection.id), dispatch, serviceOnlyItemIds);
 }
 
 export async function qboQuery(query: string, expectedConnectionId?: string) { return qboRequest(`/query?query=${encodeURIComponent(query)}`, {}, expectedConnectionId); }

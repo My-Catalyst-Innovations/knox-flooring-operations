@@ -1,4 +1,24 @@
-import { boolean, integer, jsonb, pgTable, text, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, check, integer, jsonb, pgTable, primaryKey, text, uniqueIndex } from "drizzle-orm/pg-core";
+
+// Company choices outlive OAuth connection replacement. Each workspace has its
+// own database; environment + realm identifies the accounting company in it.
+export const quickbooksCompanyQuantityPoliciesTable = pgTable("quickbooks_company_quantity_policies", {
+  environment: text("environment").notNull(),
+  realmId: text("realm_id").notNull(),
+  mode: text("mode").$type<"unreviewed" | "works_only" | "qbo_quantities">().notNull().default("unreviewed"),
+  revision: integer("revision").notNull().default(0),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: text("reviewed_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  primaryKey({ name: "quickbooks_quantity_policy_pk", columns: [table.environment, table.realmId] }),
+  check("quickbooks_quantity_policy_environment_check", sql`${table.environment} in ('sandbox', 'production')`),
+  check("quickbooks_quantity_policy_mode_check", sql`${table.mode} in ('unreviewed', 'works_only', 'qbo_quantities')`),
+  check("quickbooks_quantity_policy_revision_check", sql`${table.revision} >= 0`),
+  check("quickbooks_quantity_policy_review_check", sql`(${table.mode} = 'unreviewed' and ${table.revision} = 0 and ${table.reviewedBy} is null and ${table.reviewedAt} is null) or (${table.mode} <> 'unreviewed' and ${table.revision} > 0 and ${table.reviewedBy} is not null and ${table.reviewedAt} is not null)`),
+]);
 
 export const quickbooksConnectionsTable = pgTable("quickbooks_connections", {
   id: text("id").primaryKey(),

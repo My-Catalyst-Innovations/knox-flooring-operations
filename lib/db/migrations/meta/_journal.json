@@ -253,6 +253,13 @@
       "when": 1797008309164,
       "tag": "0035_financial_cutover_register",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797258854014,
+      "tag": "0036_quickbooks_quantity_policy",
+      "breakpoints": true
     }
   ]
 }

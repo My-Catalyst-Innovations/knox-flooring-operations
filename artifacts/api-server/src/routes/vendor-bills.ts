@@ -15,6 +15,7 @@ import {
 import { domainRoute, id, parse } from "../lib/domain-http";
 import { DomainError } from "../lib/operations-rules";
 import { getConnection, qboQuery, qboRequest } from "../lib/quickbooks";
+import { assertQuantityPolicyApproval, assertQuantityPolicyItem, quantityPolicyRecord, reviewedQuantityPolicy } from "../lib/quickbooks-quantity-policy";
 import {
   buildVendorBill,
   confirmProductionVendorBill,
@@ -240,9 +241,18 @@ async function prepare(input: VendorBillInput, context: Context) {
     return { ...prepared, mode: context.mode } as const;
   try {
     const request = (path: string) => qboRequest(path, {}, context.connectionId);
+    const company = await getConnection();
+    if (!company || company.id !== context.connectionId) throw new DomainError(409, "The QuickBooks company changed. Preview the bill again.");
+    const needsQuantityPolicy = prepared.quickBooksBill.Line.some(line => line.DetailType === "ItemBasedExpenseLineDetail");
+    const quantityApproval = needsQuantityPolicy ? await reviewedQuantityPolicy(company) : undefined;
+    for (const line of prepared.quickBooksBill.Line) {
+      if (line.DetailType !== "ItemBasedExpenseLineDetail") continue;
+      const itemId = line.ItemBasedExpenseLineDetail.ItemRef.value;
+      assertQuantityPolicyItem(quantityApproval!, (await request(`/item/${itemId}`)).Item, itemId);
+    }
     const accountIds = prepared.quickBooksBill.Line.flatMap((line) => line.DetailType === "AccountBasedExpenseLineDetail" ? [line.AccountBasedExpenseLineDetail.AccountRef.value] : []);
     const chargeAccounts = accountIds.length ? await readQuickBooksBillChargeAccounts(accountIds, request) : undefined;
-    const details = chargeAccounts ? { chargeAccounts } : {};
+    const details = { ...(chargeAccounts ? { chargeAccounts } : {}), ...(quantityApproval ? { [quantityPolicyRecord]: quantityApproval } : {}) };
     if (context.mode === "production") {
       const target = await readQuickBooksVendorBillTarget(input.vendorId!, request);
       if (!target.vendorName)
@@ -268,6 +278,7 @@ type BillPayload = Awaited<ReturnType<typeof prepare>> & {
   fingerprint: string;
   postedId?: string;
   reconciledExisting?: boolean;
+  quickBooksQuantityPolicyApproval?: unknown;
 };
 
 router.get(
@@ -445,6 +456,11 @@ router.post(
         409,
         "Review the original supplier bill mode before retrying.",
       );
+    if (bill.status === "pending_approval" && (context.mode === "sandbox" || context.mode === "production") && payload.quickBooksBill.Line.some(line => line.DetailType === "ItemBasedExpenseLineDetail")) {
+      const company = await getConnection();
+      if (!company || company.id !== context.connectionId) throw new DomainError(409, "The QuickBooks company changed. Review the bill again.");
+      await assertQuantityPolicyApproval(company, payload[quantityPolicyRecord]);
+    }
     const stuck =
       bill.status === "processing" &&
       !!bill.startedAt &&
@@ -489,7 +505,7 @@ router.post(
               bill.id,
               {
                 request: (path, init) =>
-                  qboRequest(path, init, context.connectionId),
+                  qboRequest(path, init, context.connectionId, payload[quantityPolicyRecord]),
                 query: (statement) => qboQuery(statement, context.connectionId),
               },
               payload.mode === "production"

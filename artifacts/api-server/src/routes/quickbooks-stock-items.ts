@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
@@ -12,6 +12,7 @@ import { audit } from "../lib/auth";
 import { domainRoute, parse } from "../lib/domain-http";
 import { DomainError } from "../lib/operations-rules";
 import { getConnection, qboQuery, qboRequest } from "../lib/quickbooks";
+import { assertQuantityPolicyApproval, lockQuantityPolicy, quantityPolicyRecord, readQuantityPolicy, reviewedQboQuantityPolicy } from "../lib/quickbooks-quantity-policy";
 import {
   exportSandboxStockItem,
   findSandboxStockItem,
@@ -101,8 +102,18 @@ async function context(input: Input, environment: StockItemEnvironment) {
   ).catch((error: Error) => {
     throw new DomainError(409, error.message);
   });
-  return { product, prepared, provider, link, getLink };
+  const [prior] = await db.select().from(queue).where(eq(queue.idempotencyKey, `${environment}-stock-item:${connection.realmId}:${product.id}`)).limit(1);
+  const currentPolicy = await readQuantityPolicy(connection);
+  const quantityApproval = prior ? prior.payload[quantityPolicyRecord] : currentPolicy.mode === "qbo_quantities" ? await reviewedQboQuantityPolicy(connection) : undefined;
+  const bound = { ...prepared, ...(quantityApproval ? { [quantityPolicyRecord]: quantityApproval,
+    fingerprint: createHash("sha256").update(JSON.stringify([prepared.fingerprint, quantityApproval])).digest("hex") } : {}) };
+  return { product, prepared: bound, provider, link, getLink, connection, prior, quantityApproval };
 }
+
+router.get(`${sandboxPath}/capabilities`, requireOwner, domainRoute(async (_req, res) => {
+  const connection = await getConnection();
+  res.json({ enabled: inventorySandboxAvailable(connection), realmId: connection?.realmId ?? null, environment: "sandbox", companyName: connection?.companyName ?? null });
+}));
 
 router.get(`${productionPath}/capabilities`, requireOwner, domainRoute(async (_req, res) => {
   const connection = await getConnection();
@@ -114,7 +125,10 @@ router.post(
   requireOwner,
   domainRoute(async (req, res) => {
     const input = parse(sandboxStockItemInput.strict(), req.body);
-    const { prepared, provider, link } = await context(input, requestedEnvironment(req.path));
+    const intendedCompany = await getConnection();
+    if (intendedCompany) await reviewedQboQuantityPolicy(intendedCompany);
+    const { prepared, provider, link, connection } = await context(input, requestedEnvironment(req.path));
+    await reviewedQboQuantityPolicy(connection);
     const existing = await findSandboxStockItem(prepared, provider).catch(
       (error: Error) => {
         throw new DomainError(409, error.message);
@@ -140,9 +154,15 @@ router.post(
       req.body,
     );
     const environment = requestedEnvironment(req.path);
+    const intendedCompany = await getConnection();
+    if (intendedCompany) {
+      const [retained] = await db.select().from(queue).where(eq(queue.idempotencyKey, `${environment}-stock-item:${intendedCompany.realmId}:${input.productId}`)).limit(1);
+      if (!retained) await reviewedQboQuantityPolicy(intendedCompany);
+    }
     if (environment === "production" && expectedExistingItemId === undefined)
       throw new DomainError(400, "Review the expected inventory item before approving its production export.");
-    const { product, prepared, provider, link, getLink } = await context(input, environment);
+    const { product, prepared, provider, link, getLink, connection, prior: existingAttempt, quantityApproval } = await context(input, environment);
+    if (!existingAttempt) await reviewedQboQuantityPolicy(connection);
     if (fingerprint !== prepared.fingerprint)
       throw new DomainError(
         409,
@@ -152,6 +172,10 @@ router.post(
     const key = `${environment}-stock-item:${prepared.realmId}:${product.id}`;
     const now = new Date().toISOString();
     const attempt = await db.transaction(async (tx) => {
+      if (!existingAttempt) {
+        await lockQuantityPolicy(tx, connection);
+        await assertQuantityPolicyApproval(connection, quantityApproval, tx);
+      }
       const [current] = await tx
         .select()
         .from(productsTable)
@@ -210,7 +234,7 @@ router.post(
           entityType: environment === "sandbox" ? sandboxStockItemEntity : productionStockItemEntity,
           localId: product.id,
           action: "create",
-          payload: { ...prepared, expectedExistingItemId },
+          payload: { ...prepared, expectedExistingItemId, [quantityPolicyRecord]: quantityApproval },
           status: "processing",
           attempts: 1,
           approvedBy: actor,
@@ -233,7 +257,7 @@ router.post(
         throw new Error("The originally approved QuickBooks item changed. Reconcile its link before retrying.");
       const { item, reconciledExisting } = await exportSandboxStockItem(
         prepared,
-        provider,
+        { ...provider, request: (path, init) => qboRequest(path, init, connection.id, attempt.payload[quantityPolicyRecord]) },
         link?.quickbooksId ?? originalExisting ?? expectedExistingItemId ?? undefined,
         environment === "production" && expectedExistingItemId === null && attempt.attempts === 1,
       );

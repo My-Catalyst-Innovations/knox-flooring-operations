@@ -42,7 +42,8 @@ vi.mock("./logger", () => ({ logger: { error: fixture.errors } }));
 vi.mock("./quickbooks-projects", () => ({ verifiedProjectForJob: async () => undefined, projectsCapability: async () => ({ available: false }) }));
 vi.mock("./quickbooks", async original => ({ ...await original<any>(), qboRequest: fixture.request, qboQuery: fixture.query }));
 
-import { db, jobsTable, invoicesTable, quickbooksConnectionsTable as companies, quickbooksEntityMappingsTable as mappings, quickbooksSyncJobsTable as queue } from "@workspace/db";
+import { db, jobsTable, invoicesTable, quickbooksCompanyQuantityPoliciesTable as policies, quickbooksConnectionsTable as companies, quickbooksEntityMappingsTable as mappings, quickbooksSyncJobsTable as queue } from "@workspace/db";
+import { quantityPolicyRecord } from "./quickbooks-quantity-policy";
 import { processQuickBooksQueue } from "./quickbooks-worker";
 import { invoiceCreateRecord, invoiceCreateStateRecord, prepareQuickBooksInvoiceCreate } from "./quickbooks-invoice-create";
 import { quickBooksInvoiceLines } from "./quickbooks-invoice";
@@ -55,6 +56,7 @@ const app = express().use(express.json(), (req, _res, next) => {
   next();
 }, quickbooksRouter);
 const now = "2026-12-11T12:00:00.000Z";
+const quantityApproval = { connectionId: "company-a", realmId: "99999", environment: "sandbox", mode: "qbo_quantities", revision: 1 };
 let source: typeof invoicesTable.$inferSelect;
 let jobId: string;
 let queueId: string;
@@ -70,7 +72,7 @@ async function frozenAttempt(state: unknown = "unconfirmed") {
     PrivateNote: source.notes,
     Line: quickBooksInvoiceLines(source, new Map(), new Map([["Labor", "7"]])),
   });
-  await db.update(queue).set({ payload: { [invoiceCreateRecord]: attempt, ...(state === null ? {} : { [invoiceCreateStateRecord]: state }) } }).where(eq(queue.id, queueId));
+  await db.update(queue).set({ payload: { [invoiceCreateRecord]: attempt, ...(state === "prepared" ? { [quantityPolicyRecord]: quantityApproval } : {}), ...(state === null ? {} : { [invoiceCreateStateRecord]: state }) } }).where(eq(queue.id, queueId));
   return attempt;
 }
 beforeAll(async () => {
@@ -82,18 +84,20 @@ beforeAll(async () => {
 }, 120_000);
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
-  await fixture.engine.exec("TRUNCATE quickbooks_sync_jobs,quickbooks_entity_mappings,quickbooks_connections,invoices,jobs CASCADE");
+  await fixture.engine.exec("TRUNCATE quickbooks_company_quantity_policies,quickbooks_sync_jobs,quickbooks_entity_mappings,quickbooks_connections,invoices,jobs CASCADE");
   fixture.remote = []; fixture.posts = []; fixture.queries = []; fixture.countryReads = 0; fixture.reply = "success"; fixture.customNumbers = true;
   fixture.preflight = []; fixture.pausePreferences = false; fixture.audits.mockClear(); fixture.errors.mockClear();
   jobId = randomUUID(); queueId = randomUUID();
   await db.insert(companies).values({ id: "company-a", realmId: "99999", environment: "sandbox", companyName: "Fictional only", encryptedAccessToken: "not-real", encryptedRefreshToken: "not-real", accessTokenExpiresAt: "2099-01-01", refreshTokenExpiresAt: "2099-01-01", status: "connected", createdAt: now, updatedAt: now });
+  await db.insert(policies).values({ environment: "sandbox", realmId: "99999", mode: "qbo_quantities", revision: 1, reviewedBy: "owner", reviewedAt: now, createdAt: now, updatedAt: now });
   await db.insert(jobsTable).values({ id: jobId, jobNumber: "J-RECOVERY", customerName: "Fictional only", flooringType: "Tile", materialStatus: "Not Ordered", priorityLevel: "Low", riskLevel: "Low", status: "Approved", createdAt: now, updatedAt: now });
   [source] = await db.insert(invoicesTable).values({ id: randomUUID(), invoiceNumber: "INV-RECOVERY", jobId, jobNumber: "J-RECOVERY", customerName: "Fictional only", status: "Sent", issueDate: "2026-12-11", dueDate: "2027-01-10", total: 100, balanceAmount: 100, lineItems: [{ id: "labor", description: "Fictional labor", category: "Labor", quantity: 1, unitPrice: 100 }], notes: "Original approved note", createdAt: now, updatedAt: now }).returning();
   await db.insert(mappings).values([{ id: randomUUID(), entityType: "customer", localId: jobId, quickbooksId: "21", realmId: "99999", environment: "sandbox", status: "linked", createdAt: now, updatedAt: now }, { id: randomUUID(), entityType: "invoice-service", localId: JSON.stringify(["sandbox", "99999", "Labor"]), quickbooksId: "7", realmId: "99999", environment: "sandbox", status: "linked", createdAt: now, updatedAt: now }]);
-  await db.insert(queue).values({ id: queueId, idempotencyKey: randomUUID(), entityType: "invoice", localId: source.id, action: "create", status: "approved", attempts: 0, payload: {}, approvedBy: "owner", approvedAt: now, nextAttemptAt: now, createdAt: now, updatedAt: now });
+  await db.insert(queue).values({ id: queueId, idempotencyKey: randomUUID(), entityType: "invoice", localId: source.id, action: "create", status: "approved", attempts: 0, payload: { [quantityPolicyRecord]: quantityApproval }, approvedBy: "owner", approvedAt: now, nextAttemptAt: now, createdAt: now, updatedAt: now });
   fixture.query.mockReset().mockImplementation(async (statement, id) => { expect(id).toBe("company-a"); fixture.queries.push(statement); return { QueryResponse: { Invoice: structuredClone(fixture.remote) } }; });
   fixture.request.mockReset().mockImplementation(async (path, init, id) => {
     expect(id).toBe("company-a");
+    if (path === "/item/7") return { Item: { Id: "7", Active: true, Type: "Service" } };
     if (path === "/preferences") {
       if (fixture.pausePreferences) await new Promise<void>(resolve => fixture.preflight.push(resolve));
       return { Preferences: { SalesFormsPrefs: { CustomTxnNumbers: fixture.customNumbers } } };
@@ -118,6 +122,33 @@ afterEach(() => { vi.useRealTimers(); });
 afterAll(async () => { await fixture.engine.close(); });
 
 describe("ordinary invoice worker interrupted-send recovery", () => {
+  it("holds an unchanged approval after a stock tracking setting revision without rewriting it", async () => {
+    await db.update(policies).set({ mode: "works_only", revision: 2 }).where(eq(policies.realmId, "99999"));
+    await processQuickBooksQueue();
+    expect(fixture.posts).toHaveLength(0);
+    expect((await row()).status).toBe("failed");
+    expect((await row()).lastError).toContain("changed after approval");
+    expect((await row()).payload[quantityPolicyRecord]).toEqual(quantityApproval);
+  });
+  it("recovers only the original uncertain document after its company's setting becomes unreviewed", async () => {
+    const attempt = await frozenAttempt();
+    fixture.remote = [{ ...attempt.document, Id: "8001", SyncToken: "0", TotalAmt: 100, Balance: 100 }];
+    await db.delete(policies);
+    await processQuickBooksQueue();
+    expect(fixture.posts).toHaveLength(0);
+    expect((await row()).status).toBe("completed");
+    expect((await row()).payload[invoiceCreateRecord]).toEqual(attempt);
+    expect((await row()).payload).not.toHaveProperty(quantityPolicyRecord);
+    expect(await invoiceLinks()).toHaveLength(1);
+  });
+  it("keeps a never-submitted original approval held after On to Off to On", async () => {
+    const attempt = await frozenAttempt("prepared");
+    await db.update(policies).set({ revision: 3 }).where(eq(policies.realmId, "99999"));
+    await processQuickBooksQueue();
+    expect(fixture.posts).toHaveLength(0);
+    expect((await row()).payload).toMatchObject({ [invoiceCreateRecord]: attempt, [invoiceCreateStateRecord]: "prepared", [quantityPolicyRecord]: quantityApproval });
+    expect((await row()).status).toBe("failed");
+  });
   it("persists the uncertain boundary before send and recovers a lost accepted reply without another POST", async () => {
     fixture.reply = "lost";
     await processQuickBooksQueue();
@@ -222,7 +253,7 @@ describe("ordinary invoice worker interrupted-send recovery", () => {
   });
 
   it("does not post two creates when distinct approved queue rows target one invoice", async () => {
-    await db.insert(queue).values({ id: randomUUID(), idempotencyKey: randomUUID(), entityType: "invoice", localId: source.id, action: "create", status: "approved", attempts: 0, payload: {}, approvedBy: "owner", approvedAt: now, nextAttemptAt: now, createdAt: now, updatedAt: now });
+    await db.insert(queue).values({ id: randomUUID(), idempotencyKey: randomUUID(), entityType: "invoice", localId: source.id, action: "create", status: "approved", attempts: 0, payload: { [quantityPolicyRecord]: quantityApproval }, approvedBy: "owner", approvedAt: now, nextAttemptAt: now, createdAt: now, updatedAt: now });
     await Promise.all([processQuickBooksQueue(), processQuickBooksQueue()]);
     expect(fixture.posts).toHaveLength(1); expect(fixture.remote).toHaveLength(1); expect(await invoiceLinks()).toHaveLength(1);
     expect((await db.select().from(queue)).filter(entry => entry.payload[invoiceCreateRecord])).toHaveLength(1);

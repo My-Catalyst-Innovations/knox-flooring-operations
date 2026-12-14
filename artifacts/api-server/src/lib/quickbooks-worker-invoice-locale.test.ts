@@ -17,6 +17,7 @@ vi.mock("@workspace/db", async () => {
       case "invoices": return [structuredClone(state.invoice)];
       case "jobs": return [{ id: state.invoice.jobId }];
       case "quickbooks_connections": return !params.length || params.includes(state.connection.id) ? [structuredClone(state.connection)] : [];
+      case "quickbooks_company_quantity_policies": return [{ mode: "qbo_quantities", revision: 1, reviewedAt: "2026-12-14" }];
       case "quickbooks_sync_jobs":
         if (state.queue.some(row => params.includes(row.id))) return state.queue.filter(row => params.includes(row.id)).map(row => structuredClone(row));
         if (params.includes("processing")) return state.queue.filter(row => row.status === "processing" && row.startedAt <= String(params.at(-1))).map(row => structuredClone(row));
@@ -82,6 +83,7 @@ beforeEach(() => {
     lineItems: [{ id: "line-a", productId: "product-a", category: "Materials", sku: "TEST", description: "Fictional stock", quantity: 1, unitPrice: 100 }],
   };
   state.queue = [{ id: "queue-a", entityType: "invoice", localId: "invoice-a", action: "create", status: "approved", attempts: 0, payload: {}, createdAt: "2026-12-11T12:00:00.000Z" }];
+  state.queue[0].payload.quickBooksQuantityPolicyApproval = { connectionId: "connection-us", realmId: "123456", environment: "sandbox", mode: "qbo_quantities", revision: 1 };
   state.links = [{ id: "customer-link", entityType: "customer", localId: "job-a", quickbooksId: "21", status: "linked", realmId: "123456", environment: "sandbox" },
     { id: "item-link", entityType: "item", localId: "product-a", quickbooksId: "31", itemId: "31", status: "linked", realmId: "123456", environment: "sandbox" }];
   state.countryResponse = { CompanyInfo: { Country: "US" } };
