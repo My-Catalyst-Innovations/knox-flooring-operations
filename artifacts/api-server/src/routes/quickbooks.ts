@@ -14,7 +14,7 @@ import { assertGenericExportCompany, genericExportAttempt, genericExportRecord, 
 import { requireOwner } from "../middlewares/auth";
 import queueViewRouter from "./quickbooks-queue-view";
 import quantityPolicyRouter from "./quickbooks-quantity-policy";
-import { assertQuantityPolicyItem, lockQuantityPolicy, quantityPolicyRecord, readQuantityPolicy, reviewedQuantityPolicy, withQuantityPolicyLock } from "../lib/quickbooks-quantity-policy";
+import { assertQuantityPolicyApproval, assertQuantityPolicyItem, lockQuantityPolicy, quantityPolicyRecord, readQuantityPolicy, reviewedQuantityPolicy, withQuantityPolicyLock } from "../lib/quickbooks-quantity-policy";
 import { vendorBillEntity } from "../lib/vendor-bill";
 import { productionStockItemEntity, sandboxStockItemEntity } from "../lib/quickbooks-stock-item";
 import { stockAdjustmentEntity } from "../lib/quickbooks-inventory-reconciliation";
@@ -341,7 +341,7 @@ async function previewAccounting(queueId: string, choice: z.infer<typeof invoice
   try {
     const prepared = await prepareReviewedInvoice(source, company, choice);
     const preview = { ...prepared, environment: company.environment, connectionId: company.id };
-    return { preview, job, sourceUpdatedAt:source.updatedAt };
+    return { preview, job, sourceUpdatedAt:source.updatedAt, sourceJobId:source.jobId };
   } catch (failure) {
     throw new DomainError(409, failure instanceof Error ? failure.message : "Could not verify the QuickBooks accounting details.");
   }
@@ -354,7 +354,7 @@ router.post(`${reviewPath}/preview`, requireOwner, domainRoute(async (req, res) 
 
 router.post(`${reviewPath}/approve`, requireOwner, domainRoute(async (req, res) => {
   const review = parse(reviewedInvoiceApproval.strict(), req.body);
-  const { preview, job, sourceUpdatedAt } = await previewAccounting(String(req.params.id), review.request);
+  const { preview, job, sourceUpdatedAt, sourceJobId } = await previewAccounting(String(req.params.id), review.request);
   const company = await getConnection();
   if (!company || company.id !== preview.connectionId) throw new DomainError(409, "The QuickBooks company changed. Preview again.");
   const quantityApproval = preview.evidence.quantityPolicy;
@@ -364,11 +364,23 @@ router.post(`${reviewPath}/approve`, requireOwner, domainRoute(async (req, res) 
     await lockQuantityPolicy(tx, company);
     const currentPolicy = await reviewedQuantityPolicy(company, tx);
     if (JSON.stringify(currentPolicy) !== JSON.stringify(quantityApproval)) throw new DomainError(409, "The quantity setting changed after preview. Review this invoice again.");
-    const [source]=await tx.select().from(accountingSource).where(eq(accountingSource.id,job.localId));
+    // Match invoice edits and cutover submission: job, invoice, then queue.
+    await tx.select({ id: jobsTable.id }).from(jobsTable).where(eq(jobsTable.id, sourceJobId)).for("update");
+    const [source]=await tx.select().from(accountingSource).where(eq(accountingSource.id,job.localId)).for("update");
     if(!source)throw new DomainError(404,"Invoice not found.");
-    if(source.updatedAt!==sourceUpdatedAt)throw new DomainError(409,"The invoice changed after preview. Review the current source before approving.");
+    if(source.jobId!==sourceJobId||source.updatedAt!==sourceUpdatedAt)throw new DomainError(409,"The invoice changed after preview. Review the current source before approving.");
     await assertCutoverInvoiceSubmission(tx,source,false);
-    return tx.update(accountingQueue).set({ payload: { ...job.payload, [reviewedInvoiceRecord]: review, [quantityPolicyRecord]: quantityApproval },
+    const [current] = await tx.select().from(accountingQueue).where(and(eq(accountingQueue.id, job.id), eq(accountingQueue.updatedAt, job.updatedAt), inArray(accountingQueue.status, reviewableStates))).for("update");
+    if (!current) throw new DomainError(409, "This invoice approval is already being processed. Refresh the queue.");
+    const retained = current.status !== "pending_approval" || !!current.approvedAt || !!current.approvedBy ||
+      [quantityPolicyRecord, reviewedInvoiceRecord, invoiceCreateRecord, invoiceCreateStateRecord].some(key => Object.hasOwn(current.payload, key));
+    if (retained) {
+      await assertQuantityPolicyApproval(company, current.payload[quantityPolicyRecord], tx);
+      const original = reviewedInvoiceApproval.safeParse(current.payload[reviewedInvoiceRecord]);
+      if (!original.success || JSON.stringify(original.data) !== JSON.stringify(review))
+        throw new DomainError(409, "This earlier invoice keeps its original accounting approval. Reconcile its original document before starting a separate accounting review.");
+    }
+    return tx.update(accountingQueue).set({ payload: retained ? current.payload : { ...current.payload, [reviewedInvoiceRecord]: review, [quantityPolicyRecord]: quantityApproval },
     status: "approved", approvedBy: req.auth!.userId, approvedAt: now, nextAttemptAt: now, updatedAt: now, lastError: null,
   }).where(and(eq(accountingQueue.id, job.id), eq(accountingQueue.updatedAt, job.updatedAt), inArray(accountingQueue.status, reviewableStates))).returning();
   });

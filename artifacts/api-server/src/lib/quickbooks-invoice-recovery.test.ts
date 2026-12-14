@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
@@ -24,7 +24,7 @@ vi.mock("@workspace/db", async () => {
       if (url.protocol !== "postgresql:" || url.hostname !== "127.0.0.1" || !/^\/qbo_invoice_recovery_[a-f0-9]{32}$/.test(url.pathname)) throw new Error("Disposable native recovery database boundary refused");
       const { Pool } = require("pg");
       const { drizzle } = await import("drizzle-orm/node-postgres");
-      const pool = new Pool({ connectionString: nativeUrl });
+      const pool = new Pool({ connectionString: nativeUrl, max: 2, connectionTimeoutMillis: 5000 });
       fixture.engine = { exec: (sql: string) => pool.query(sql), close: () => pool.end() };
       fixture.database = drizzle(pool, { schema });
     } else {
@@ -48,6 +48,7 @@ import { processQuickBooksQueue } from "./quickbooks-worker";
 import { invoiceCreateRecord, invoiceCreateStateRecord, prepareQuickBooksInvoiceCreate } from "./quickbooks-invoice-create";
 import { quickBooksInvoiceLines } from "./quickbooks-invoice";
 import { QuickBooksRequestError } from "./quickbooks";
+import { reviewedInvoiceRecord } from "./quickbooks-invoice-review";
 import quickbooksRouter from "../routes/quickbooks";
 
 const app = express().use(express.json(), (req, _res, next) => {
@@ -100,8 +101,10 @@ beforeEach(async () => {
     if (path === "/item/7") return { Item: { Id: "7", Active: true, Type: "Service" } };
     if (path === "/preferences") {
       if (fixture.pausePreferences) await new Promise<void>(resolve => fixture.preflight.push(resolve));
-      return { Preferences: { SalesFormsPrefs: { CustomTxnNumbers: fixture.customNumbers } } };
+      return { Preferences: { CurrencyPrefs: { HomeCurrency: { value: "USD" } }, SalesFormsPrefs: { CustomTxnNumbers: fixture.customNumbers, AllowDiscount: true } } };
     }
+    if (path === "/customer/21") return { Customer: { Id: "21", DisplayName: "Fictional only", Active: true } };
+    if (path === "/account/31" || path === "/account/32") return { Account: { Id: path.slice(9), Name: "Fictional discount", Active: true, AccountType: "Income", AccountSubType: "DiscountsRefundsGiven" } };
     if (path === "/companyinfo/99999") { fixture.countryReads++; return { CompanyInfo: { Country: "US" } }; }
     if ((path.startsWith("/invoice?") || path === "/invoice") && init?.method === "POST") {
       const document = JSON.parse(String(init.body));
@@ -109,7 +112,7 @@ beforeEach(async () => {
         (document.Id === "8001" || isDeepStrictEqual((entry.payload[invoiceCreateRecord] as any)?.document, document)))).toBe(true);
       fixture.posts.push({ path, document });
       if (fixture.reply === "validation") throw new QuickBooksRequestError("Synthetic invalid amount", 400, "ValidationFault", "2140");
-      const remote = { ...document, Id: "8001", SyncToken: "0", TotalAmt: 100, Balance: 100 };
+      const remote = { ...document, Id: "8001", SyncToken: "0", TotalAmt: source.total, Balance: source.balanceAmount };
       if (document.Id === "8001") fixture.remote = [remote]; else fixture.remote.push(remote);
       if (fixture.reply === "hold") return new Promise(() => {});
       if (fixture.reply === "lost") throw new Error("network reply lost after provider accepted");
@@ -120,6 +123,115 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.useRealTimers(); });
 afterAll(async () => { await fixture.engine.close(); });
+
+describe("retained reviewed invoice approval", () => {
+  async function retainReview() {
+    await db.update(policies).set({ mode: "works_only" }).where(eq(policies.realmId, "99999"));
+    [source] = await db.update(invoicesTable).set({ discountAmount: 10, total: 90, balanceAmount: 90 }).where(eq(invoicesTable.id, source.id)).returning();
+    await db.update(queue).set({ status: "pending_approval", payload: {}, approvedBy: null, approvedAt: null }).where(eq(queue.id, queueId));
+    const choice = { discountAccountId: "31", taxableLineIds: [] };
+    const preview = await request(app).post(`/quickbooks/queue/${queueId}/accounting/preview`).send(choice).expect(200);
+    const payload: Record<string, any> = { [quantityPolicyRecord]: preview.body.evidence.quantityPolicy, [reviewedInvoiceRecord]: { request: choice, fingerprint: preview.body.fingerprint }, [invoiceCreateRecord]: preview.body.attempt, [invoiceCreateStateRecord]: "prepared" };
+    await db.update(queue).set({ status: "failed", payload, approvedBy: "owner", approvedAt: now }).where(eq(queue.id, queueId));
+    return { choice, payload };
+  }
+
+  it.each([true, false])("does not rebind a retained review after Off to On to Off (prepared attempt: %s)", async prepared => {
+    const { choice, payload } = await retainReview();
+    if (!prepared) {
+      delete payload[invoiceCreateRecord]; delete payload[invoiceCreateStateRecord];
+      await db.update(queue).set({ payload }).where(eq(queue.id, queueId));
+    }
+    for (const [mode, expectedRevision] of [["qbo_quantities", 1], ["works_only", 2]] as const)
+      await request(app).put("/quickbooks/quantity-policy").send({ connectionId: "company-a", mode, expectedRevision }).expect(200);
+    const preview = await request(app).post(`/quickbooks/queue/${queueId}/accounting/preview`).send(choice).expect(200);
+    expect(preview.body.evidence.quantityPolicy.revision).toBe(3);
+    fixture.reply = "validation";
+    const approval = await request(app).post(`/quickbooks/queue/${queueId}/accounting/approve`).send({ request: choice, fingerprint: preview.body.fingerprint });
+    if (approval.status === 200) await vi.waitFor(async () => expect((await row()).status).not.toMatch(/^(approved|processing)$/));
+    expect(approval.status).toBe(409);
+    expect((await row()).payload).toEqual(payload);
+    expect((await row()).status).toBe("failed");
+    expect(fixture.posts).toHaveLength(0);
+  });
+
+  it.each(["prepared", "unconfirmed", null])("holds an earlier review without its original stock setting (send state: %s)", async state => {
+    const { choice, payload } = await retainReview();
+    delete payload[quantityPolicyRecord];
+    if (state === null) { delete payload[invoiceCreateRecord]; delete payload[invoiceCreateStateRecord]; }
+    else payload[invoiceCreateStateRecord] = state;
+    await db.update(queue).set({ payload }).where(eq(queue.id, queueId));
+    const preview = await request(app).post(`/quickbooks/queue/${queueId}/accounting/preview`).send(choice).expect(200);
+    await request(app).post(`/quickbooks/queue/${queueId}/accounting/approve`).send({ request: choice, fingerprint: preview.body.fingerprint }).expect(409);
+    expect((await row()).payload).toEqual(payload);
+    expect(fixture.posts).toHaveLength(0);
+  });
+
+  it.each(["source", "choice"])("preserves the original review when the %s changes at the same policy revision", async change => {
+    const { choice: originalChoice, payload } = await retainReview();
+    const choice = change === "choice" ? { ...originalChoice, discountAccountId: "32" } : originalChoice;
+    if (change === "source") await db.update(invoicesTable).set({ notes: "Later note", updatedAt: "2026-12-11T12:00:01.000Z" }).where(eq(invoicesTable.id, source.id));
+    const preview = await request(app).post(`/quickbooks/queue/${queueId}/accounting/preview`).send(choice).expect(200);
+    await request(app).post(`/quickbooks/queue/${queueId}/accounting/approve`).send({ request: choice, fingerprint: preview.body.fingerprint }).expect(409);
+    expect((await row()).payload).toEqual(payload);
+    expect(fixture.posts).toHaveLength(0);
+  });
+
+  it("checks the retained queue payload again after provider preview reads", async () => {
+    const { choice, payload } = await retainReview();
+    fixture.pausePreferences = true;
+    const approval = request(app).post(`/quickbooks/queue/${queueId}/accounting/approve`).send(payload[reviewedInvoiceRecord]).then(response => response);
+    await vi.waitFor(() => expect(fixture.preflight).toHaveLength(1));
+    const changed = { ...payload, [quantityPolicyRecord]: { ...payload[quantityPolicyRecord], revision: 99 } };
+    await db.update(queue).set({ payload: changed }).where(eq(queue.id, queueId));
+    fixture.pausePreferences = false; fixture.preflight.shift()!();
+    expect((await approval).status).toBe(409);
+    expect((await row()).payload).toEqual(changed);
+    expect(fixture.posts).toHaveLength(0);
+  });
+
+  it.each([true, false])("allows an unchanged reviewed approval without rewriting retained sidecars (retained: %s)", async retained => {
+    const { payload } = await retainReview();
+    if (!retained) await db.update(queue).set({ status: "pending_approval", payload: {}, approvedBy: null, approvedAt: null }).where(eq(queue.id, queueId));
+    await request(app).post(`/quickbooks/queue/${queueId}/accounting/approve`).send(payload[reviewedInvoiceRecord]).expect(200);
+    await vi.waitFor(async () => expect((await row()).status).toBe("completed"));
+    const saved = (await row()).payload;
+    for (const key of [quantityPolicyRecord, reviewedInvoiceRecord, invoiceCreateRecord]) expect(saved[key]).toEqual(payload[key]);
+    expect(fixture.posts).toHaveLength(1);
+    expect(fixture.posts[0].document).toEqual(payload[invoiceCreateRecord].document);
+  });
+
+  if (process.env.QBO_INVOICE_RECOVERY_TEST_DATABASE_URL) it("native max-two pool keeps invoice edit and review approval in job-before-queue lock order", async () => {
+    const { payload } = await retainReview();
+    fixture.pausePreferences = true;
+    const approval = request(app).post(`/quickbooks/queue/${queueId}/accounting/approve`).send(payload[reviewedInvoiceRecord]).then(response => response);
+    await vi.waitFor(() => expect(fixture.preflight).toHaveLength(1));
+    await db.transaction(async tx => {
+      await tx.select({ id: jobsTable.id }).from(jobsTable).where(eq(jobsTable.id, jobId)).for("update");
+      await tx.select({ id: invoicesTable.id }).from(invoicesTable).where(eq(invoicesTable.id, source.id)).for("update");
+      fixture.pausePreferences = false; fixture.preflight.shift()!();
+      let waiter: any;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const activity = await tx.execute(sql`select pid,wait_event_type,query from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and wait_event_type='Lock'`);
+        waiter = activity.rows.find((row: any) => /from "jobs"/.test(row.query));
+        if (waiter) break;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      expect(waiter).toBeDefined();
+      // An inverted approval would already hold this queue row while waiting
+      // for our job lock. NOWAIT proves it remains available to the edit.
+      await tx.execute(sql`select id from quickbooks_sync_jobs where id=${queueId} for update nowait`);
+      await tx.update(invoicesTable).set({ notes: "Concurrent edit retained", updatedAt: "2026-12-11T12:00:01.000Z" }).where(eq(invoicesTable.id, source.id));
+      const editor = await tx.execute(sql`select pg_backend_pid() as pid`);
+      expect(waiter.pid).not.toBe(editor.rows[0].pid);
+      console.info(JSON.stringify({ nativeLockOrder: "job-invoice-queue", poolMaximum: 2, editorPid: editor.rows[0].pid, approvalPid: waiter.pid, observedWait: waiter.wait_event_type, queueNowaitAcquired: true }));
+    });
+    expect((await approval).status).toBe(409);
+    expect((await row()).payload).toEqual(payload);
+    expect((await db.select().from(invoicesTable).where(eq(invoicesTable.id, source.id)))[0].notes).toBe("Concurrent edit retained");
+    expect(fixture.posts).toHaveLength(0);
+  }, 15000);
+});
 
 describe("ordinary invoice worker interrupted-send recovery", () => {
   it("holds an unchanged approval after a stock tracking setting revision without rewriting it", async () => {
