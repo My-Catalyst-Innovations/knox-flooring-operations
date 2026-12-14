@@ -60,6 +60,16 @@ export function ProductionStockItems({ connectionId, realmId, accounts }: {
   return <SandboxStockItems connectionId={connectionId} accounts={accounts} mode="production" companyName={capabilities.data.companyName || realmId} />;
 }
 
+export function EnabledSandboxStockItems({ connectionId, realmId, accounts }: {
+  connectionId: string;
+  realmId?: string;
+  accounts: SandboxAccount[];
+}) {
+  const capabilities = useOperation<{ enabled: boolean; realmId: string; environment: string; companyName?: string }>("/quickbooks/sandbox-stock-items/capabilities", ["owner"]);
+  if (!capabilities.data?.enabled || capabilities.data.realmId !== realmId || capabilities.data.environment !== "sandbox") return null;
+  return <SandboxStockItems connectionId={connectionId} accounts={accounts} companyName={capabilities.data.companyName || realmId} />;
+}
+
 export function SandboxStockItems({
   connectionId,
   accounts,

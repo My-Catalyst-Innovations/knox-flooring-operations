@@ -9,10 +9,11 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { InvoiceServiceMappings, type QuickBooksCatalogItem, type QuickBooksCatalogItems } from "./InvoiceServiceMappings";
 import { ProductionVendorBills, VendorBillSandbox, type SandboxVendor } from "./VendorBillSandbox";
-import { ProductionStockItems, SandboxStockItems, type SandboxAccount } from "./SandboxStockItems";
+import { EnabledSandboxStockItems, ProductionStockItems, type SandboxAccount } from "./SandboxStockItems";
 import { QuickBooksQueueBrowser } from "./QuickBooksQueueBrowser";
 import { QuickBooksStockReconciliation } from "./QuickBooksStockReconciliation";
 import { QuickBooksProjectsCapability } from "./QuickBooksProjectsCapability";
+import { QuickBooksQuantityPolicySettings, quickBooksItemQuantityEffect, type QuickBooksQuantityPolicy } from "./QuickBooksQuantityPolicy";
 import { useOperation } from "@/lib/operations";
 import { quickBooksAuthorizationDestination } from "@/lib/quickbooks-entry";
 
@@ -66,6 +67,8 @@ export function QuickBooksSettings() {
   const [vendors, setVendors] = useState<SandboxVendor[]>([]);
   const [accounts, setAccounts] = useState<SandboxAccount[]>([]);
   const [catalog, setCatalog] = useState<QuickBooksCatalogItems>();
+  const [quantityPolicy, setQuantityPolicy] = useState<QuickBooksQuantityPolicy>();
+  const [policyRefresh, setPolicyRefresh] = useState(0);
   const [manualItem, setManualItem] = useState({ productId: "", itemId: "" });
   const [busy, setBusy] = useState("");
   const load = async () => {
@@ -121,6 +124,7 @@ export function QuickBooksSettings() {
     setVendors(result.lists.vendor);
     setAccounts(result.lists.account ?? []);
     setCatalog({ connectionId: result.connectionId, items: result.lists.item });
+    setPolicyRefresh((value) => value + 1);
   };
   const decide = async (candidate: Candidate, decision: "link" | "ignore", quickbooksId = "") => {
     if (candidate.entityType === "customer") {
@@ -134,6 +138,7 @@ export function QuickBooksSettings() {
     if (saved) {
       setCandidates((value) => value.filter((item) => item.localId !== candidate.localId || item.entityType !== candidate.entityType));
       setManualItem({ productId: "", itemId: "" });
+      if (candidate.entityType === "item") setPolicyRefresh((value) => value + 1);
     }
   };
   const demoQueue = queue.filter((item) => item.payload?.demoSimulation).sort((a, b) => Number(a.payload?.flowStep ?? 0) - Number(b.payload?.flowStep ?? 0));
@@ -145,6 +150,17 @@ export function QuickBooksSettings() {
   const markedUnresolvedRevocation = ["revocation_pending", "revocation_unknown", "revocation_failed"].includes(status?.connection.readinessStatus ?? "");
   const unresolvedRevocation = markedUnresolvedRevocation || status?.connection.status === "disconnected" && status.connection.readinessStatus !== "revocation_confirmed";
   const retryAvailable = status?.connection.revocationRetryAvailable ?? markedUnresolvedRevocation;
+  const quantityPolicyReady = !!quantityPolicy && quantityPolicy.realmId === status?.connection.realmId && quantityPolicy.environment === status?.connection.environment;
+  const quickBooksQuantities = quantityPolicyReady && quantityPolicy.mode === "qbo_quantities";
+  const itemDetail = (id: string) => catalog?.connectionId === reconciledConnection ? catalog.items.find((item) => item.Id === id) : undefined;
+  const itemEffect = (id: string) => {
+    const item = itemDetail(id);
+    return `${item?.Type || "Type unverified"} · ${quickBooksItemQuantityEffect(item?.Type)}${item?.Active === false ? " · Inactive" : ""}`;
+  };
+  const itemLinkBlocked = (id: string) => {
+    const item = itemDetail(id);
+    return item?.Active === false || quantityPolicyReady && quantityPolicy.mode === "works_only" && item?.Type === "Inventory";
+  };
 
   return <div className="space-y-4">
     <QuickBooksOAuthNotice />
@@ -161,12 +177,13 @@ export function QuickBooksSettings() {
       </CardContent>
     </Card>
 
+    {status?.connection.connected && status.connection.realmId && status.connection.environment && <QuickBooksQuantityPolicySettings key={`${status.connection.environment}:${status.connection.realmId}`} realmId={status.connection.realmId} environment={status.connection.environment} refreshKey={policyRefresh} onChanged={setQuantityPolicy} />}
     {status?.connection.connected && <InvoiceServiceMappings key={`${status.connection.environment}:${status.connection.realmId}`} catalog={catalog} />}
-    {status?.connection.connected && status.connection.environment === "sandbox" && reconciledConnection &&
-      <SandboxStockItems key={reconciledConnection} connectionId={reconciledConnection} accounts={accounts} />}
-    {status?.connection.connected && status.connection.environment === "production" && reconciledConnection &&
+    {status?.connection.connected && quickBooksQuantities && status.connection.environment === "sandbox" && reconciledConnection &&
+      <EnabledSandboxStockItems key={reconciledConnection} realmId={status.connection.realmId} connectionId={reconciledConnection} accounts={accounts} />}
+    {status?.connection.connected && quickBooksQuantities && status.connection.environment === "production" && reconciledConnection &&
       <ProductionStockItems key={`${status.connection.realmId}:${reconciledConnection}`} realmId={status.connection.realmId} connectionId={reconciledConnection} accounts={accounts} />}
-    {status?.connection.connected && status.connection.realmId && status.connection.environment &&
+    {status?.connection.connected && quickBooksQuantities && status.connection.realmId && status.connection.environment &&
       <QuickBooksStockReconciliation key={`${status.connection.environment}:${status.connection.realmId}`} realmId={status.connection.realmId} environment={status.connection.environment} />}
 
     {status?.demoAvailable && !status.connection.connected && <Card className="overflow-hidden border-violet-500/30" data-training-id="quickbooks-demo">
@@ -197,9 +214,10 @@ export function QuickBooksSettings() {
         <div className="font-medium">{job && <span>{job.jobNumber} · </span>}{candidate.localName} <span className="text-xs font-normal text-muted-foreground">({candidate.entityType})</span></div>
         {job && <a className="mt-1 inline-block text-sm underline" href={`/jobs/${encodeURIComponent(job.id)}`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${job.jobNumber} in a new tab`}>Open job details (new tab)</a>}
         {isCustomer && !identityReady && <p role="status" className="mt-2 text-sm text-amber-700">{job ? "This job's customer changed after reconciliation." : "The exact job identity could not be verified."} Use Import &amp; reconcile again before changing its customer link.</p>}
-        <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}</Button>)}
+        {candidate.entityType === "item" && <p className="mt-1 text-xs text-muted-foreground">Review the QuickBooks item type and quantity effect before linking. Works physical stock is unchanged by the link. Off requires an active NonInventory or Service item.</p>}
+        <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !identityReady || candidate.entityType === "item" && itemLinkBlocked(match.id)} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}{candidate.entityType === "item" && ` · ${itemEffect(match.id)}`}</Button>)}
     {candidate.entityType === "item" && manualItem.productId !== candidate.localId && <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => setManualItem({ productId: candidate.localId, itemId: "" })}>Link by item ID</Button>}
-    {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="flex gap-2"><Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} value={manualItem.itemId} inputMode="numeric" onChange={(event) => setManualItem({ productId: candidate.localId, itemId: event.target.value })} /><Button size="sm" variant="outline" disabled={busy !== "" || !/^\d+$/.test(manualItem.itemId)} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button></div>}
+    {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="space-y-1"><div className="flex gap-2"><Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} value={manualItem.itemId} inputMode="numeric" onChange={(event) => setManualItem({ productId: candidate.localId, itemId: event.target.value })} /><Button size="sm" variant="outline" disabled={busy !== "" || !/^\d+$/.test(manualItem.itemId) || itemLinkBlocked(manualItem.itemId)} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button></div>{manualItem.itemId && <p className="text-xs text-muted-foreground">{itemEffect(manualItem.itemId)}{!itemDetail(manualItem.itemId) && ". This item is absent from the imported catalog; its type and eligibility must be verified by QuickBooks before the link is saved."}{itemLinkBlocked(manualItem.itemId) && ". Choose an active item compatible with the saved company quantity choice."}</p>}</div>}
     <Button size="sm" variant="ghost" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>{candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div></div>;
     })}</CardContent></Card>}
 

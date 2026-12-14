@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "wouter";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,12 +27,13 @@ type StockRow = {
   name: string;
   unit: string;
   itemId: string | null;
+  itemType: string | null;
   warehouseOnHand: number;
   inTransit: number;
   localOnHand: number;
   quickBooksOnHand: number | null;
   difference: number | null;
-  status: "unmapped" | "unverified" | "matched" | "different";
+  status: "unmapped" | "unverified" | "matched" | "different" | "not_tracked";
 };
 
 type Comparison = {
@@ -124,6 +124,7 @@ const statuses: Record<StockRow["status"], string> = {
   different: "Difference",
   unmapped: "No mapped item",
   unverified: "Quantity unavailable",
+  not_tracked: "Not tracked in QuickBooks",
 };
 
 const displayQuantity = (value: number | null) =>
@@ -569,13 +570,15 @@ function ReturnReview({
             <div>
               <dt className="text-muted-foreground">Customer invoice</dt>
               <dd>
-                <Link
+                <a
                   className="text-primary hover:underline"
                   href={`/invoices?invoice=${encodeURIComponent(preview.evidence.invoiceId)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
                 >
                   {preview.evidence.invoiceNumber} ·{" "}
                   {preview.evidence.jobNumber}
-                </Link>
+                </a>
               </dd>
             </div>
             <div>
@@ -667,7 +670,7 @@ export function QuickBooksStockReconciliation({
         <CardTitle>QuickBooks stock reconciliation</CardTitle>
         <CardDescription>
           Compare stock across all warehouses and in transit with the mapped
-          QuickBooks inventory item.
+          QuickBooks inventory item. NonInventory and Service items do not track QuickBooks on-hand quantities; their comparison is not applicable.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -754,6 +757,7 @@ export function QuickBooksStockReconciliation({
                           <span className="block text-xs font-normal text-muted-foreground">
                             {row.name} · {row.unit}
                             {row.itemId && ` · Item ${row.itemId}`}
+                            {row.itemType && ` · ${row.itemType}`}
                           </span>
                         </th>
                         {[
@@ -764,7 +768,7 @@ export function QuickBooksStockReconciliation({
                           row.difference,
                         ].map((value, index) => (
                           <td key={index} className="p-2 text-right">
-                            {displayQuantity(value)}
+                            {row.status === "not_tracked" && index >= 3 ? "N/A" : displayQuantity(value)}
                           </td>
                         ))}
                         <td className="space-y-1 p-2 text-right">
@@ -775,7 +779,7 @@ export function QuickBooksStockReconciliation({
                           >
                             {statuses[row.status]}
                           </Badge>
-                          {comparison.adjustmentEnabled && row.itemId && (
+                          {comparison.adjustmentEnabled && row.itemId && row.itemType === "Inventory" && ["matched", "different"].includes(row.status) && (
                             <Button
                               type="button"
                               variant="ghost"

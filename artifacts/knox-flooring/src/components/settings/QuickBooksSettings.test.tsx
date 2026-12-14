@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QuickBooksSettings } from "./QuickBooksSettings";
 
 const state = vi.hoisted(() => ({
-  fetch: vi.fn(), toast: vi.fn(), environment: "sandbox", capabilityEnvironment: "sandbox", jobRefetch: vi.fn(),
+  fetch: vi.fn(), toast: vi.fn(), environment: "sandbox", capabilityEnvironment: "sandbox", jobRefetch: vi.fn(), policyMode: "qbo_quantities",
 }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { id: "owner", role: "owner", actualRole: "owner", previewRole: null } }) }));
 vi.mock("@workspace/api-client-react", () => ({ customFetch: state.fetch }));
@@ -13,19 +13,24 @@ vi.mock("@/lib/operations", () => ({ useOperation: (path: string) => path === "/
 } }) }));
 vi.mock("./InvoiceServiceMappings", () => ({ InvoiceServiceMappings: () => null }));
 vi.mock("./VendorBillSandbox", () => ({ VendorBillSandbox: () => null, ProductionVendorBills: () => null }));
-vi.mock("./SandboxStockItems", () => ({ SandboxStockItems: () => null, ProductionStockItems: () => null }));
-vi.mock("./QuickBooksStockReconciliation", () => ({ QuickBooksStockReconciliation: () => null }));
+vi.mock("./SandboxStockItems", () => ({ EnabledSandboxStockItems: () => <p>Enabled sandbox stock creator</p>, ProductionStockItems: () => <p>Enabled production stock creator</p> }));
+vi.mock("./QuickBooksStockReconciliation", () => ({ QuickBooksStockReconciliation: () => <p>QuickBooks stock comparison panel</p> }));
 vi.mock("./QuickBooksInvoiceReview", () => ({ QuickBooksInvoiceReview: () => <p>Dedicated invoice accounting review</p> }));
 
 beforeEach(() => {
   state.environment = "sandbox";
   state.capabilityEnvironment = "sandbox";
+  state.policyMode = "qbo_quantities";
   state.jobRefetch.mockResolvedValue({ data: [], isError: false });
   state.fetch.mockImplementation(async (path: string) => {
     if (path === "/api/quickbooks/status") return {
       configured: true, demoAvailable: false,
       connection: { connected: true, status: "connected", realmId: "111", companyName: "Internal sandbox",
         environment: state.environment, readinessStatus: "ready" },
+    };
+    if (path === "/api/quickbooks/quantity-policy") return {
+      connectionId: "connected-sandbox", realmId: "111", environment: state.environment, mode: state.policyMode, revision: 1, reviewedAt: "2026-12-14T12:00:00Z",
+      mappings: [], inventoryMappings: 0, unverifiedMappings: 0,
     };
     if (path.startsWith("/api/quickbooks/queue/page?")) {
       const items = await state.fetch("/api/quickbooks/queue");
@@ -199,4 +204,59 @@ it("keeps the exact job details available but blocks linking a changed customer 
   expect(within(current).getByRole("link", { name: "Open J-1019 in a new tab" })).toHaveAttribute("href", "/jobs/job-new");
   expect(within(current).getByRole("button", { name: /Link to/ })).toBeDisabled();
   expect(state.fetch.mock.calls.some(([path]) => path.includes("/entity-mappings/"))).toBe(false);
+});
+
+it("keeps QuickBooks stock tools hidden for saved Off while preserving product and customer reconciliation", async () => {
+  state.policyMode = "works_only";
+  mockReconciliation();
+  render(<QuickBooksSettings />);
+  expect(await screen.findByText(/Saved Off: Works physical stock remains active/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Import & reconcile" }));
+  expect(await screen.findByRole("group", { name: "Product mapping for Catalog flooring" })).toBeVisible();
+  expect(screen.queryByText("QuickBooks stock comparison panel")).not.toBeInTheDocument();
+  expect(screen.queryByText("Enabled sandbox stock creator")).not.toBeInTheDocument();
+  expect(screen.queryByText("Enabled production stock creator")).not.toBeInTheDocument();
+  expect(state.fetch.mock.calls.some(([path, options]) => path === "/api/quickbooks/quantity-policy" && options?.method === "PUT")).toBe(false);
+});
+
+it("holds inventory tools for an unreviewed choice and a failed company-policy read", async () => {
+  state.policyMode = "unreviewed";
+  const view = render(<QuickBooksSettings />);
+  expect(await screen.findByText(/Off is a draft suggestion/)).toBeVisible();
+  expect(screen.queryByText("QuickBooks stock comparison panel")).not.toBeInTheDocument();
+  view.unmount();
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => {
+    if (path === "/api/quickbooks/quantity-policy") throw new Error("Policy could not be loaded");
+    return original(path, options);
+  });
+  render(<QuickBooksSettings />);
+  expect(await screen.findByText("Policy could not be loaded")).toBeVisible();
+  expect(screen.queryByText("QuickBooks stock comparison panel")).not.toBeInTheDocument();
+});
+
+it("preserves enabled On stock tools and explains actual imported item types on suggested and manual links", async () => {
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => path === "/api/quickbooks/reconcile" ? {
+    connectionId: "connected-sandbox", candidates: [{ entityType: "item", localId: "product-one", localName: "Catalog flooring", matches: [
+      { id: "19", name: "Existing inventory item", confidence: "exact" },
+      { id: "20", name: "Accounting product", confidence: "suggested" },
+    ] }], lists: { vendor: [], account: [], item: [
+      { Id: "19", Name: "Existing inventory item", Type: "Inventory", Active: true },
+      { Id: "20", Name: "Accounting product", Type: "NonInventory", Active: true },
+      { Id: "21", Name: "Accounting service", Type: "Service", Active: true },
+    ] },
+  } : original(path, options));
+  render(<QuickBooksSettings />);
+  expect(await screen.findByText("QuickBooks stock comparison panel")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Import & reconcile" }));
+  expect(await screen.findByRole("button", { name: /Link to Existing inventory item · exact · Inventory · Tracks quantities in QuickBooks/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Link to Accounting product · suggested · NonInventory · Not tracked in QuickBooks/ })).toBeVisible();
+  expect(await screen.findByText("Enabled sandbox stock creator")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Link by item ID" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Item ID for Catalog flooring" }), { target: { value: "21" } });
+  expect(screen.getByText("Service · Not tracked in QuickBooks")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Confirm item link" })).toBeEnabled();
+  fireEvent.change(screen.getByRole("textbox", { name: "Item ID for Catalog flooring" }), { target: { value: "999" } });
+  expect(screen.getByText(/Quantity effect unverified.*absent from the imported catalog/)).toBeVisible();
 });

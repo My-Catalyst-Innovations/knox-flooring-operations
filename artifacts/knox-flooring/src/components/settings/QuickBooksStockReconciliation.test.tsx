@@ -28,6 +28,7 @@ const stock = {
   name: "Fictional tile",
   unit: "box",
   itemId: "35",
+  itemType: "Inventory",
   warehouseOnHand: 40,
   inTransit: 2.500001,
   localOnHand: 42.500001,
@@ -96,6 +97,27 @@ it("reads the provider only when requested, shows precise transit and discrepanc
     "The connected QuickBooks company changed",
   );
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
+});
+
+it("shows NonInventory and Service comparisons as not applicable and offers return adjustments only for verified Inventory", async () => {
+  operation.mockResolvedValueOnce({ ...comparison, rows: [stock,
+    { ...stock, productId: "noninventory", sku: "NON-1", itemType: "NonInventory", status: "not_tracked", quickBooksOnHand: null, difference: null },
+    { ...stock, productId: "service", sku: "SERVICE-1", itemType: "Service", status: "not_tracked", quickBooksOnHand: null, difference: null },
+    { ...stock, productId: "unknown", sku: "UNKNOWN-1", itemType: null, status: "unverified", quickBooksOnHand: null, difference: null },
+  ] });
+  mount();
+  fireEvent.click(screen.getByRole("button", { name: "Compare stock" }));
+  const table = await screen.findByRole("table");
+  for (const sku of ["NON-1", "SERVICE-1"]) {
+    const row = within(table).getByRole("rowheader", { name: new RegExp(sku) }).closest("tr")!;
+    expect(within(row).getByText("Not tracked in QuickBooks")).toBeVisible();
+    expect(within(row).getAllByText("N/A")).toHaveLength(2);
+    expect(within(row).queryByText("Quantity unavailable")).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: /Review returned stock/ })).not.toBeInTheDocument();
+  }
+  expect(screen.getAllByRole("button", { name: /Review returned stock/ })).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Review returned stock for TILE-001" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Review returned stock for UNKNOWN-1" })).not.toBeInTheDocument();
 });
 
 it("shows the receipt, bill, invoice, exact quantity, and account before explicit owner approval", async () => {
@@ -180,6 +202,8 @@ it("shows the receipt, bill, invoice, exact quantity, and account before explici
     "href",
     "/invoices?invoice=invoice",
   );
+  expect(screen.getByRole("link", { name: "INV-1 · JOB-1" })).toHaveAttribute("target", "_blank");
+  expect(screen.getByRole("link", { name: "INV-1 · JOB-1" })).toHaveAttribute("rel", "noopener noreferrer");
   expect(screen.getByText(/40 → 42\.500001 box · Add 2\.500001/)).toBeVisible();
   expect(
     screen.getByText("Inventory adjustments · Expense · expense"),
