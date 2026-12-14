@@ -251,7 +251,7 @@ it("preserves enabled On stock tools and explains actual imported item types on 
   expect(await screen.findByText("QuickBooks stock comparison panel")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Import & reconcile" }));
   expect(await screen.findByRole("button", { name: /Link to Existing inventory item · exact · Inventory · Tracks quantities in QuickBooks/ })).toBeVisible();
-  expect(screen.getByRole("button", { name: /Link to Accounting product · suggested · NonInventory · Not tracked in QuickBooks/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Link to Accounting product · suggested · Non-inventory · Not tracked in QuickBooks/ })).toBeVisible();
   expect(await screen.findByText("Enabled sandbox stock creator")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Link by item ID" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Item ID for Catalog flooring" }), { target: { value: "21" } });

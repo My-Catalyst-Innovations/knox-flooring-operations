@@ -111,6 +111,7 @@ it("shows NonInventory and Service comparisons as not applicable and offers retu
   for (const sku of ["NON-1", "SERVICE-1"]) {
     const row = within(table).getByRole("rowheader", { name: new RegExp(sku) }).closest("tr")!;
     expect(within(row).getByText("Not tracked in QuickBooks")).toBeVisible();
+    expect(within(row).getByText(new RegExp(sku === "NON-1" ? "Non-inventory" : "Service"))).toBeVisible();
     expect(within(row).getAllByText("N/A")).toHaveLength(2);
     expect(within(row).queryByText("Quantity unavailable")).not.toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: /Review returned stock/ })).not.toBeInTheDocument();

@@ -35,8 +35,9 @@ it("previews existing Inventory and unverified conflicts before Off and preserve
   fetch.mockResolvedValue({ ...policy, mode: "qbo_quantities", revision: 2, mappings: [mapping, { ...mapping, productId: "unknown", sku: "UNK-1", itemType: null, active: false }], inventoryMappings: 1, unverifiedMappings: 1 });
   mount();
   fireEvent.click(await screen.findByRole("radio", { name: /Off —/ }));
-  const preview = screen.getByLabelText("Quantity policy preview");
+  const preview = screen.getByLabelText("Stock tracking preview");
   expect(within(preview).getByText(/2 existing product link\(s\) must be reviewed/)).toBeVisible();
+  expect(within(preview).getByText(/Use Import & reconcile on this page to choose an existing active Non-inventory or Service item/)).toBeVisible();
   expect(within(preview).getByText(/Inventory · Tracks quantities in QuickBooks/)).toBeVisible();
   expect(within(preview).getByText(/Type unverified · Inactive or unverified · Quantity effect unverified/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Save company quantity choice" })).toBeDisabled();
@@ -53,11 +54,11 @@ it("reloads reviewed NonInventory links while retaining the chosen Off draft", a
   mount();
   fireEvent.click(await screen.findByRole("radio", { name: /Off —/ }));
   expect(screen.getByRole("button", { name: "Save company quantity choice" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: "Reload quantity policy" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh setting" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save company quantity choice" })).toBeEnabled());
   expect(screen.getByRole("radio", { name: /Off —/ })).toBeChecked();
-  expect(screen.getByText(/NonInventory · Not tracked in QuickBooks/)).toBeInTheDocument();
-  expect(screen.getByText(/Unlinked products still need a reviewed NonInventory or Service link/)).toBeVisible();
+  expect(screen.getByText(/Non-inventory · Not tracked in QuickBooks/)).toBeInTheDocument();
+  expect(screen.getByText(/Unlinked products still need an approved Non-inventory or Service link/)).toBeVisible();
 });
 
 it("does not enable quantity tools or claim a save after a rejected or unverifiable policy response", async () => {
@@ -79,7 +80,7 @@ it("holds inventory tools when the policy belongs to another company or cannot b
   expect(await screen.findByRole("alert")).toHaveTextContent("connected QuickBooks company changed");
   expect(screen.queryByRole("button", { name: "Save company quantity choice" })).not.toBeInTheDocument();
   expect(onChanged).toHaveBeenLastCalledWith(undefined);
-  fireEvent.click(screen.getByRole("button", { name: "Reload quantity policy" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh setting" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Policy unavailable");
   expect(onChanged).toHaveBeenLastCalledWith(undefined);
 });

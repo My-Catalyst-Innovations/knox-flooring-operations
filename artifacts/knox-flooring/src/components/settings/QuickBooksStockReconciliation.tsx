@@ -16,6 +16,7 @@ import {
 } from "@/lib/purchasing";
 import { businessDate } from "@/lib/reporting";
 import { InventoryAccountingCases } from "./InventoryAccountingCases";
+import { quickBooksItemTypeLabel } from "./QuickBooksQuantityPolicy";
 
 const path = "/quickbooks/stock-reconciliation";
 const selectClass = `mt-1 ${inventorySelect}`;
@@ -670,7 +671,7 @@ export function QuickBooksStockReconciliation({
         <CardTitle>QuickBooks stock reconciliation</CardTitle>
         <CardDescription>
           Compare stock across all warehouses and in transit with the mapped
-          QuickBooks inventory item. NonInventory and Service items do not track QuickBooks on-hand quantities; their comparison is not applicable.
+          QuickBooks inventory item. Non-inventory and Service items do not keep a QuickBooks stock count; their comparison is not applicable.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -757,7 +758,7 @@ export function QuickBooksStockReconciliation({
                           <span className="block text-xs font-normal text-muted-foreground">
                             {row.name} · {row.unit}
                             {row.itemId && ` · Item ${row.itemId}`}
-                            {row.itemType && ` · ${row.itemType}`}
+                            {row.itemType && ` · ${quickBooksItemTypeLabel(row.itemType)}`}
                           </span>
                         </th>
                         {[
