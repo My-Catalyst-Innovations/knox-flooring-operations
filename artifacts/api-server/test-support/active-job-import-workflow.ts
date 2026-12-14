@@ -1249,6 +1249,10 @@ try {
       simulatedCompanyReads++;
       return json({ CompanyInfo: { Country: "US" } });
     }
+    if (url.pathname === `/v3/company/${realm}/item/200` &&
+      (!init?.method || init.method === "GET")) {
+      return json({ Item: { Id: "200", Active: true, Type: "Service" } });
+    }
     if (url.pathname.endsWith("/preferences")) {
       if (staleAtPreferences) {
         staleAtPreferences = false;
@@ -1330,6 +1334,16 @@ try {
     throw Error(`Queue did not reach ${status}`);
   };
   const queued = await queueFor(connectedInvoice.id);
+  const quantitySetting = await call(owner, "GET", "/quickbooks/quantity-policy");
+  assert.equal(quantitySetting.mode, "unreviewed");
+  const reviewedQuantitySetting = await call(owner, "PUT", "/quickbooks/quantity-policy", {
+    connectionId,
+    mode: "works_only",
+    expectedRevision: quantitySetting.revision,
+  });
+  assert.equal(reviewedQuantitySetting.mode, "works_only");
+  assert.equal(reviewedQuantitySetting.revision, 1);
+  checks.push("synthetic Owner explicitly selects Works physical stock before item-based accounting approval; no QuickBooks item or quantity is changed");
   const approvedQueue = await call(owner, "POST", "/quickbooks/queue/approve", {
     ids: [queued.id],
   });
