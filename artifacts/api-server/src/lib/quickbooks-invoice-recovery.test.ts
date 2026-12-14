@@ -212,6 +212,9 @@ describe("retained reviewed invoice approval", () => {
       fixture.pausePreferences = false; fixture.preflight.shift()!();
       let waiter: any;
       for (let attempt = 0; attempt < 100; attempt++) {
+        // PostgreSQL caches activity snapshots inside a transaction; refresh
+        // before observing the other pool connection reach its row lock.
+        await tx.execute(sql`select pg_stat_clear_snapshot()`);
         const activity = await tx.execute(sql`select pid,wait_event_type,query from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and wait_event_type='Lock'`);
         waiter = activity.rows.find((row: any) => /from "jobs"/.test(row.query));
         if (waiter) break;
