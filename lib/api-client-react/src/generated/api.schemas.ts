@@ -396,7 +396,7 @@ export interface PublicPortalQuote {
   lineItems?: ProposalLineItem[];
 }
 
-export interface InvoiceLineItem {
+export interface PublicInvoiceLineItem {
   id: string;
   description: string;
   category: InvoiceLineCategory;
@@ -407,7 +407,7 @@ export interface InvoiceLineItem {
 export interface PublicInvoice {
   id: string;
   invoiceNumber: string;
-  lineItems: InvoiceLineItem[];
+  lineItems: PublicInvoiceLineItem[];
   subtotal: number;
   taxableAmount: number;
   taxAmount: number;
@@ -501,17 +501,23 @@ export interface Job {
   salespersonId?: string | null;
   estStartDate?: string;
   estCompletionDate?: string;
+  /** Agreed completion day recorded by the owner before job completion. */
+  committedCompletionDate?: string;
+  /** When the current agreed completion date was recorded. */
+  committedCompletionRecordedAt?: string;
   materialStatus: MaterialStatusBadge;
-  laborEstimate: number;
+  laborEstimate: number | null;
   estLaborHours: number;
-  materialEstimate: number;
-  estRevenue: number;
-  estGrossProfit: number;
-  grossMarginPct: number;
-  actualRevenue?: number;
-  actualLaborCost?: number;
-  actualMaterialCost?: number;
-  actualAddOnCost?: number;
+  materialEstimate: number | null;
+  estRevenue: number | null;
+  estGrossProfit: number | null;
+  grossMarginPct: number | null;
+  actualRevenue?: number | null;
+  actualLaborCost?: number | null;
+  actualMaterialCost?: number | null;
+  /** Net cost of material usage and returns recorded on this job. Present when material entries exist. */
+  trackedMaterialCost?: number;
+  actualAddOnCost?: number | null;
   notes: string;
   priorityLevel: PriorityLevel;
   riskLevel: RiskLevel;
@@ -738,6 +744,11 @@ export interface QuoteResponseInput {
   /** @minimum 1 */
   revision: number;
 }
+
+export type InvoiceLineItem = PublicInvoiceLineItem & {
+  productId?: string;
+  sku?: string;
+};
 
 export interface Invoice {
   id: string;
@@ -1296,6 +1307,53 @@ export interface GoogleSyncResult {
   message?: string | null;
 }
 
+export type EmailDeliveryStatusMode = typeof EmailDeliveryStatusMode[keyof typeof EmailDeliveryStatusMode];
+
+
+export const EmailDeliveryStatusMode = {
+  capture: 'capture',
+  allowlist: 'allowlist',
+  live: 'live',
+} as const;
+
+export type EmailDeliveryStatusResend = {
+  configured: boolean;
+};
+
+export type EmailDeliveryStatusOutlook = {
+  connected: boolean;
+  mailboxEmail: string | null;
+};
+
+export interface EmailDeliveryStatus {
+  mode: EmailDeliveryStatusMode;
+  resend: EmailDeliveryStatusResend;
+  outlook: EmailDeliveryStatusOutlook;
+}
+
+export type SmsDeliveryStatusMode = typeof SmsDeliveryStatusMode[keyof typeof SmsDeliveryStatusMode];
+
+
+export const SmsDeliveryStatusMode = {
+  capture: 'capture',
+  allowlist: 'allowlist',
+  live: 'live',
+} as const;
+
+export type SmsDeliveryStatusProvider = typeof SmsDeliveryStatusProvider[keyof typeof SmsDeliveryStatusProvider] | null;
+
+
+export const SmsDeliveryStatusProvider = {
+  signalwire: 'signalwire',
+  twilio: 'twilio',
+} as const;
+
+export interface SmsDeliveryStatus {
+  mode: SmsDeliveryStatusMode;
+  provider: SmsDeliveryStatusProvider;
+  serverSendAvailable: boolean;
+}
+
 export type CommunicationChannel = typeof CommunicationChannel[keyof typeof CommunicationChannel];
 
 
@@ -1316,11 +1374,21 @@ export type CommunicationStatus = typeof CommunicationStatus[keyof typeof Commun
 
 
 export const CommunicationStatus = {
+  captured: 'captured',
   queued: 'queued',
   sent: 'sent',
   delivered: 'delivered',
   failed: 'failed',
+  unknown: 'unknown',
   received: 'received',
+} as const;
+
+export type CommunicationEmailProvider = typeof CommunicationEmailProvider[keyof typeof CommunicationEmailProvider] | null;
+
+
+export const CommunicationEmailProvider = {
+  resend: 'resend',
+  outlook: 'outlook',
 } as const;
 
 export interface Communication {
@@ -1336,11 +1404,27 @@ export interface Communication {
   body: string;
   status: CommunicationStatus;
   providerMessageId?: string | null;
+  emailProvider?: CommunicationEmailProvider;
   errorMessage?: string | null;
   createdAt: string;
 }
 
+/**
+ * Sender selected for this message. Defaults to the company Resend sender.
+ */
+export type SendEmailRequestProvider = typeof SendEmailRequestProvider[keyof typeof SendEmailRequestProvider];
+
+
+export const SendEmailRequestProvider = {
+  resend: 'resend',
+  outlook: 'outlook',
+} as const;
+
 export interface SendEmailRequest {
+  /** Sender selected for this message. Defaults to the company Resend sender. */
+  provider?: SendEmailRequestProvider;
+  /** Reuse for retries of one immutable message. Required for external delivery. */
+  idempotencyKey?: string;
   to: string;
   subject: string;
   body: string;
@@ -1350,6 +1434,8 @@ export interface SendEmailRequest {
 }
 
 export interface SendSmsRequest {
+  /** Reuse for retries of one immutable message. Required for external delivery. */
+  idempotencyKey?: string;
   to: string;
   body: string;
   leadId?: string;
@@ -1670,6 +1756,188 @@ export interface WorkspaceBrand {
   address: string;
 }
 
+export type InvoiceAgingBucketBand = typeof InvoiceAgingBucketBand[keyof typeof InvoiceAgingBucketBand];
+
+
+export const InvoiceAgingBucketBand = {
+  current: 'current',
+  pastDue1To30: 'pastDue1To30',
+  pastDue31To60: 'pastDue31To60',
+  pastDue61To90: 'pastDue61To90',
+  pastDue91Plus: 'pastDue91Plus',
+  unknown: 'unknown',
+} as const;
+
+export interface InvoiceAgingBucket {
+  band: InvoiceAgingBucketBand;
+  invoiceCount: number;
+  balance: number;
+}
+
+export interface InventoryActivityWindow {
+  /** One of the 30, 60, or 90 day rolling windows. */
+  days: number;
+  movements: number;
+  receipts: number;
+  issued: number;
+  returns: number;
+  transfers: number;
+  binMoves: number;
+  adjustments: number;
+  other: number;
+}
+
+export type CompletionTimelinessCommitted = {
+  onTime: number;
+  late: number;
+};
+
+export type CompletionTimelinessEstimated = {
+  onTime: number;
+  late: number;
+};
+
+export interface CompletionTimeliness {
+  committed: CompletionTimelinessCommitted;
+  estimated: CompletionTimelinessEstimated;
+  unknown: number;
+}
+
+export type StockAuditMetricsWasteItem = {
+  productId: string;
+  sku: string;
+  productName: string;
+  unit: string;
+  entries: number;
+  quantity: number;
+};
+
+export type StockAuditMetricsWasteByJobItem = {
+  jobId: string | null;
+  jobNumber: string | null;
+  crewId: string | null;
+  crewName: string | null;
+  unit: string;
+  entries: number;
+  quantity: number;
+};
+
+export interface StockAuditMetrics {
+  checked: number;
+  matched: number;
+  waste: StockAuditMetricsWasteItem[];
+  wasteByJob: StockAuditMetricsWasteByJobItem[];
+}
+
+export type CompletedJobMaterialUsageRowsItem = {
+  productId: string;
+  sku: string;
+  productName: string;
+  unit: string;
+  approvedQuantity: number;
+  netIssuedQuantity: number;
+};
+
+export interface CompletedJobMaterialUsage {
+  comparableJobs: number;
+  unknownJobs: number;
+  rows: CompletedJobMaterialUsageRowsItem[];
+}
+
+export interface InstallationReadinessMetrics {
+  through: string;
+  ready: number;
+  materialsNeedAttention: number;
+  needsCrew: number;
+}
+
+export type OperationalMetricSourcesInvoicesItemBand = typeof OperationalMetricSourcesInvoicesItemBand[keyof typeof OperationalMetricSourcesInvoicesItemBand];
+
+
+export const OperationalMetricSourcesInvoicesItemBand = {
+  current: 'current',
+  pastDue1To30: 'pastDue1To30',
+  pastDue31To60: 'pastDue31To60',
+  pastDue61To90: 'pastDue61To90',
+  pastDue91Plus: 'pastDue91Plus',
+  unknown: 'unknown',
+} as const;
+
+export type OperationalMetricSourcesCompletionsItemBasis = typeof OperationalMetricSourcesCompletionsItemBasis[keyof typeof OperationalMetricSourcesCompletionsItemBasis];
+
+
+export const OperationalMetricSourcesCompletionsItemBasis = {
+  committed: 'committed',
+  estimated: 'estimated',
+  unknown: 'unknown',
+} as const;
+
+export type OperationalMetricSourcesCompletionsItemOutcome = typeof OperationalMetricSourcesCompletionsItemOutcome[keyof typeof OperationalMetricSourcesCompletionsItemOutcome];
+
+
+export const OperationalMetricSourcesCompletionsItemOutcome = {
+  onTime: 'onTime',
+  late: 'late',
+  unknown: 'unknown',
+} as const;
+
+export type OperationalMetricSourcesInstallationsItemStatus = typeof OperationalMetricSourcesInstallationsItemStatus[keyof typeof OperationalMetricSourcesInstallationsItemStatus];
+
+
+export const OperationalMetricSourcesInstallationsItemStatus = {
+  ready: 'ready',
+  materialsNeedAttention: 'materialsNeedAttention',
+  needsCrew: 'needsCrew',
+} as const;
+
+export type OperationalMetricSourcesInvoicesItem = {
+  invoiceId: string;
+  invoiceNumber: string;
+  customerName: string;
+  band: OperationalMetricSourcesInvoicesItemBand;
+  balance: number;
+  dueDate: string | null;
+};
+
+export type OperationalMetricSourcesCompletionsItem = {
+  jobId: string;
+  jobNumber: string;
+  customerName: string;
+  completedOn: string;
+  targetOn: string | null;
+  basis: OperationalMetricSourcesCompletionsItemBasis;
+  outcome: OperationalMetricSourcesCompletionsItemOutcome;
+};
+
+export type OperationalMetricSourcesInstallationsItem = {
+  jobId: string;
+  jobNumber: string;
+  customerName: string;
+  scheduledOn: string | null;
+  status: OperationalMetricSourcesInstallationsItemStatus;
+  issues: string[];
+};
+
+export type OperationalMetricSourcesPostedCountsItem = {
+  id: string;
+  sku: string;
+  productName: string;
+  unit: string;
+  warehouseId: string;
+  warehouseName: string;
+  binCode: string | null;
+  postedAt: string | null;
+  bookedQuantity: number;
+  countedQuantity: number;
+};
+
+export interface OperationalMetricSources {
+  invoices: OperationalMetricSourcesInvoicesItem[];
+  completions: OperationalMetricSourcesCompletionsItem[];
+  installations: OperationalMetricSourcesInstallationsItem[];
+  postedCounts: OperationalMetricSourcesPostedCountsItem[];
+}
+
 export interface OperationalMetrics {
   from: string;
   to: string;
@@ -1679,6 +1947,15 @@ export interface OperationalMetrics {
   completedRevenue: number;
   invoicedRevenue: number;
   outstanding: number;
+  /** Business date used for current aging and rolling inventory activity. */
+  asOfDate: string;
+  invoiceAging: InvoiceAgingBucket[];
+  inventoryActivity: InventoryActivityWindow[];
+  completionTimeliness: CompletionTimeliness;
+  stockAudit: StockAuditMetrics;
+  materialUsageReport: CompletedJobMaterialUsage;
+  installationReadiness: InstallationReadinessMetrics;
+  sourceRecords?: OperationalMetricSources;
   capacityHours: number | null;
   plannedLaborHours: number;
   actualLaborHours: number;
@@ -1691,6 +1968,43 @@ export interface OperationalMetrics {
   unassignedLaborEntries: number;
   sourceJobIds: string[];
   definition: string;
+}
+
+export interface CompletionCommitment {
+  date: string | null;
+  recordedAt: string | null;
+  revision: number;
+}
+
+export type StagnantInventoryReportRecordsItem = {
+  productId: string;
+  sku: string;
+  productName: string;
+  unit: string;
+  active: boolean;
+  warehouseId: string | null;
+  warehouseName: string | null;
+  onHand: number;
+  inactiveDays: number;
+  lastMovedOn: string;
+  receiptValue: number;
+  estimatedValue: number;
+  incompleteValue: boolean;
+};
+
+export type StagnantInventoryReportWindowsItem = {
+  days: number;
+  locations: number;
+  receiptValue: number;
+  estimatedValue: number;
+  unvaluedLocations: number;
+};
+
+export interface StagnantInventoryReport {
+  asOfDate: string;
+  unknownMovementLocations: number;
+  records?: StagnantInventoryReportRecordsItem[];
+  windows: StagnantInventoryReportWindowsItem[];
 }
 
 export interface DraftConversion {
@@ -1936,6 +2250,13 @@ export type TransitionJobBody = {
   targetStage: JobStatus;
   overrideReason?: string;
   completionChecklist?: TransitionJobBodyCompletionChecklist;
+};
+
+export type UpdateCompletionCommitmentBody = {
+  /** Agreed completion day in YYYY-MM-DD format. Null clears the commitment before completion. */
+  date: string | null;
+  /** @minimum 1 */
+  revision: number;
 };
 
 export type GetOperationalMetricsParams = {

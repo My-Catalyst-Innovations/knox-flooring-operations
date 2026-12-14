@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Link } from "wouter";
+import { ProductBinSelect, useWarehouseBins } from "@/components/inventory/WarehouseBinSelect";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,10 +20,17 @@ import {
   useOperation,
   useRefreshOperations,
   currency,
+  quantity,
 } from "@/lib/operations";
+import {
+  inventoryRoles,
+  type Warehouse,
+  type WarehouseStockSummary,
+} from "@/lib/warehouse-inventory";
 import type { JobEntryContext } from "@workspace/api-client-react";
 import { formatStageDate } from "@/lib/stages";
 import type { Job, Product, LaborEntry, MaterialUsage } from "@/lib/types";
+import { JobAccounting } from "./JobAccounting";
 
 const today = () => new Date().toLocaleDateString("en-CA");
 const blankLabor = () => ({
@@ -34,6 +42,8 @@ const blankLabor = () => ({
 });
 const blankUsage = () => ({
   productId: "",
+  warehouseId: "",
+  binId: "",
   material: "",
   quantity: "",
   cost: "",
@@ -69,10 +79,19 @@ export function JobActuals({
     "operations",
     "sales",
   ]);
+  const warehouseQuery = useOperation<Warehouse[]>(
+    "/inventory/warehouses",
+    inventoryRoles,
+  );
+  const bins = useWarehouseBins();
+  const stockQuery = useOperation<WarehouseStockSummary[]>(
+    "/inventory/summary",
+    inventoryRoles,
+  );
   const entries = laborQuery.data ?? [];
   const usage = usageQuery.data ?? [];
   const products = productsQuery.data ?? [];
-  const canEditEstimates = user?.role !== "installer";
+  const canEditEstimates = user?.role !== "installer" && !job.migrationCutover;
   const canUseStock = user?.role === "owner" || user?.role === "operations";
   const [dialog, setDialog] = useState<"labor" | "usage" | "estimate" | null>(
     null,
@@ -88,6 +107,11 @@ export function JobActuals({
   const consumptionKey = useRef({ payload: "", key: "" });
   const selectedProduct = products.find((p) => p.id === material.productId);
   const usesStock = selectedProduct?.inventoryType === "Inventory";
+  const locations = stockQuery.isError
+    ? undefined
+    : stockQuery.data?.find(
+        (summary) => summary.productId === selectedProduct?.id,
+      )?.locations;
   const totalHours = entries.reduce((sum, entry) => sum + entry.hours, 0);
   const totalCost = usage.reduce((sum, entry) => sum + entry.cost, 0);
   const callbackName = (id?: string | null) =>
@@ -167,8 +191,17 @@ export function JobActuals({
             throw new Error(
               "An owner or operations teammate must consume stocked products.",
             );
+          if (warehouseQuery.isLoading || warehouseQuery.isError) {
+            throw new Error(
+              "Warehouse locations could not load. Try again before recording stock.",
+            );
+          }
+          if (material.warehouseId && (bins.isLoading || bins.isError))
+            throw new Error("Warehouse bins could not load. Try again before recording stock.");
           const data = {
             productId: material.productId,
+            warehouseId: material.warehouseId || null,
+            ...(material.warehouseId ? { binId: material.binId || null } : {}),
             jobId: job.id,
             callbackId: material.callbackId || undefined,
             kind: "consume",
@@ -261,9 +294,9 @@ export function JobActuals({
               {usageQuery.error ? "Unavailable" : currency(totalCost)}{" "}
               <span className="text-sm font-normal text-muted-foreground">
                 /{" "}
-                {job.materialEstimate > 0
+                {job.materialEstimate !== null && job.materialEstimate > 0
                   ? currency(job.materialEstimate) + " estimated"
-                  : "estimate not set"}
+                  : job.migrationCutover ? "full-job forecast reviewed separately" : "estimate not set"}
               </span>
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -371,8 +404,9 @@ export function JobActuals({
                   <div className="min-w-0">
                     <p className="font-medium">{entry.material}</p>
                     <p className="text-sm text-muted-foreground">
-                      {entry.quantity} units · {currency(entry.cost)} total
-                      {entry.movementId ? " · Stock recorded" : ""}
+                      {entry.movementId && entry.quantity < 0
+                        ? `${Math.abs(entry.quantity)} returned · ${currency(entry.cost)} material credit`
+                        : `${entry.quantity} units · ${currency(entry.cost)} total${entry.movementId ? " · Stock issued" : ""}`}
                     </p>
                     {entry.callbackId && (
                       <p className="text-sm text-muted-foreground">
@@ -530,6 +564,8 @@ export function JobActuals({
                       setMaterial({
                         ...material,
                         productId: e.target.value,
+                        warehouseId: "",
+                        binId: "",
                         material: product?.name ?? "",
                         cost: product
                           ? String(
@@ -558,6 +594,39 @@ export function JobActuals({
                   )}
                 </div>
               )}
+              {usesStock && canUseStock && (
+                <div className="space-y-2">
+                  <Label htmlFor="usage-warehouse">Issue from warehouse</Label>
+                  <select
+                    id="usage-warehouse"
+                    className={selectClass}
+                    disabled={
+                      warehouseQuery.isLoading || warehouseQuery.isError
+                    }
+                    value={material.warehouseId}
+                    onChange={(event) =>
+                      setMaterial({
+                        ...material,
+                        warehouseId: event.target.value,
+                        binId: "",
+                      })
+                    }
+                  >
+                    <option value="">Unassigned</option>
+                    {warehouseQuery.data?.map((warehouse) => (
+                      <option key={warehouse.id} value={warehouse.id}>
+                        {warehouse.name}
+                        {locations &&
+                          ` · ${quantity(locations.find((location) => location.warehouseId === warehouse.id)?.available ?? 0)} available`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {usesStock && canUseStock && material.warehouseId && (
+                <ProductBinSelect label="Issue from bin" productId={material.productId} warehouseId={material.warehouseId} bins={bins.data ?? []} value={material.binId} onChange={(binId) => setMaterial({ ...material, binId })} disabled={busy || bins.isLoading || bins.isError} />
+              )}
+              {usesStock && material.warehouseId && bins.isError && <p role="alert" className="text-sm text-destructive">Could not load warehouse bins. <button type="button" className="underline" onClick={() => void bins.refetch()}>Retry</button></p>}
               {!selectedProduct && (
                 <div className="space-y-2">
                   <Label htmlFor="usage-name">Material</Label>
@@ -697,7 +766,7 @@ export function JobActuals({
                   min="0"
                   step="0.01"
                   required
-                  value={estimate.materialEstimate}
+                  value={estimate.materialEstimate ?? ""}
                   onChange={(e) =>
                     setEstimate({
                       ...estimate,
@@ -715,6 +784,7 @@ export function JobActuals({
           )}
         </DialogContent>
       </Dialog>
+      <JobAccounting jobId={job.id} />
     </div>
   );
 }

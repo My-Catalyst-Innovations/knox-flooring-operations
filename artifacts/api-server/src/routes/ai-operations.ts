@@ -1,11 +1,12 @@
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { Router, type IRouter } from "express";
 import { aiRequestAuditsTable, db, invoicesTable, jobsTable, leadsTable, materialsTable, proposalsTable, tasksTable } from "@workspace/db";
 import { requireRole } from "../middlewares/auth";
-import { createStructuredResponse, getOpenAIModel, getOpenAIUsageToday, hasOpenAI } from "../lib/openai";
+import { createStructuredResponse, InvalidStructuredResponseError, getOpenAIModel, getOpenAIUsageToday, hasOpenAI } from "../lib/openai";
 
 const router: IRouter = Router();
-const PROMPT_VERSION = "knox-operations-brief-2026.1";
+const PROMPT_VERSION = "knox-operations-brief-privacy-2026.2";
 
 type Priority = {
   id: string;
@@ -40,17 +41,36 @@ const briefingSchema = {
   },
 };
 
+const briefingOutput = z.object({
+  executiveSummary: z.string().trim().min(1),
+  priorityIds: z.array(z.string().trim().min(1)),
+  handoffs: z.array(z.string().trim().min(1)),
+  opportunities: z.array(z.string().trim().min(1)),
+  risks: z.array(z.string().trim().min(1)),
+  confidence: z.enum(["low", "medium", "high"]),
+}).strict();
+
 const urgencyWeight = { critical: 0, high: 1, normal: 2 } as const;
+
+async function authorizedRows<T>(allowed: boolean, read: () => PromiseLike<T[]>): Promise<T[]> {
+  return allowed ? read() : [];
+}
 
 router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"), async (req, res) => {
   const started = Date.now();
+  // Authorize sources before reading them: hiding finance cards afterward does
+  // not protect either the API response or the provider's input.
+  const role = req.auth!.role;
+  const ownerAccess = role === "owner";
+  const salesAccess = ownerAccess || role === "sales";
+  const operationsAccess = ownerAccess || role === "operations";
   const [leads, jobs, invoices, tasks, materials, proposals] = await Promise.all([
-    db.select().from(leadsTable),
-    db.select().from(jobsTable),
-    db.select().from(invoicesTable),
-    db.select().from(tasksTable),
-    db.select().from(materialsTable),
-    db.select().from(proposalsTable),
+    authorizedRows(salesAccess, () => db.select({ id: leadsTable.id, stage: leadsTable.stage, followUpDate: leadsTable.followUpDate, city: leadsTable.city, flooringInterest: leadsTable.flooringInterest, estimatedValue: leadsTable.estimatedValue }).from(leadsTable)),
+    db.select({ id: jobsTable.id, jobNumber: jobsTable.jobNumber, status: jobsTable.status, riskLevel: jobsTable.riskLevel, materialStatus: jobsTable.materialStatus, flooringType: jobsTable.flooringType }).from(jobsTable),
+    authorizedRows(ownerAccess, () => db.select({ id: invoicesTable.id, invoiceNumber: invoicesTable.invoiceNumber, status: invoicesTable.status, balanceAmount: invoicesTable.balanceAmount, dueDate: invoicesTable.dueDate }).from(invoicesTable)),
+    db.select({ id: tasksTable.id, title: tasksTable.title, status: tasksTable.status, endAt: tasksTable.endAt }).from(tasksTable),
+    authorizedRows(operationsAccess, () => db.select({ id: materialsTable.id, jobNumber: materialsTable.jobNumber, damaged: materialsTable.damaged, missingItems: materialsTable.missingItems, received: materialsTable.received, expectedDeliveryDate: materialsTable.expectedDeliveryDate }).from(materialsTable)),
+    authorizedRows(salesAccess, () => db.select({ status: proposalsTable.status }).from(proposalsTable)),
   ]);
   const now = new Date();
   const today = now.toISOString().slice(0, 10);
@@ -122,19 +142,29 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
   }
   const orderedCandidates = priorities.sort((a, b) => urgencyWeight[a.urgency] - urgencyWeight[b.urgency]).slice(0, 12);
   const metrics = {
-    openLeads: leads.filter((lead) => !["Won", "Lost"].includes(lead.stage)).length,
+    ...(salesAccess ? { openLeads: leads.filter((lead) => !["Won", "Lost"].includes(lead.stage)).length } : {}),
     activeJobs: jobs.filter((job) => !["Completed", "Paid", "Cancelled"].includes(job.status)).length,
-    openInvoiceBalance: Math.round(invoices.reduce((sum, invoice) => sum + (nonCollectibleStatuses.has(invoice.status) ? 0 : Math.max(0, invoice.balanceAmount)), 0)),
-    overdueInvoices: invoices.filter((invoice) => !nonCollectibleStatuses.has(invoice.status) && invoice.balanceAmount > 0 && (invoice.status === "Overdue" || Boolean(invoice.dueDate && invoice.dueDate < today))).length,
-    materialExceptions: materials.filter((material) => material.damaged || Boolean(material.missingItems) || (!material.received && Boolean(material.expectedDeliveryDate && material.expectedDeliveryDate <= today))).length,
-    proposalsAwaitingDecision: proposals.filter((proposal) => ["Sent", "Viewed"].includes(proposal.status)).length,
+    ...(ownerAccess ? {
+      openInvoiceBalance: Math.round(invoices.reduce((sum, invoice) => sum + (nonCollectibleStatuses.has(invoice.status) ? 0 : Math.max(0, invoice.balanceAmount)), 0)),
+      overdueInvoices: invoices.filter((invoice) => !nonCollectibleStatuses.has(invoice.status) && invoice.balanceAmount > 0 && (invoice.status === "Overdue" || Boolean(invoice.dueDate && invoice.dueDate < today))).length,
+    } : {}),
+    ...(operationsAccess ? { materialExceptions: materials.filter((material) => material.damaged || Boolean(material.missingItems) || (!material.received && Boolean(material.expectedDeliveryDate && material.expectedDeliveryDate <= today))).length } : {}),
+    ...(salesAccess ? { proposalsAwaitingDecision: proposals.filter((proposal) => ["Sent", "Viewed"].includes(proposal.status)).length } : {}),
   };
   const fallback: BriefingAI = {
-    executiveSummary: `${metrics.openLeads} open leads, ${metrics.activeJobs} active jobs, and $${metrics.openInvoiceBalance.toLocaleString()} in open invoicing require a coordinated sales, operations, and finance rhythm.`,
+    executiveSummary: ownerAccess
+      ? `${metrics.openLeads} open leads, ${metrics.activeJobs} active jobs, and $${metrics.openInvoiceBalance!.toLocaleString()} in open invoicing require a coordinated sales, operations, and finance rhythm.`
+      : salesAccess
+        ? `${metrics.openLeads} open leads and ${metrics.proposalsAwaitingDecision} proposals awaiting a decision need clear sales follow-ups and operational handoffs.`
+        : `${metrics.activeJobs} active jobs and ${metrics.materialExceptions} material exceptions need coordinated scheduling and installation follow-through.`,
     priorityIds: orderedCandidates.map((item) => item.id),
-    handoffs: ["Sales should confirm accepted scope before Operations reserves labor.", "Operations should confirm material readiness before customer schedule commitments.", "Finance should follow payment status back into the job record so margin and closeout stay accurate."],
-    opportunities: metrics.proposalsAwaitingDecision ? [`${metrics.proposalsAwaitingDecision} proposals are awaiting a customer decision and are the fastest near-term revenue opportunity.`] : ["Focus sales effort on measured and quoted opportunities with clear next steps."],
-    risks: metrics.materialExceptions ? [`${metrics.materialExceptions} material exceptions may affect committed install dates.`] : ["No material exception is currently blocking the top-priority schedule."],
+    handoffs: ["Sales should confirm accepted scope before Operations reserves labor.", "Operations should confirm material readiness before customer schedule commitments.", ...(ownerAccess ? ["Finance should follow payment status back into the job record so margin and closeout stay accurate."] : [])],
+    opportunities: salesAccess
+      ? metrics.proposalsAwaitingDecision ? [`${metrics.proposalsAwaitingDecision} proposals are awaiting a customer decision and are the fastest near-term revenue opportunity.`] : ["Focus sales effort on measured and quoted opportunities with clear next steps."]
+      : ["Resolve material and schedule blockers before the next installation."],
+    risks: operationsAccess
+      ? metrics.materialExceptions ? [`${metrics.materialExceptions} material exceptions may affect committed install dates.`] : ["No material exception is currently blocking the top-priority schedule."]
+      : ["Review saved job handoffs before confirming installation dates."],
     confidence: "high",
   };
 
@@ -148,11 +178,17 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
   if (hasOpenAI() && budget && budget.remaining > 0) {
     try {
       const ai = await createStructuredResponse<BriefingAI>({
+        parse: value => {
+          const parsed = briefingOutput.parse(value);
+          const allowedIds = new Set(orderedCandidates.map(item => item.id));
+          if (parsed.priorityIds.some(id => !allowedIds.has(id))) throw new Error("Ungrounded priority ID");
+          return parsed;
+        },
         schemaName: "knox_operations_brief",
         schema: briefingSchema,
-        instructions: "You are the Knoxville Flooring operations chief of staff. Prioritize only the supplied candidate IDs. Do not invent customers, amounts, dates, jobs, or actions. Connect handoffs across Sales, Operations, and Finance. Keep the executive summary and recommendations concise and operational. Return each supplied priority ID at most once.",
-        input: { metrics, candidates: orderedCandidates.map(({ id, function: area, urgency, title, reason, nextAction }) => ({ id, area, urgency, title, reason, nextAction })) },
-        promptCacheKey: PROMPT_VERSION,
+        instructions: "You are the Knoxville Flooring operations chief of staff. Prioritize only the supplied candidate IDs. Do not invent customers, amounts, dates, jobs, or actions. Use only the role-authorized metrics and candidates provided; omitted metrics are restricted, not zero. Connect only the supplied operational handoffs. Keep the executive summary and recommendations concise and operational. Return each supplied priority ID at most once.",
+        input: { role, metrics, candidates: orderedCandidates.map(({ id, function: area, urgency, title, reason, nextAction }) => ({ id, area, urgency, title, reason, nextAction })) },
+        promptCacheKey: `${PROMPT_VERSION}:${role}`,
         safetyIdentifier: req.auth!.userId,
         maxOutputTokens: 1200,
       });
@@ -162,17 +198,25 @@ router.post("/ai/operations-brief", requireRole("owner", "sales", "operations"),
       outputTokens = ai.usage.outputTokens;
       mode = "live";
     } catch (error) {
-      fallbackReason = error instanceof Error ? error.message : "AI unavailable";
+      if (error instanceof InvalidStructuredResponseError) {
+        inputTokens = error.usage.inputTokens; outputTokens = error.usage.outputTokens; model = error.model;
+      }
+      // Provider errors can quote request content. Return a readable reason,
+      // not an untrusted provider diagnostic from a different access context.
+      fallbackReason = error instanceof InvalidStructuredResponseError ? error.message : "OpenAI could not complete this request. This briefing is calculated from saved system records.";
     }
   } else if (hasOpenAI()) {
     fallbackReason = `Daily OpenAI request limit reached (${budget?.limit ?? 100})`;
+  } else {
+    fallbackReason = "OpenAI is not configured for this workspace. This briefing is calculated from saved system records.";
   }
   const byId = new Map(orderedCandidates.map((item) => [item.id, item]));
   const selectedIds = [...new Set(analysis.priorityIds)].filter((id) => byId.has(id));
   const remainingIds = orderedCandidates.map((item) => item.id).filter((id) => !selectedIds.includes(id));
   const resultPriorities = [...selectedIds, ...remainingIds].slice(0, 8).map((id) => byId.get(id)!);
   await db.insert(aiRequestAuditsTable).values({ id: randomUUID(), userId: req.auth!.userId, model, promptVersion: PROMPT_VERSION, status: mode === "live" ? "success" : "fallback", latencyMs: Date.now() - started, inputTokens, outputTokens, estimatedCostMicros: 0, createdAt: new Date().toISOString() });
-  res.json({ ...analysis, priorityIds: undefined, priorities: resultPriorities, metrics, mode, model: mode === "live" ? model : null, promptVersion: PROMPT_VERSION, fallbackReason, generatedAt: new Date().toISOString() });
+  // Do not spread arbitrary provider fields into an authenticated response.
+  res.json({ executiveSummary: analysis.executiveSummary, handoffs: analysis.handoffs, opportunities: analysis.opportunities, risks: analysis.risks, confidence: analysis.confidence, accessRole: role, priorities: resultPriorities, metrics, mode, model: mode === "live" ? model : null, promptVersion: PROMPT_VERSION, fallbackReason, generatedAt: new Date().toISOString() });
 });
 
 export default router;

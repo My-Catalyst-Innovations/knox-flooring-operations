@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLocation, useSearch } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
+import { useAuth } from "@/contexts/auth";
+import { leadMeasurementHref, loadMeasurementEstimate } from "@/lib/measurement-estimate";
 import {
   calculateEstimate,
   policyFromSettings,
@@ -67,6 +69,7 @@ function productInput(p: Product): EstimateProductInput {
 }
 type Guidance = {
   mode: string;
+  fallbackReason?: string;
   scopeOfWork: string;
   wasteFactor: number;
   risks: string[];
@@ -76,12 +79,16 @@ type Guidance = {
 };
 
 export default function Estimator() {
+  const { user } = useAuth();
+  const permitted = user?.role === "owner" || user?.role === "sales";
   const { settings, products, queryState } = useStore();
   const [, navigate] = useLocation();
   const search = useSearch();
   const requestedId = new URLSearchParams(search).get("draft");
   const createRequested = new URLSearchParams(search).get("create") === "1" && !requestedId;
-  const context = useCreateContext(search, createRequested);
+  const measurementId = createRequested ? new URLSearchParams(search).get("measurementId") : null;
+  const measurementLeadId = new URLSearchParams(search).get("leadId");
+  const context = useCreateContext(search, createRequested && permitted);
   const initialFlooring = context.flooringType ?? FLOORING[0];
   const policy = useMemo(() => policyFromSettings(settings), [settings]);
   const initial = useMemo<EstimateInput>(
@@ -105,10 +112,11 @@ export default function Estimator() {
   const editor = useEstimateDraft(
     requestedId,
     initial,
-    queryState.settings.isSuccess && (!createRequested || !context.loading),
-    createRequested ? new URLSearchParams(search).get("new") : null,
+    permitted && queryState.settings.isSuccess && (!createRequested || !context.loading),
+    createRequested ? measurementId ? `measurement:${JSON.stringify([new URLSearchParams(search).get("new") ?? "", measurementLeadId, measurementId])}` : new URLSearchParams(search).get("new") : null,
+    measurementId ? value => loadMeasurementEstimate(value, measurementLeadId, measurementId, user?.role) : undefined,
   );
-  useUnsavedChanges(!editor.loading && editor.status !== "Saved");
+  useUnsavedChanges(permitted && !editor.loading && !editor.initializationError && editor.status !== "Saved");
   const { inputs, update } = editor;
   useEffect(() => {
     if (
@@ -229,6 +237,7 @@ export default function Estimator() {
       setAiBusy(false);
     }
   };
+  if (!permitted) return <p role="alert" className="p-6">Estimates are available to owners and sales staff.</p>;
   if (queryState.settings.isError || queryState.products.isError)
     return (
       <div role="alert" className="rounded-xl border p-6">
@@ -238,6 +247,16 @@ export default function Estimator() {
         </Button>
       </div>
     );
+  if (editor.initializationError)
+    return <section aria-labelledby="measurement-opening-error" className="space-y-4 p-6">
+      <h1 id="measurement-opening-error" className="text-xl font-semibold">Review the saved measurement</h1>
+      <p role="alert">{editor.initializationError}</p>
+      <p>No new estimate has been saved. Recorded length and width are required; products and prices are selected separately.</p>
+      <div className="flex flex-wrap gap-3">
+        <Button onClick={editor.retryInitialization}>Retry measurement</Button>
+        {measurementLeadId && measurementId && <Button variant="outline" asChild><Link href={leadMeasurementHref(measurementLeadId, measurementId)}>Open and edit this measurement</Link></Button>}
+      </div>
+    </section>;
   if (editor.loading)
     return (
       <div role="status" className="flex items-center gap-3 p-8">
@@ -288,7 +307,16 @@ export default function Estimator() {
           </Button>
         </div>
       </header>
+      {editor.copyNotice && <p role="status" className="rounded-xl border p-4 text-sm">{editor.copyNotice}</p>}
+      {inputs.measurementSource && <p className="rounded-xl border p-4 text-sm">
+        Rooms loaded from <Link className="underline" href={leadMeasurementHref(inputs.measurementSource.leadId, inputs.measurementSource.id)}>{inputs.measurementSource.label}</Link>.
+        {" "}This estimate keeps an editable snapshot; later measurement changes will not replace your work.
+      </p>}
+      {createRequested && context.leadId && !inputs.measurementSource && !editor.draft && <p className="rounded-xl border p-4 text-sm">
+        Have saved measurements? <Link className="underline" href={`/leads/${encodeURIComponent(context.leadId)}?tab=project&detail=Measurements`}>Open this lead's measurements</Link> and choose Create estimate from this measurement to reuse its rooms.
+      </p>}
       {(error || editor.error) && (
+
         <div
           role="alert"
           className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900"
@@ -971,6 +999,7 @@ export default function Estimator() {
                       ? "AI-assisted review"
                       : "Rule-based fallback"}
                   </span>
+                  {guidance.fallbackReason && <p role="status" className="text-sm text-amber-800">{guidance.fallbackReason}</p>}
                   <p>{guidance.scopeOfWork}</p>
                   <ul className="list-disc space-y-1 pl-4">
                     {[...guidance.risks, ...guidance.missingInformation].map(

@@ -363,7 +363,7 @@ export function useStore() {
       | "paidAt"
       | "createdAt"
       | "updatedAt"
-    >,
+    > & { requestKey?: string; expectedCutoverRevision?: number },
   ): Promise<Invoice> => {
     const created = await createInvoiceMutation.mutateAsync({
       data: data as InvoiceInput,
@@ -374,7 +374,7 @@ export function useStore() {
 
   const updateInvoice = async (
     id: string,
-    updates: Partial<Invoice>,
+    updates: Partial<Invoice> & { expectedCutoverRevision?: number; expectedInvoiceFingerprint?: string },
   ): Promise<void> => {
     await updateInvoiceMutation.mutateAsync({
       id,
@@ -696,7 +696,8 @@ export function useGoogleCalendar() {
 
 type CommunicationsFilter =
   | { leadId: string; customerKey?: undefined }
-  | { customerKey: string; leadId?: undefined };
+  | { customerKey: string; leadId?: undefined }
+  | { leadId?: undefined; customerKey?: undefined };
 
 export function useCommunications(filter: CommunicationsFilter) {
   const queryClient = useQueryClient();
@@ -727,6 +728,8 @@ export function useCommunications(filter: CommunicationsFilter) {
     subject: string;
     body: string;
     customerName?: string;
+    idempotencyKey?: string;
+    provider?: "resend" | "outlook";
   }): Promise<Communication> => {
     const created = await sendEmailMutation.mutateAsync({
       data: { ...input, ...params },
@@ -739,6 +742,7 @@ export function useCommunications(filter: CommunicationsFilter) {
     to: string;
     body: string;
     customerName?: string;
+    idempotencyKey?: string;
   }): Promise<Communication> => {
     const created = await sendSmsMutation.mutateAsync({
       data: { ...input, ...params },
