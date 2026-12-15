@@ -7,9 +7,17 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
-const migrationSha256 = 'd126f03c0b5f04c5669aa5b5b285e960a04d9b030c6cfe07639077cf2c013850';
+// Exact LF bytes in Git and the independently verified Linux recovery artifact.
+const migrationSha256 = 'e6cb7adaf9d6af17855544750fe075e099065b3b93b89b693fb79ea09ac933a9';
 const sha = value => createHash('sha256').update(value).digest('hex');
 const targetPattern = /^scope_repair_[a-f0-9]{32}$/;
+export function assertMigrationSource(bytes) {
+  if(sha(bytes)!==migrationSha256)throw Error('SCOPE_CI_MIGRATION_SOURCE_PIN');
+}
+export function safeDiagnosticCode(error) {
+  const message=error?.message;
+  return typeof message==='string'&&/^(SCOPE_CI_(MIGRATION_SOURCE_PIN|CREATE_OWNED_DATABASE|MIGRATE_FRESH_DATABASE|BUNDLE_INSTALLED_FIXTURE|VERIFY_AND_DROP_OWNED_DATABASE)|SCOPE_NATIVE_WORKFLOW_FAILED)$/.test(message)?message:'SCOPE_CI_PREPARATION_FAILED';
+}
 export function validateConfiguration(env, platform = process.platform) {
   assert.equal(platform, 'linux', 'CI wrapper is Linux only; use the managed D test owner on Windows');
   assert.equal(env.CI, 'true'); assert.equal(env.GITHUB_ACTIONS, 'true');
@@ -57,7 +65,7 @@ export async function runScopeNativeCI(env = process.env) {
   const dbRequire=createRequire(path.join(root,'lib/db/package.json'));
   const {Client}=dbRequire('pg'), esbuild=require('esbuild');
   const migrationFile=path.join(root,'lib/db/scripts/migration-runner.mjs');
-  assert.equal(sha(fs.readFileSync(migrationFile)),migrationSha256,'Pure migration runner changed; review its pin');
+  assertMigrationSource(fs.readFileSync(migrationFile));
   const stat=fs.lstatSync(config.temporaryRoot);assert.ok(stat.isDirectory()&&!stat.isSymbolicLink());
   assert.equal(fs.realpathSync(config.temporaryRoot),config.temporaryRoot);
   const scratch=fs.mkdtempSync(path.join(config.temporaryRoot,'scope-revision-native-'));
@@ -112,5 +120,5 @@ export async function runScopeNativeCI(env = process.env) {
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   assert.deepEqual(process.argv.slice(2),['--execute']);
-  runScopeNativeCI().catch(()=>{console.error('SCOPE_NATIVE_CI_HELD: inspect retained synthetic diagnostics');process.exitCode=1;});
+  runScopeNativeCI().catch(error=>{console.error('SCOPE_NATIVE_CI_HELD '+safeDiagnosticCode(error));process.exitCode=1;});
 }
