@@ -3928,8 +3928,8 @@
         }
       },
       "foreignKeys": {
-        "quickbooks_refund_reviews_source_id_quickbooks_settlement_sources_id_fk": {
-          "name": "quickbooks_refund_reviews_source_id_quickbooks_settlement_sources_id_fk",
+        "qbo_refund_review_source_fk": {
+          "name": "qbo_refund_review_source_fk",
           "tableFrom": "quickbooks_refund_reviews",
           "tableTo": "quickbooks_settlement_sources",
           "columnsFrom": [
@@ -3941,8 +3941,8 @@
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
-        "quickbooks_refund_reviews_source_version_id_quickbooks_settlement_versions_id_fk": {
-          "name": "quickbooks_refund_reviews_source_version_id_quickbooks_settlement_versions_id_fk",
+        "qbo_refund_review_version_fk": {
+          "name": "qbo_refund_review_version_fk",
           "tableFrom": "quickbooks_refund_reviews",
           "tableTo": "quickbooks_settlement_versions",
           "columnsFrom": [
@@ -4229,8 +4229,8 @@
         }
       },
       "foreignKeys": {
-        "quickbooks_settlement_versions_source_id_quickbooks_settlement_sources_id_fk": {
-          "name": "quickbooks_settlement_versions_source_id_quickbooks_settlement_sources_id_fk",
+        "qbo_settlement_version_source_fk": {
+          "name": "qbo_settlement_version_source_fk",
           "tableFrom": "quickbooks_settlement_versions",
           "tableTo": "quickbooks_settlement_sources",
           "columnsFrom": [

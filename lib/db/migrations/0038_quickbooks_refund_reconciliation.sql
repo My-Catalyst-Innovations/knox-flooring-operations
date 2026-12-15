@@ -53,10 +53,10 @@ CREATE TABLE "quickbooks_settlement_versions" (
 );
 --> statement-breakpoint
 ALTER TABLE "quickbooks_connections" ADD COLUMN "last_settlement_cdc_at" text;--> statement-breakpoint
-ALTER TABLE "quickbooks_refund_reviews" ADD CONSTRAINT "quickbooks_refund_reviews_source_id_quickbooks_settlement_sources_id_fk" FOREIGN KEY ("source_id") REFERENCES "public"."quickbooks_settlement_sources"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "quickbooks_refund_reviews" ADD CONSTRAINT "quickbooks_refund_reviews_source_version_id_quickbooks_settlement_versions_id_fk" FOREIGN KEY ("source_version_id") REFERENCES "public"."quickbooks_settlement_versions"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "quickbooks_refund_reviews" ADD CONSTRAINT "qbo_refund_review_source_fk" FOREIGN KEY ("source_id") REFERENCES "public"."quickbooks_settlement_sources"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "quickbooks_refund_reviews" ADD CONSTRAINT "qbo_refund_review_version_fk" FOREIGN KEY ("source_version_id") REFERENCES "public"."quickbooks_settlement_versions"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "quickbooks_refund_reviews" ADD CONSTRAINT "quickbooks_refund_reviews_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "public"."invoices"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "quickbooks_settlement_versions" ADD CONSTRAINT "quickbooks_settlement_versions_source_id_quickbooks_settlement_sources_id_fk" FOREIGN KEY ("source_id") REFERENCES "public"."quickbooks_settlement_sources"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "quickbooks_settlement_versions" ADD CONSTRAINT "qbo_settlement_version_source_fk" FOREIGN KEY ("source_id") REFERENCES "public"."quickbooks_settlement_sources"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "qbo_refund_review_request_unique" ON "quickbooks_refund_reviews" USING btree ("request_key");--> statement-breakpoint
 CREATE UNIQUE INDEX "qbo_refund_review_revision_unique" ON "quickbooks_refund_reviews" USING btree ("source_id","source_revision");--> statement-breakpoint
 CREATE INDEX "qbo_refund_review_invoice_idx" ON "quickbooks_refund_reviews" USING btree ("invoice_id");--> statement-breakpoint
