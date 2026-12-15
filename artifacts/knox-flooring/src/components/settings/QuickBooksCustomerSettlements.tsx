@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { clearRefundRecovery, isRefundUuid, loadRefundRecovery, storeRefundRecovery, type RefundPendingRequest } from "@/lib/quickbooks-refund-recovery";
 import { isDefinitiveInvoiceRejection } from "@/lib/active-job-import";
 
 const endpoint = "/api/quickbooks/customer-settlements";
@@ -26,8 +27,9 @@ export function QuickBooksCustomerSettlements({ realmId, environment }: { realmI
   const [invoiceSearch, setInvoiceSearch] = useState("");
   const [sourceType, setSourceType] = useState<"RefundReceipt" | "CreditMemo">("RefundReceipt"), [sourceId, setSourceId] = useState("");
   const [draft, setDraft] = useState(emptyDraft), [preview, setPreview] = useState<QuickBooksRefundReviewPreview>();
-  const [pending, setPending] = useState<{ sourceId: string; body: QuickBooksRefundReviewInput & { fingerprint: string } }>();
+  const [pending, setPending] = useState<RefundPendingRequest>();
   const [acknowledged, setAcknowledged] = useState(false), [busy, setBusy] = useState(false), [offset, setOffset] = useState(0), [error, setError] = useState(""), [feedback, setFeedback] = useState("");
+  const recoveryScope = { userId: user?.id ?? "", realmId, environment };
   const epoch = useRef(0), connectionIdentity = useRef(""), errorFocus = useRef<HTMLParagraphElement>(null), previewFocus = useRef<HTMLDivElement>(null);
   const currentScope = useRef({ realmId, environment, allowed }); currentScope.current = { realmId, environment, allowed };
   const active = (token: number) => token === epoch.current && currentScope.current.allowed;
@@ -48,7 +50,7 @@ export function QuickBooksCustomerSettlements({ realmId, environment }: { realmI
   }
   useEffect(() => {
     epoch.current++; connectionIdentity.current = ""; setList(undefined); setDetail(undefined); setHistory(undefined); setPreview(undefined); setPending(undefined); setDraft(emptyDraft()); setInvoiceSearch(""); setError(""); setFeedback(""); setOffset(0); setAcknowledged(false);
-    if (allowed) { const token = epoch.current; setBusy(true); void load(0, null).catch(failure => { if (active(token)) fail(failure instanceof Error ? failure.message : "The refund history could not be loaded."); }).finally(() => { if (active(token)) setBusy(false); }); }
+    if (allowed) { const token = epoch.current; let recovered: RefundPendingRequest | undefined; try { recovered = loadRefundRecovery(recoveryScope); if (recovered) { setPending(recovered); const digits = String(recovered.body.amountCents).padStart(3, "0"); setDraft({ invoiceId: recovered.body.invoiceId, amount: digits.slice(0, -2) + "." + digits.slice(-2), decision: recovered.body.decision, reason: recovered.body.reason }); setFeedback("An earlier refund request needs confirmation. Check the same saved request; no request was resubmitted automatically."); } } catch (failure) { fail(failure instanceof Error ? failure.message : "Recovery storage could not be read."); } setBusy(true); void load(0, recovered?.sourceId ?? null).catch(failure => { if (active(token)) fail(failure instanceof Error ? failure.message : "The refund history could not be loaded."); }).finally(() => { if (active(token)) setBusy(false); }); }
     return () => { epoch.current++; };
   }, [user?.id, allowed, realmId, environment]);
   function change(values: Partial<ReturnType<typeof emptyDraft>>) { setDraft(value => ({ ...value, ...values })); setPreview(undefined); setAcknowledged(false); setFeedback(""); setHistory(undefined); }
@@ -80,14 +82,14 @@ export function QuickBooksCustomerSettlements({ realmId, environment }: { realmI
   }
   async function save(checkExisting = false) {
     if (busy || !list?.connection?.connected || !detail || !checkExisting && (!preview || !acknowledged)) return;
-    const target = checkExisting ? pending : { sourceId: detail.id, body: { connectionId: preview!.connectionId, invoiceId: preview!.invoiceId, amountCents: preview!.amountCents, decision: preview!.decision, reason: preview!.reason, requestKey: preview!.requestKey, fingerprint: preview!.fingerprint } };
-    if (!target) return; const token = epoch.current; setPending(target); setBusy(true); setError(""); setFeedback("");
-    try { const receipt = await request<QuickBooksRefundReviewReceipt>(`${endpoint}/${target.sourceId}/reviews`, target.body);
-      if (receipt.sourceId !== target.sourceId || receipt.invoiceId !== target.body.invoiceId || receipt.amountCents !== target.body.amountCents || receipt.decision !== target.body.decision) throw Error("The saved review receipt could not be verified. Keep this exact request for recovery.");
-      if (!active(token)) return; setPending(undefined); setPreview(undefined); setAcknowledged(false);
+    const target = checkExisting ? pending : { sourceId: detail.id, sourceVersionId: preview!.sourceVersionId, body: { connectionId: preview!.connectionId, invoiceId: preview!.invoiceId, amountCents: preview!.amountCents, decision: preview!.decision, reason: preview!.reason, requestKey: preview!.requestKey, fingerprint: preview!.fingerprint } };
+    if (!target) return; const token = epoch.current; setBusy(true); setError(""); setFeedback("");
+    try { storeRefundRecovery(recoveryScope, target); setPending(target); const receipt = await request<QuickBooksRefundReviewReceipt>(`${endpoint}/${target.sourceId}/reviews`, target.body);
+      if (!isRefundUuid(receipt.id) || receipt.requestKey !== target.body.requestKey || receipt.reason !== target.body.reason || receipt.sourceVersionId !== target.sourceVersionId || receipt.sourceId !== target.sourceId || receipt.invoiceId !== target.body.invoiceId || receipt.amountCents !== target.body.amountCents || receipt.decision !== target.body.decision) throw Error("The saved review receipt could not be verified. Keep this exact request for recovery.");
+      if (!active(token)) return; clearRefundRecovery(recoveryScope); setPending(undefined); setPreview(undefined); setAcknowledged(false);
       const message = receipt.currentlyEffective ? "Saved local refund review. The amount due still comes from the QuickBooks invoice." : "The original review was recovered. Its source or decision has since changed; review the current history before another decision.";
       setFeedback(message); await load(offset, target.sourceId);
-    } catch (failure) { if (active(token)) { if (isDefinitiveInvoiceRejection(failure)) { setPending(undefined); setPreview(undefined); setAcknowledged(false); } fail(failure instanceof Error ? failure.message : "The save result is uncertain. Keep the exact request and check its saved result."); } }
+    } catch (failure) { if (active(token)) { let message = failure instanceof Error ? failure.message : "The save result is uncertain. Keep the exact request and check its saved result."; if (isDefinitiveInvoiceRejection(failure)) { try { clearRefundRecovery(recoveryScope); setPending(undefined); setPreview(undefined); setAcknowledged(false); } catch { message = "The save was rejected, but browser recovery could not be cleared. Keep this exact request and review saved history."; } } fail(message); } }
     finally { if (active(token)) setBusy(false); }
   }
   async function readHistory() { if (!draft.invoiceId || busy || pending) return; const token = epoch.current; setBusy(true); setError(""); try { const value = await request<InvoiceSettlementHistory>(`/api/invoices/${draft.invoiceId}/settlement-history`); if (value.invoiceId !== draft.invoiceId) throw Error("A different invoice history was returned."); if (active(token)) setHistory(value); } catch (failure) { if (active(token)) fail(failure instanceof Error ? failure.message : "Could not read the invoice history."); } finally { if (active(token)) setBusy(false); } }

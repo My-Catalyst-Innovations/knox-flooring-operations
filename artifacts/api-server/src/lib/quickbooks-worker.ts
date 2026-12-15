@@ -510,7 +510,7 @@ export async function importInvoice(quickbooksId: string, connection: ConnectedC
   let warning: string | null = context.deleted ? invoiceDeletedWarning : linked?.reversal ? invoiceReversalWarning : null;
   if (remote && !/^\d{1,30}$/.test(String(remote.SyncToken ?? ""))) warning = invoiceAllocationWarning;
   let evidence: ReturnType<typeof quickBooksSettlementEvidence> | undefined;
-  let currencyBasis: "explicit_transaction_currencies" | "single_currency_preferences_and_invoice" | null = null;
+  let currencyBasis: "explicit_transaction_currencies" | "single_currency_preferences_and_explicit_source" | null = null;
   const customer = remote ? await mapping("customer", local.jobId) : undefined;
   if (remote && (!customer || customer.status !== "linked" || customer.realmId !== connection.realmId || customer.environment !== connection.environment || customer.quickbooksId !== remote.CustomerRef?.value)) warning = invoiceAllocationWarning;
   if (remote?.CurrencyRef?.value && remote.CurrencyRef.value !== "USD") warning = invoiceCurrencyWarning;
@@ -525,10 +525,19 @@ export async function importInvoice(quickbooksId: string, connection: ConnectedC
           credits.set(ref.TxnId, (await qboRequest(`/creditmemo/${ref.TxnId}`, {}, connection.id)).CreditMemo);
       }
       const missingCurrency = !remote.CurrencyRef?.value || [...payments.values(), ...credits.values()].some(row => !row?.CurrencyRef?.value);
-      const singleCurrency = missingCurrency ? quickBooksSingleCurrency((await qboRequest("/preferences", {}, connection.id)).Preferences, remote.CurrencyRef?.value) : null;
+      let singleCurrency: string | null = null;
+      if (missingCurrency) {
+        const preferences = (await qboRequest("/preferences", {}, connection.id)).Preferences;
+        let explicitCurrency = remote.CurrencyRef?.value;
+        if (!explicitCurrency && preferences?.CurrencyPrefs?.MultiCurrencyEnabled === false && quickBooksTransactionId.safeParse(remote.CustomerRef?.value).success) {
+          const freshCustomer = (await qboRequest(`/customer/${remote.CustomerRef.value}`, {}, connection.id)).Customer;
+          if (freshCustomer?.Id === remote.CustomerRef.value) explicitCurrency = freshCustomer.CurrencyRef?.value;
+        }
+        singleCurrency = quickBooksSingleCurrency(preferences, explicitCurrency);
+      }
       // Works invoices are USD amounts; they have no per-invoice foreign-currency model.
       evidence = quickBooksSettlementEvidence({ invoice: remote, payments, credits, singleCurrency, expectedCurrency: "USD" });
-      currencyBasis = missingCurrency ? "single_currency_preferences_and_invoice" : "explicit_transaction_currencies";
+      currencyBasis = missingCurrency ? "single_currency_preferences_and_explicit_source" : "explicit_transaction_currencies";
       if (evidence.warning) warning = evidence.warning;
     }
   }

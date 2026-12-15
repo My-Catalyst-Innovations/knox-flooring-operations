@@ -2907,7 +2907,7 @@ components:
             source: { $ref: "#/components/schemas/QuickBooksSettlementSource" }
     QuickBooksRefundReviewReceipt:
       type: object
-      required: [id, sourceId, sourceVersionId, sourceRevision, invoiceId, amountCents, decision, reason, reviewedBy, reviewedAt, replayed, currentlyEffective, notice]
+      required: [id, sourceId, sourceVersionId, sourceRevision, invoiceId, amountCents, decision, reason, requestKey, reviewedBy, reviewedAt, replayed, currentlyEffective, notice]
       properties:
         id: { type: string }
         sourceId: { type: string }
@@ -2917,6 +2917,7 @@ components:
         amountCents: { type: integer }
         decision: { type: string, enum: [associate, revoke] }
         reason: { type: string }
+        requestKey: { type: string, format: uuid }
         reviewedBy: { type: string }
         reviewedAt: { type: string }
         replayed: { type: boolean }

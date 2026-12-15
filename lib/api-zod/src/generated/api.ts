@@ -4278,6 +4278,7 @@ export const SaveQuickBooksRefundReviewResponse = zod.object({
   "amountCents": zod.number(),
   "decision": zod.enum(['associate', 'revoke']),
   "reason": zod.string(),
+  "requestKey": zod.string().uuid(),
   "reviewedBy": zod.string(),
   "reviewedAt": zod.string(),
   "replayed": zod.boolean(),

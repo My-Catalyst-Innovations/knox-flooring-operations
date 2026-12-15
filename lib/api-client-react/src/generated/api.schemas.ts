@@ -192,6 +192,7 @@ export interface QuickBooksRefundReviewReceipt {
   amountCents: number;
   decision: QuickBooksRefundReviewReceiptDecision;
   reason: string;
+  requestKey: string;
   reviewedBy: string;
   reviewedAt: string;
   replayed: boolean;
