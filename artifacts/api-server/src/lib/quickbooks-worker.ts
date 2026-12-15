@@ -701,7 +701,7 @@ export async function pollCustomerSettlementChanges() {
     eq(quickbooksConnectionsTable.id, connection.id), eq(quickbooksConnectionsTable.status, "connected"), eq(quickbooksConnectionsTable.realmId, connection.realmId), eq(quickbooksConnectionsTable.environment, connection.environment),
     or(sql`${quickbooksConnectionsTable.lastSettlementCdcAt} is null`, lte(quickbooksConnectionsTable.lastSettlementCdcAt, new Date(startedAt).toISOString()))));
 }
-async function pollChanges() {
+export async function pollChanges() {
   const connection = await getConnection();
   if (connection?.status !== "connected") return;
   const startedAt = Date.now();

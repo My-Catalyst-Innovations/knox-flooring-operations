@@ -8,14 +8,16 @@ const payment = z.object({
     LinkedTxn: z.array(z.object({ TxnType: z.string(), TxnId: z.string() })).default([]),
   }).passthrough()).default([]),
 }).passthrough();
+const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const cdc = z.object({
   CDCResponse: z.array(z.object({
     QueryResponse: z.array(z.object({
       Invoice: z.array(z.object({ Id: id, status: z.string().optional() })).default([]),
-      Payment: z.array(payment).default([]),
-    })),
-  })),
-});
+      Payment: z.array(payment.extend({ Id: id })).default([]),
+      startPosition: count.refine(value => value >= 1).optional(), maxResults: count.optional(), totalCount: count.optional(),
+    }).strict()).min(1), size: count.optional(),
+  }).strict()).min(1), time: z.string().datetime({ offset: true }).optional(),
+}).strict();
 
 export function quickBooksPaymentInvoiceIds(value: unknown) {
   if (value == null) return [];
@@ -31,10 +33,20 @@ export function quickBooksCdcInvoiceChanges(value: unknown) {
   const deletedInvoiceIds = new Set<string>(), deletedPaymentIds = new Set<string>();
   const changedPaymentIds = new Set<string>();
   const payments = new Map<string, Map<string, unknown>>();
+  const parsed = cdc.safeParse(value);
+  if (!parsed.success) throw new Error("QuickBooks did not return a complete invoice/payment change response. Its earlier checkpoint was retained.");
+  const totalRows = parsed.data.CDCResponse.reduce((sum, response) => sum + response.QueryResponse.reduce((n, query) => n + query.Invoice.length + query.Payment.length, 0), 0);
   let changeCount = 0;
-  for (const response of cdc.parse(value).CDCResponse) {
+  for (const response of parsed.data.CDCResponse) {
+    const responseCount = response.QueryResponse.reduce((sum, query) => sum + query.Invoice.length + query.Payment.length, 0);
+    if (response.size !== undefined && response.size !== responseCount) throw new Error("QuickBooks returned an incomplete invoice/payment response size. Its earlier checkpoint was retained.");
     for (const query of response.QueryResponse) {
-      changeCount += query.Invoice.length + query.Payment.length;
+      const returned = query.Invoice.length + query.Payment.length;
+      // Match the official CDC example's aggregate totalCount or an exact query total.
+      if (query.startPosition !== undefined && query.startPosition !== 1 || query.maxResults !== undefined && query.maxResults !== returned
+        || query.totalCount !== undefined && query.totalCount !== returned && query.totalCount !== totalRows)
+        throw new Error("QuickBooks returned a partial invoice/payment change window. Its earlier checkpoint was retained.");
+      changeCount += returned;
       for (const invoice of query.Invoice) {
         (invoice.status === "Deleted" ? deletedInvoiceIds : invoiceIds).add(invoice.Id);
       }

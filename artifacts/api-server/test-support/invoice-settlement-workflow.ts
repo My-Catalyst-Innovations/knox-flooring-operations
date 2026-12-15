@@ -11,7 +11,7 @@ import { auditEventsTable, closeWorkspaceConnections, db, invoicesTable, pool, q
 import app from "../src/app";
 import { hashPassword } from "../src/lib/auth";
 import { encryptSecret } from "../src/lib/quickbooks";
-import { importInvoice, importQuickBooksPayment } from "../src/lib/quickbooks-worker";
+import { importInvoice, importQuickBooksPayment, pollChanges } from "../src/lib/quickbooks-worker";
 
 const database = new URL(process.env.DATABASE_URL ?? "postgresql://invalid/invalid");
 assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(database.hostname));
@@ -25,6 +25,8 @@ assert.ok(["127.0.0.1", "localhost"].includes(origin.hostname));
 pool.options.max = 2;
 const checks: string[] = [], requests: string[] = [], originalFetch = globalThis.fetch;
 let forbiddenProviderWrites = 0, externalNetworkRequests = 0;
+let invoiceCdcReply: unknown = { CDCResponse: [{ QueryResponse: [{}] }] };
+let invoiceCdcFaultEnvelopesHeld = 0, invoiceCdcDocumentedEmptyAdvanced = false;
 const source = {
   Id: "8801", SyncToken: "1", DocNumber: "", CustomerRef: { value: "9101" }, CurrencyRef: { value: "USD" },
   TotalAmt: 3190, Deposit: 1000, Balance: 1690, TxnTaxDetail: { TotalTax: 290 },
@@ -47,6 +49,7 @@ globalThis.fetch = (async (input: any, options: RequestInit = {}) => {
   if (path === "/invoice/8804") return Response.json({ Invoice: structuredClone(centSource) });
   if (path === "/payment/8805") return Response.json({ Payment: centPayment });
   if (path === "/creditmemo/8810") return Response.json({ CreditMemo: memo });
+  if (path === "/cdc") return Response.json(invoiceCdcReply);
   if (path === "/preferences") return Response.json({ Preferences: { CurrencyPrefs: { MultiCurrencyEnabled: false } } });
   throw Error("Unexpected synthetic provider read: " + path);
 }) as typeof fetch;
@@ -131,7 +134,20 @@ try {
   await importQuickBooksPayment(centPayment.Id, connection, centPayment);
   const reapplied = (await call(owner, "GET", "/invoices")).find((row: any) => row.id === centInvoice.id);
   assert.equal(Math.round(reapplied.paidAmount * 100), 10010); assert.equal(Math.round(reapplied.balanceAmount * 100), 12298);
-  checks.push("live Payment removal recovers its prior confirmed invoice without an Invoice event and restores only verified cash on reapplication");
+  const oldCheckpoint = new Date(Date.now() - 15 * 60_000).toISOString(); await db.update(quickbooksConnectionsTable).set({ lastCdcAt: oldCheckpoint }).where(eq(quickbooksConnectionsTable.id, connection.id));
+  const oldClock = Date.now; let cdcClockStep = 0;
+  const badCdc = [
+    { CDCResponse: [{ QueryResponse: [{}] }], Fault: { Error: [{ code: "100" }] } },
+    { CDCResponse: [{ QueryResponse: [{}], Fault: { Error: [{ code: "100" }] } }] },
+    { CDCResponse: [{ QueryResponse: [{ Fault: { Error: [{ code: "100" }] } }] }] },
+    { CDCResponse: [{ QueryResponse: [{ Invoice: [{ Id: "8801" }] }, { Fault: { Error: [{ code: "100" }] } }] }] },
+    { CDCResponse: [{ QueryResponse: [{ Invoice: [{ Id: "8801" }], maxResults: 1, totalCount: 2 }] }] },
+  ];
+  try {
+    for (const value of badCdc) { invoiceCdcReply = value; const reads = requests.length, fixedNow = oldClock() + ++cdcClockStep * 6 * 60_000; Date.now = () => fixedNow; await assert.rejects(pollChanges(), /checkpoint/); assert.equal(requests.length, reads + 1); assert.equal((await call(owner, "GET", "/quickbooks/status")).connection.lastCdcAt, oldCheckpoint); assert.equal((await read()).paidAmount, 500); invoiceCdcFaultEnvelopesHeld++; }
+    invoiceCdcReply = { CDCResponse: [{ QueryResponse: [{}], size: 0 }], time: "2026-12-15T12:00:00Z" }; const fixedNow = oldClock() + ++cdcClockStep * 6 * 60_000; Date.now = () => fixedNow; await pollChanges(); assert.notEqual((await call(owner, "GET", "/quickbooks/status")).connection.lastCdcAt, oldCheckpoint); invoiceCdcDocumentedEmptyAdvanced = true;
+  } finally { Date.now = oldClock; }
+  checks.push("Payment removal/reapplication recovers exact cash;5 fault/partial Invoice/Payment CDC envelopes hold checkpoint in normal Owner status HTTP, documented empty advances");
   const entered = barrier(), release = barrier();
   onInvoiceRead = async () => { entered.release(); await release.promise; };
   const inFlight = importInvoice(source.Id, connection); const observed = inFlight.then(() => null, failure => failure as Error);
@@ -145,7 +161,7 @@ try {
   assert.ok(queue.length > 0 && queue.every(row => row.status === "pending_approval" && row.attempts === 0 && !row.approvedAt));
   assert.equal(forbiddenProviderWrites, 0); assert.equal(externalNetworkRequests, 0);
   assert.equal((await db.select().from(invoicesTable)).length, 2);
-  console.log(JSON.stringify({ invoiceSettlementNative: "passed", checks, checkCount: checks.length, actualPostgreSQL: true, actualOwnerAuthAndHttp: true, syntheticProviderTransport: true, testLinkagePrerequisitesSeeded: true, genuineProviderVerified: false, applicationPoolMaximum: 2, distinctBackendPids: pids, providerReads: requests.length, forbiddenProviderWrites, externalNetworkRequests, queuedRowsUnapproved: queue.length, schema: "0038_quickbooks_refund_reconciliation", wholeCaseGradeChanged: false }));
+  console.log(JSON.stringify({ invoiceSettlementNative: "passed", checks, checkCount: checks.length, actualPostgreSQL: true, actualOwnerAuthAndHttp: true, syntheticProviderTransport: true, testLinkagePrerequisitesSeeded: true, genuineProviderVerified: false, applicationPoolMaximum: 2, distinctBackendPids: pids, providerReads: requests.length, invoiceCdcFaultEnvelopesHeld, invoiceCdcDocumentedEmptyAdvanced, forbiddenProviderWrites, externalNetworkRequests, queuedRowsUnapproved: queue.length, schema: "0038_quickbooks_refund_reconciliation", wholeCaseGradeChanged: false }));
 } finally {
   globalThis.fetch = originalFetch;
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
