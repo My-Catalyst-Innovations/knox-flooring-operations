@@ -125,6 +125,7 @@ export default function Proposals() {
   const [addQty, setAddQty] = useState(1);
 
   const selected = proposals.find((p) => p.id === selectedId) ?? null;
+  const selectedControlled = Boolean(selected?.estimateSnapshot && (Object.hasOwn(selected.estimateSnapshot,"scopeRevision") || ("controlledAdditionalScope" in selected.estimateSnapshot && selected.estimateSnapshot.controlledAdditionalScope===true)));
   const quoteMessages = useCommunications(selected ? { customerKey: `quote:${selected.id}` } : {});
   const quoteReadyToShare = selected && ["Sent", "Viewed"].includes(selected.status) && Boolean(selected.shareToken);
   const selectedJob = selected && jobs.find((job) => job.id === (selected.convertedJobId ?? selected.jobId));
@@ -413,6 +414,7 @@ export default function Proposals() {
                 </div>
               )}
 
+              {selectedControlled && <p className="rounded-md border p-3 text-sm">This quote covers additional work only. Its reviewed terms are preserved; apply accepted work from the job review.</p>}
               {/* Deposit + terms editor */}
               <section className="py-4 border-b space-y-3">
                 <h3 className="font-semibold flex items-center gap-2">
@@ -426,7 +428,7 @@ export default function Proposals() {
                       onValueChange={(v) =>
                         updateProposal(selected.id, { depositType: v as DepositType })
                       }
-                      disabled={isLocked(selected.status)}
+                      disabled={selectedControlled || isLocked(selected.status)}
                     >
                       <SelectTrigger aria-label="Deposit Type">
                         <SelectValue />
@@ -446,7 +448,7 @@ export default function Proposals() {
                       type="number"
                       min={0}
                       value={selected.depositValue}
-                      disabled={selected.depositType === "none" || isLocked(selected.status)}
+                      disabled={selectedControlled || selected.depositType === "none" || isLocked(selected.status)}
                       onChange={(e) =>
                         updateProposal(selected.id, {
                           depositValue: Number(e.target.value) || 0,
@@ -468,7 +470,7 @@ export default function Proposals() {
                     options={PAYMENT_TERMS}
                     placeholder="Select payment terms"
                     otherPlaceholder="Custom payment terms"
-                    disabled={isLocked(selected.status)}
+                    disabled={selectedControlled || isLocked(selected.status)}
                     onChange={(v) => updateProposal(selected.id, { paymentTerms: v })}
                   />
                 </div>
@@ -601,7 +603,7 @@ export default function Proposals() {
                 <Select
                   value={selected.salespersonId || "unassigned"}
                   onValueChange={handleSalesperson}
-                  disabled={!!selected.convertedJobId}
+                  disabled={selectedControlled || !!selected.convertedJobId}
                 >
                   <SelectTrigger className="sm:w-72">
                     <SelectValue placeholder="Unassigned" />
@@ -688,7 +690,7 @@ export default function Proposals() {
                     <Copy className="w-4 h-4 mr-2" /> Copy Customer Link
                   </Button>
                 )}
-                {selected.status === "Accepted" && !selected.convertedJobId && (
+                {selected.status === "Accepted" && !selectedControlled && !selected.convertedJobId && (
                   <Button
                     className="flex-1 min-w-[160px]"
                     onClick={() => setConfirmOpen(true)}
@@ -698,7 +700,8 @@ export default function Proposals() {
                     {selected.jobId ? "Create invoice for linked job" : "Convert to Job + Invoice"}
                   </Button>
                 )}
-                {selectedJob?.migrationCutover && !selected.convertedJobId && <p className="text-sm">This is an imported job. Use its reviewed remaining-work invoice form; full-contract quote conversion is paused.</p>}
+                {selectedControlled && selected.jobId && <Button variant="outline" asChild><Link href={`/jobs/${selected.jobId}`}>Review additional work on job</Link></Button>}
+              {selectedJob?.migrationCutover && !selected.convertedJobId && <p className="text-sm">This is an imported job. Use its reviewed remaining-work invoice form; full-contract quote conversion is paused.</p>}
                 {selected.convertedJobId && (
                   <Button
                     variant="secondary"

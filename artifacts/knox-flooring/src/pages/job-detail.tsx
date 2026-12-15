@@ -49,6 +49,7 @@ import { RoomsScopeEditor } from "@/components/jobs/RoomsScopeEditor";
 import { MaterialsNeeded } from "@/components/jobs/MaterialsNeeded";
 import { MeasurementsPanel } from "@/components/measurements/measurements-panel";
 import { JobActuals } from "@/components/jobs/JobActuals";
+import { JobScopeRevisions } from "@/components/jobs/JobScopeRevisions";
 import { JobMigrationCutover } from "@/components/jobs/JobMigrationCutover";
 import { JobUpdates } from "@/components/jobs/JobUpdates";
 import { JobInstallationAction } from "@/components/jobs/JobInstallationAction";
@@ -105,7 +106,7 @@ export default function JobDetail() {
 
   const linkedProposal =
     [...proposals]
-      .filter((p) => p.convertedJobId === job.id || p.jobId === job.id)
+      .filter((p) => (p.convertedJobId === job.id || p.jobId === job.id) && !(p.estimateSnapshot && (Object.hasOwn(p.estimateSnapshot,"scopeRevision") || ("controlledAdditionalScope" in p.estimateSnapshot && p.estimateSnapshot.controlledAdditionalScope===true))))
       .sort((a, b) => {
         const aConv = a.convertedJobId === job.id ? 1 : 0;
         const bConv = b.convertedJobId === job.id ? 1 : 0;
@@ -364,6 +365,7 @@ export default function JobDetail() {
             </CardContent>
           </Card>
 
+          <JobScopeRevisions key={`additional-scope-${job.id}`} job={job} />
           {user?.role !== "installer" && <JobMigrationCutover key={`cutover-${job.id}`} job={job} />}
           {user?.role !== "installer" && !job.migrationCutover && (
             <>
