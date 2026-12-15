@@ -1,10 +1,31 @@
-import { boolean, integer, jsonb, pgTable, text, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, check, integer, jsonb, pgTable, primaryKey, text, uniqueIndex } from "drizzle-orm/pg-core";
+
+// Company choices outlive OAuth connection replacement. Each workspace has its
+// own database; environment + realm identifies the accounting company in it.
+export const quickbooksCompanyQuantityPoliciesTable = pgTable("quickbooks_company_quantity_policies", {
+  environment: text("environment").notNull(),
+  realmId: text("realm_id").notNull(),
+  mode: text("mode").$type<"unreviewed" | "works_only" | "qbo_quantities">().notNull().default("unreviewed"),
+  revision: integer("revision").notNull().default(0),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: text("reviewed_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  primaryKey({ name: "quickbooks_quantity_policy_pk", columns: [table.environment, table.realmId] }),
+  check("quickbooks_quantity_policy_environment_check", sql`${table.environment} in ('sandbox', 'production')`),
+  check("quickbooks_quantity_policy_mode_check", sql`${table.mode} in ('unreviewed', 'works_only', 'qbo_quantities')`),
+  check("quickbooks_quantity_policy_revision_check", sql`${table.revision} >= 0`),
+  check("quickbooks_quantity_policy_review_check", sql`(${table.mode} = 'unreviewed' and ${table.revision} = 0 and ${table.reviewedBy} is null and ${table.reviewedAt} is null) or (${table.mode} <> 'unreviewed' and ${table.revision} > 0 and ${table.reviewedBy} is not null and ${table.reviewedAt} is not null)`),
+]);
 
 export const quickbooksConnectionsTable = pgTable("quickbooks_connections", {
   id: text("id").primaryKey(),
   realmId: text("realm_id").notNull(),
   companyName: text("company_name").notNull().default(""),
   environment: text("environment").notNull().default("sandbox"),
+  grantedScopes: text("granted_scopes").array().notNull().default([]),
   encryptedAccessToken: text("encrypted_access_token").notNull(),
   encryptedRefreshToken: text("encrypted_refresh_token").notNull(),
   accessTokenExpiresAt: text("access_token_expires_at").notNull(),
@@ -22,6 +43,8 @@ export const quickbooksEntityMappingsTable = pgTable("quickbooks_entity_mappings
   entityType: text("entity_type").notNull(),
   localId: text("local_id").notNull(),
   quickbooksId: text("quickbooks_id").notNull(),
+  realmId: text("realm_id"),
+  environment: text("environment"),
   syncToken: text("sync_token").notNull().default("0"),
   fingerprint: text("fingerprint").notNull().default(""),
   status: text("status").notNull().default("linked"),

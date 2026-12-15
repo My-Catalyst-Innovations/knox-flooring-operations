@@ -27,6 +27,9 @@ import {
 import { stripNulls } from "../lib/strip-nulls";
 import { queueQuickBooksReview } from "../lib/quickbooks-queue";
 import { convertProposal } from "../lib/conversions";
+import { jobCutoverMoneyKeys, jobMigrationCutover } from "../lib/job-cutover";
+import { presentCutoverInvoice } from "../lib/job-cutover-invoices";
+import { invoiceEditVersion } from "../lib/invoice-edit-version";
 import { domainRoute } from "../lib/domain-http";
 import { ensureCustomer, validateCustomerLinks } from "../lib/estimate-service";
 import { assertRevision, DomainError } from "../lib/operations-rules";
@@ -74,7 +77,7 @@ router.post(
   domainRoute(async (req, res) => {
     const parsed = CreateProposalBody.safeParse(req.body);
     if (!parsed.success) {
-      req.log.warn({ errors: parsed.error.message }, "Invalid proposal body");
+      req.log.warn({ diagnostic: "request_validation_failed" }, "Invalid proposal body");
       res.status(400).json({ error: parsed.error.message });
       return;
     }
@@ -185,15 +188,14 @@ router.post(
   "/proposals/:id/convert",
   domainRoute(async (req, res) => {
     const result = await db.transaction((tx) =>
-      convertProposal(tx, String(req.params.id)),
+      convertProposal(tx, String(req.params.id),{expectedCutoverRevision:req.body?.expectedCutoverRevision,actorUserId:req.auth!.userId}),
     );
-    res.json(
-      ConvertProposalResponse.parse({
-        job: stripNulls(result.job),
-        invoice: stripNulls(result.invoice),
+    const response=ConvertProposalResponse.parse({
+        job: {...stripNulls(result.job),...Object.fromEntries(jobCutoverMoneyKeys.map(key=>[key,result.job[key]]))},
+        invoice: { ...stripNulls(result.invoice), editVersion: invoiceEditVersion(result.invoice) },
         materialsCreated: result.materialsCreated,
-      }),
-    );
+      });
+    res.json({...response,job:{...response.job,migrationCutover:await jobMigrationCutover(db,result.job)},invoice:{...response.invoice,...("invoiceFinancialFingerprint"in await presentCutoverInvoice(db,result.invoice)?{invoiceFinancialFingerprint:(await presentCutoverInvoice(db,result.invoice)).invoiceFinancialFingerprint}:{})}});
   }),
 );
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -11,25 +11,54 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { MessageSquare } from "lucide-react";
-import { useToast } from "@/hooks/use-toast";
+import { Copy, MessageSquare, Share2 } from "lucide-react";
+import { useAuth } from "@/contexts/auth";
+import { useOperation } from "@/lib/operations";
 import type { Communication } from "@/lib/types";
+import { smsRecipient, type SmsPreference } from "./sms-preference-panel";
 
 interface SmsComposeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Prefilled recipient phone number from the lead/customer. */
+  /** The saved contact remains an opt-out boundary when To is edited. */
   toNumber: string;
   customerName?: string;
   defaultBody?: string;
-  onSend: (input: {
+  /** Retained for existing callers; this native-only composer never submits it. */
+  onSend?: (input: {
     to: string;
     body: string;
     customerName?: string;
+    idempotencyKey: string;
   }) => Promise<Communication>;
 }
 
 const MAX_SMS = 1600;
+const preferenceRoles = ["owner", "sales", "operations"];
+const noRoles: string[] = [];
+
+function currentPreference(
+  query: { data?: SmsPreference; isError?: boolean; isFetching?: boolean },
+  recipient: string | null,
+) {
+  return recipient &&
+    !query.isError &&
+    !query.isFetching &&
+    query.data?.to === recipient &&
+    typeof query.data.permission?.canDeviceShare === "boolean" &&
+    typeof query.data.permission?.reason === "string"
+    ? query.data
+    : undefined;
+}
+
+/** RFC5724 body encoding; native apps may still require the visible paste fallback. */
+export function messagesHref(recipient: string, body: string) {
+  const normalized = smsRecipient(recipient);
+  if (!normalized) return null;
+  // Avoid a malformed URI if a pasted/truncated string contains an unpaired surrogate.
+  const text = body.replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+  return `sms:${normalized}?body=${encodeURIComponent(text)}`;
+}
 
 export function SmsComposeDialog({
   open,
@@ -37,75 +66,211 @@ export function SmsComposeDialog({
   toNumber,
   customerName,
   defaultBody = "",
-  onSend,
 }: SmsComposeDialogProps) {
-  const { toast } = useToast();
+  const { user } = useAuth();
   const [to, setTo] = useState(toNumber);
   const [body, setBody] = useState(defaultBody);
-  const [sending, setSending] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [notice, setNotice] = useState("");
+  const pendingShare = useRef<symbol | null>(null);
+  const handoffGeneration = useRef(0);
+  const dialogIdentity = JSON.stringify([
+    open, toNumber, customerName, defaultBody,
+    user?.id, user?.role, user?.actualRole, user?.previewRole,
+  ]);
+  // Check during render too: a completion must not land between a contact or
+  // access change rendering and its effect clearing the previous draft.
+  const currentDraft = useRef("");
+  currentDraft.current = JSON.stringify([dialogIdentity, to, body]);
+  const messageInput = useRef<HTMLTextAreaElement>(null);
+  const fieldId = useId();
+  const recipient = smsRecipient(to);
+  const savedRecipient = smsRecipient(toNumber);
+  const office = Boolean(user && preferenceRoles.includes(user.role));
+  const preferenceQuery = useOperation<SmsPreference>(
+    `/sms-preferences/recipient?to=${encodeURIComponent(recipient ?? "")}`,
+    open && recipient ? preferenceRoles : noRoles,
+  );
+  const savedPreferenceQuery = useOperation<SmsPreference>(
+    `/sms-preferences/recipient?to=${encodeURIComponent(savedRecipient ?? "")}`,
+    open && savedRecipient && savedRecipient !== recipient
+      ? preferenceRoles
+      : noRoles,
+  );
+  const preference = currentPreference(preferenceQuery, recipient);
+  const savedPreference =
+    savedRecipient === recipient
+      ? preference
+      : currentPreference(savedPreferenceQuery, savedRecipient);
+  const invalidRecipient = Boolean(to.trim() && !recipient);
+  const missingPreference = Boolean(
+    (savedRecipient && !savedPreference) || (recipient && !preference),
+  );
+  const blockedPreference =
+    savedPreference?.permission.canDeviceShare === false
+      ? savedPreference
+      : preference?.permission.canDeviceShare === false
+        ? preference
+        : undefined;
+  const canPrepareOnDevice = Boolean(
+    office &&
+    !invalidRecipient &&
+    !missingPreference &&
+    !blockedPreference &&
+    (!savedRecipient || savedPreference?.permission.canDeviceShare === true) &&
+    (!recipient || preference?.permission.canDeviceShare === true),
+  );
+  const canShare =
+    typeof navigator !== "undefined" && typeof navigator.share === "function";
+  const hasMessage = Boolean(body.trim());
+  const addressedHref = recipient ? messagesHref(recipient, body) : null;
+  const permissionNotice = !office
+    ? "Text sharing is available to office staff only."
+    : invalidRecipient
+      ? "Enter a ten-digit US number or a number with its country code, or clear To and choose a contact on your device."
+      : missingPreference
+        ? "Check the saved contact and recipient’s text preferences before sharing."
+        : blockedPreference?.permission.reason;
 
   useEffect(() => {
+    handoffGeneration.current++;
+    pendingShare.current = null;
+    setSharing(false);
+    setNotice("");
     if (open) {
       setTo(toNumber);
       setBody(defaultBody);
     }
-    // Reset the form to the prefilled values each time the dialog opens.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+    return () => {
+      handoffGeneration.current++;
+      pendingShare.current = null;
+    };
+  }, [dialogIdentity]);
 
-  const handleSend = async () => {
-    if (!to.trim()) {
-      toast({ title: "Recipient number is required", variant: "destructive" });
-      return;
-    }
-    if (!body.trim()) {
-      toast({ title: "Message is required", variant: "destructive" });
-      return;
-    }
-    setSending(true);
+  const captureHandoff = () => {
+    const generation = handoffGeneration.current;
+    const draft = currentDraft.current;
+    return () => open && generation === handoffGeneration.current && draft === currentDraft.current;
+  };
+
+  const shareMessage = async () => {
+    if (!open || pendingShare.current || !hasMessage || !canPrepareOnDevice) return;
+    const isCurrent = captureHandoff();
+    const attempt = Symbol("native-share");
+    pendingShare.current = attempt;
+    setNotice("");
+    setSharing(true);
     try {
-      await onSend({ to: to.trim(), body, customerName });
-      toast({ title: "Text message sent" });
-      onOpenChange(false);
-    } catch (err) {
-      toast({
-        title: "Text could not be sent",
-        description: err instanceof Error ? err.message : undefined,
-        variant: "destructive",
-      });
+      await navigator.share({ text: body });
+      if (!isCurrent()) return;
+      setNotice(
+        "Finish in the app you chose. Check the recipient there before sending. Works does not record this as sent.",
+      );
+    } catch (error) {
+      if (!isCurrent()) return;
+      const cancelled =
+        typeof error === "object" &&
+        error !== null &&
+        "name" in error &&
+        error.name === "AbortError";
+      if (!cancelled)
+        setNotice(
+          "Sharing is unavailable. Copy the message and paste it into your messaging app.",
+        );
     } finally {
-      setSending(false);
+      if (pendingShare.current === attempt) {
+        pendingShare.current = null;
+        setSharing(false);
+      }
     }
   };
 
+  const copyMessage = async () => {
+    if (!open || !hasMessage || !canPrepareOnDevice) return;
+    const isCurrent = captureHandoff();
+    try {
+      await navigator.clipboard.writeText(body);
+      if (!isCurrent()) return;
+      setNotice(
+        "Message copied. Open Messages, choose or check the recipient, and paste the text if needed.",
+      );
+    } catch {
+      if (!isCurrent()) return;
+      messageInput.current?.focus();
+      messageInput.current?.select();
+      setNotice(
+        "Automatic copying is unavailable. Copy the selected text before opening your messaging app.",
+      );
+    }
+  };
+
+  const refreshPreferences = () => {
+    if (recipient) void preferenceQuery.refetch();
+    if (savedRecipient && savedRecipient !== recipient)
+      void savedPreferenceQuery.refetch();
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!pendingShare.current) onOpenChange(next);
+      }}
+    >
+      <DialogContent
+        className="max-h-[85dvh] overflow-y-auto sm:max-w-md"
+        onOpenAutoFocus={(event) => {
+          if (!toNumber.trim() || savedRecipient) {
+            event.preventDefault();
+            messageInput.current?.focus();
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <MessageSquare className="w-5 h-5" /> Send Text Message
+            <MessageSquare className="w-5 h-5" /> Compose text
           </DialogTitle>
           <DialogDescription>
             {customerName
-              ? `Send an SMS to ${customerName}.`
-              : "Send a text message."}
+              ? `Prepare a message for ${customerName}, then finish sending on your device.`
+              : "Prepare a message, then finish sending on your device."}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">
-            <Label>To</Label>
+            <Label htmlFor={`${fieldId}-to`}>To</Label>
             <Input
+              id={`${fieldId}-to`}
               type="tel"
+              autoComplete="off"
+              disabled={sharing}
               value={to}
-              onChange={(e) => setTo(e.target.value)}
+              onChange={(e) => {
+                setTo(e.target.value);
+                setNotice("");
+              }}
               placeholder="+1 865 555 0123"
+              aria-describedby={`${fieldId}-recipient-help`}
             />
+            <p
+              id={`${fieldId}-recipient-help`}
+              className="text-xs text-muted-foreground"
+            >
+              Optional for Share from device: choose a contact in the app you
+              open. Open Messages uses the number here.
+            </p>
           </div>
           <div className="space-y-2">
-            <Label>Message</Label>
+            <Label htmlFor={`${fieldId}-body`}>Message</Label>
             <Textarea
+              ref={messageInput}
+              id={`${fieldId}-body`}
+              disabled={sharing}
               value={body}
-              onChange={(e) => setBody(e.target.value.slice(0, MAX_SMS))}
+              onChange={(e) => {
+                setBody(e.target.value.slice(0, MAX_SMS));
+                setNotice("");
+              }}
               rows={5}
               placeholder="Write your text…"
             />
@@ -113,17 +278,86 @@ export function SmsComposeDialog({
               {body.length}/{MAX_SMS}
             </p>
           </div>
+          <p className="text-xs text-muted-foreground">
+            Open Messages includes the text when your device supports it. For a
+            reliable fallback, copy the message here first, then open Messages
+            and paste it. Check the recipient before sending.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {canShare && (
+              <Button
+                type="button"
+                onClick={shareMessage}
+                disabled={!hasMessage || !canPrepareOnDevice || sharing}
+              >
+                <Share2 className="mr-2 h-4 w-4" />
+                {sharing ? "Sharing…" : "Share from device"}
+              </Button>
+            )}
+            {addressedHref && canPrepareOnDevice && hasMessage && !sharing && (
+              <Button variant={canShare ? "outline" : "default"} asChild>
+                <a
+                  href={addressedHref}
+                  onClick={() =>
+                    setNotice(
+                      "Finish in Messages. Paste your copied text if the draft is blank. Works does not record this as sent.",
+                    )
+                  }
+                >
+                  <MessageSquare className="mr-2 h-4 w-4" /> Open Messages
+                </a>
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={copyMessage}
+              disabled={!hasMessage || !canPrepareOnDevice || sharing}
+            >
+              <Copy className="mr-2 h-4 w-4" /> Copy message
+            </Button>
+          </div>
+          {notice && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {notice}
+            </p>
+          )}
+          {permissionNotice && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {permissionNotice}
+              {missingPreference && (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={refreshPreferences}
+                  >
+                    Refresh preference
+                  </button>
+                </>
+              )}
+            </p>
+          )}
+          {blockedPreference && (
+            <a
+              href="/text-preferences"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sm underline"
+            >
+              Review text preferences (new tab)
+            </a>
+          )}
         </div>
         <DialogFooter>
           <Button
-            variant="outline"
+            type="button"
+            variant="ghost"
             onClick={() => onOpenChange(false)}
-            disabled={sending}
+            disabled={sharing}
           >
-            Cancel
-          </Button>
-          <Button onClick={handleSend} disabled={sending}>
-            {sending ? "Sending…" : "Send Text"}
+            Close
           </Button>
         </DialogFooter>
       </DialogContent>

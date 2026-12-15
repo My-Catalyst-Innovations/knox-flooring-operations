@@ -6,31 +6,62 @@ import cookieParser from "cookie-parser";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { recoveryReadOnly } from "./middlewares/recovery";
+import { workspaceBoundary } from "./middlewares/workspace";
+import { workspaceEnvironment } from "@workspace/db/workspace";
+import { platform } from "./platform";
+import { apiSecurity } from "./middlewares/api-security";
+import { safeErrorLog, safeRequestLog, safeResponseLog } from "./lib/safe-logging";
+import { safeFinalErrorHandler } from "./middlewares/safe-error-handler";
+import { productPublicRouter } from "./routes/product-public";
 
 const app: Express = express();
+const customerLinkPath = /^\/(?:api\/public\/(?:jobs|quotes)|p|q)\/[^/]+/i;
 
+app.use(apiSecurity);
 app.use(
   pinoHttp({
     logger,
+    wrapSerializers: false,
     serializers: {
-      req(req) {
-        return {
-          id: req.id,
-          method: req.method,
-          url: req.url?.split("?")[0],
-        };
-      },
-      res(res) {
-        return {
-          statusCode: res.statusCode,
-        };
-      },
+      req: safeRequestLog,
+      res: safeResponseLog,
+      err: safeErrorLog,
     },
   }),
 );
 app.set("trust proxy", 1);
-app.use(cors({ origin: process.env.APP_BASE_URL || true, credentials: true }));
-app.use(express.json({ limit: "1mb", verify: (req, _res, buffer) => { (req as express.Request).rawBody = Buffer.from(buffer); } }));
+app.use("/api/platform", platform.router);
+app.use(workspaceBoundary);
+app.use(productPublicRouter());
+app.use((req, res, next) => {
+  if (customerLinkPath.test(req.path)) {
+    res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+  }
+  next();
+});
+app.use(
+  cors((_req, done) =>
+    done(null, {
+      origin: workspaceEnvironment().APP_BASE_URL || true,
+      credentials: true,
+    }),
+  ),
+);
+const jsonOptions = {
+  type: ["application/json", "application/cloudevents-batch+json"],
+  verify: (req: express.Request, _res: express.Response, buffer: Buffer) => {
+    req.rawBody = Buffer.from(buffer);
+  },
+};
+const defaultJson = express.json({ ...jsonOptions, limit: "1mb" });
+// A <=1 MiB UTF-8 CSV can approach 2 MiB after JSON quote escaping. Retain the
+// existing limit everywhere else; the archive parser separately caps source bytes.
+const archiveJson = express.json({ ...jsonOptions, limit: "3mb" });
+app.use((req, res, next) =>
+  (req.method === "POST" && ["/api/legacy-history/imports/preview", "/api/supplier-imports/preview", "/api/active-job-imports/preview", "/api/financial-cutover-imports/preview"].includes(req.path)
+    ? archiveJson
+    : defaultJson)(req, res, next),
+);
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
@@ -53,4 +84,5 @@ if (process.env.NODE_ENV === "production") {
   });
 }
 
+app.use(safeFinalErrorHandler);
 export default app;

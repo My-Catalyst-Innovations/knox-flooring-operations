@@ -10,6 +10,7 @@ import {
   measurementsTable,
   salespeopleTable,
   quickbooksSyncJobsTable,
+  jobCutoversTable,
   type JobInsert,
   type JobRow,
   type ProposalRow,
@@ -17,6 +18,8 @@ import {
 import type { EstimateSnapshot } from "@workspace/domain";
 import { ensureCustomer, type Transaction } from "./estimate-service";
 import { assertRevision, DomainError } from "./operations-rules";
+import { acceptedQuoteInvoice } from "./quote-lines";
+import { assertCutoverInvoiceCreate, consumeCutoverInvoice } from "./job-cutover-invoices";
 
 export async function nextDocumentNumber(
   tx: Transaction,
@@ -221,7 +224,12 @@ export async function convertLead(
   await queueReview(tx, "project", job.id, job);
   return job;
 }
-export async function convertProposal(tx: Transaction, proposalId: string) {
+export async function convertProposal(tx: Transaction, proposalId: string, cutoverOptions: {expectedCutoverRevision?:number;actorUserId?:string} = {}) {
+  const [seen] = await tx.select().from(proposalsTable).where(eq(proposalsTable.id,proposalId));
+  if (!seen) throw new DomainError(404,"Proposal not found");
+  // Job -> proposal -> invoice/request is also the order used by direct billing.
+  const linkedJobIds=[...new Set([seen.jobId,seen.convertedJobId].filter((value):value is string=>!!value))].sort();
+  for(const id of linkedJobIds)await tx.select({id:jobsTable.id}).from(jobsTable).where(eq(jobsTable.id,id)).for("update");
   const [proposal] = await tx
     .select()
     .from(proposalsTable)
@@ -241,7 +249,7 @@ export async function convertProposal(tx: Transaction, proposalId: string) {
           .from(invoicesTable)
           .where(eq(invoicesTable.id, proposal.convertedInvoiceId))
       : [];
-    if (!job || !invoice)
+    if (!job || !invoice || invoice.jobId !== job.id)
       throw new DomainError(
         409,
         "This quote has an incomplete historical conversion. Resolve its existing links before retrying.",
@@ -252,13 +260,24 @@ export async function convertProposal(tx: Transaction, proposalId: string) {
       .where(eq(jobMaterialsTable.jobId, job.id));
     return { job, invoice, materialsCreated: materials.length };
   }
+  if(proposal.jobId!==seen.jobId||proposal.convertedJobId!==seen.convertedJobId)throw new DomainError(409,"The quote's job attribution changed. Refresh before converting it.");
   if (proposal.status !== "Accepted")
     throw new DomainError(
       400,
       "Only accepted quotes can be converted to a job.",
     );
   const now = new Date().toISOString();
-  const customerId = await ensureCustomer(tx, proposal);
+  const [linkedJob] = proposal.jobId
+    ? await tx.select().from(jobsTable).where(eq(jobsTable.id, proposal.jobId)).for("update")
+    : [];
+  if (proposal.jobId && !linkedJob) throw new DomainError(409, "The quote's linked job is missing.");
+  const [cutover] = linkedJob ? await tx.select().from(jobCutoversTable).where(eq(jobCutoversTable.jobId,linkedJob.id)) : [];
+  if(cutover)await assertCutoverInvoiceCreate(tx,linkedJob!,cutoverOptions.expectedCutoverRevision);
+  if (linkedJob && (
+    (linkedJob.customerId && proposal.customerId && linkedJob.customerId !== proposal.customerId) ||
+    (linkedJob.siteId && proposal.siteId && linkedJob.siteId !== proposal.siteId)
+  )) throw new DomainError(409, "The quote and linked job reference different customers or job sites.");
+  const customerId = linkedJob?.customerId ?? await ensureCustomer(tx, proposal);
   const snapshot =
     proposal.estimateSnapshot as unknown as EstimateSnapshot | null;
   const extra: Partial<JobInsert> = {
@@ -276,7 +295,33 @@ export async function convertProposal(tx: Transaction, proposalId: string) {
     estRevenue: proposal.estimatedPrice,
   };
   let job: JobRow;
-  if (snapshot) job = await insertSnapshotJob(tx, snapshot, extra);
+  let materialsCreated = 0;
+  if (linkedJob) {
+    job = linkedJob;
+    if (!cutover && ["New Lead", "Estimate Scheduled", "Estimate Completed", "Proposal Sent"].includes(linkedJob.status)) {
+      [job] = await tx.update(jobsTable).set({
+        status: "Approved",
+        soldAt: linkedJob.soldAt ?? proposal.acceptedAt,
+        eventDateSource: linkedJob.soldAt ? linkedJob.eventDateSource : proposal.acceptedAt ? "accepted_quote" : null,
+        stageHistory: proposal.acceptedAt
+          ? [...linkedJob.stageHistory, { stage: "Approved", at: proposal.acceptedAt }]
+          : linkedJob.stageHistory,
+        revision: linkedJob.revision + 1,
+        updatedAt: now,
+      }).where(eq(jobsTable.id, linkedJob.id)).returning();
+    }
+    const [existingRequirement] = await tx.select({ id: jobMaterialsTable.id }).from(jobMaterialsTable)
+      .where(eq(jobMaterialsTable.jobId, job.id)).limit(1);
+    if (!cutover && !existingRequirement && proposal.lineItems.length) {
+      await tx.insert(jobMaterialsTable).values(proposal.lineItems.map((line) => ({
+        id: randomUUID(), jobId: job.id, productId: line.productId, name: line.name, quantity: line.quantity, unit: line.unit, createdAt: now,
+      })));
+      materialsCreated = proposal.lineItems.length;
+    }
+  } else if (snapshot) {
+    job = await insertSnapshotJob(tx, snapshot, extra);
+    materialsCreated = snapshot.lines.length;
+  }
   else {
     [job] = await tx
       .insert(jobsTable)
@@ -314,8 +359,11 @@ export async function convertProposal(tx: Transaction, proposalId: string) {
       );
     await queueReview(tx, "customer", job.id, job);
     await queueReview(tx, "project", job.id, job);
+    materialsCreated = proposal.lineItems.length;
   }
-  await tx.insert(materialsTable).values({
+  const [existingDelivery] = await tx.select({ id: materialsTable.id }).from(materialsTable)
+    .where(eq(materialsTable.jobId, job.id)).limit(1);
+  if (!cutover && !existingDelivery) await tx.insert(materialsTable).values({
     id: randomUUID(),
     jobId: job.id,
     jobNumber: job.jobNumber,
@@ -329,30 +377,18 @@ export async function convertProposal(tx: Transaction, proposalId: string) {
     status: "Not Ordered",
   });
   // Deposit terms request a payment; conversion is not evidence of receiving one.
+  const quoteInvoice=acceptedQuoteInvoice(proposal);
   const [invoice] = await tx
     .insert(invoicesTable)
     .values({
       id: randomUUID(),
       invoiceNumber: await nextDocumentNumber(tx, "invoice"),
       jobId: job.id,
-      customerId: job.customerId,
+      customerId,
       jobNumber: job.jobNumber,
       customerName: proposal.customerName,
-      lineItems: [
-        {
-          id: randomUUID(),
-          description:
-            proposal.scopeOfWork || `${proposal.flooringType} installation`,
-          category: "Materials",
-          quantity: 1,
-          unitPrice: proposal.estimatedPrice,
-        },
-      ],
-      subtotal: proposal.estimatedPrice,
-      taxableAmount: proposal.estimatedPrice,
-      total: proposal.estimatedPrice,
+      ...quoteInvoice,
       depositAmount: 0,
-      balanceAmount: proposal.estimatedPrice,
       status: "Draft",
       issueDate: now.slice(0, 10),
       dueDate: "",
@@ -368,6 +404,7 @@ export async function convertProposal(tx: Transaction, proposalId: string) {
       updatedAt: now,
     })
     .returning();
+  if(cutover)await consumeCutoverInvoice(tx,job,invoice,proposal.id,{source:"accepted_remaining_quote",proposalId:proposal.id,proposalRevision:proposal.revision,invoice:quoteInvoice},cutoverOptions.actorUserId??"",cutoverOptions.expectedCutoverRevision,{...quoteInvoice,taxAmount:0,depositAmount:0});
   await tx
     .update(proposalsTable)
     .set({
@@ -382,6 +419,6 @@ export async function convertProposal(tx: Transaction, proposalId: string) {
   return {
     job,
     invoice,
-    materialsCreated: snapshot?.lines.length ?? proposal.lineItems.length,
+    materialsCreated,
   };
 }

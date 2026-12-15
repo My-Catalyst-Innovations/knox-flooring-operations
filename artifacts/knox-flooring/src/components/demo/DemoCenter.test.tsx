@@ -2,9 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DemoCenter } from "./DemoCenter";
 import type { TrainingStatus } from "./training-types";
-import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
-const mocks = vi.hoisted(() => ({ api: vi.fn(), navigate: vi.fn(), switchPersona: vi.fn(), user: { role: "owner" as const, actualRole: "owner" as "owner" | undefined, previewRole: null as null | "sales" } }));
+const mocks = vi.hoisted(() => ({ api: vi.fn(), navigate: vi.fn(), switchPersona: vi.fn(), user: { role: "owner" as "owner" | "sales" | "operations" | "installer", actualRole: "owner" as "owner" | undefined, previewRole: null as null | "sales" } }));
 vi.mock("@workspace/api-client-react", () => ({ customFetch: mocks.api }));
 vi.mock("wouter", () => ({ useLocation: () => ["/", mocks.navigate] }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: mocks.user, switchPersona: mocks.switchPersona }) }));
@@ -17,7 +17,7 @@ const mission = {
 
 function status(kind: "info" | "action" = "info"): TrainingStatus {
   return {
-    enabled: true, manifestVersion: "test", preferences, runs: [], pageGuides: [{ key: "dashboard", name: "Dashboard", route: "/", role: ["owner"], summary: "Daily priorities", target: "nav-dashboard", narration: "Dashboard help" }],
+    enabled: true, practice: { enabled: true, url: null }, lessons: [], manifestVersion: "test", preferences, runs: [], pageGuides: [{ key: "dashboard", name: "Dashboard", route: "/", role: ["owner"], summary: "Daily priorities", target: "nav-dashboard", narration: "Dashboard help" }],
     narration: { provider: "ElevenLabs", voice: "Adam - Engaging, Friendly and Bright", model: "eleven_multilingual_v2" },
     missions: [{ ...mission, steps: [{ ...mission.steps[0], kind }] }],
   };
@@ -56,7 +56,7 @@ function narrationResponse(provider = "ElevenLabs", fallback = false) {
 }
 
 describe("DemoCenter", () => {
-  beforeEach(() => { vi.clearAllMocks(); mocks.user.actualRole = "owner"; mocks.user.previewRole = null; });
+  beforeEach(() => { vi.clearAllMocks(); mocks.switchPersona.mockReset(); mocks.user.role = "owner"; mocks.user.actualRole = "owner"; mocks.user.previewRole = null; });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("opens from the persistent Training control and completes an informational step", async () => {
@@ -72,40 +72,33 @@ describe("DemoCenter", () => {
     expect(await screen.findByText("Training Center")).toBeInTheDocument();
   });
 
-  it("requires interaction with an action target before verification", async () => {
+  it("asks the server to verify a saved practice record without supplying a client interaction result", async () => {
     installApi("action");
-    render(<><button data-training-id="nav-dashboard">Dashboard target</button><DemoCenter /></>);
+    render(<><button data-training-id="nav-dashboard">Save practice record</button><DemoCenter /></>);
     await waitFor(() => expect(mocks.api).toHaveBeenCalled());
     fireEvent(window, new Event("knox:demo-center"));
     fireEvent.click(await screen.findByRole("button", { name: /start silently/i }));
-    expect(await screen.findByText("Your command center")).toBeInTheDocument();
-    const verify = await screen.findByRole("button", { name: /verify & complete/i });
-    expect(verify).toBeDisabled();
-    fireEvent.click(screen.getByText("Dashboard target"));
-    expect(verify).toBeEnabled();
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "Save practice record" }));
+    expect(await screen.findByText(/verification checks the saved practice record/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /verify & complete/i }));
+    await waitFor(() => expect(mocks.api).toHaveBeenCalledWith(expect.stringMatching(/verify$/), expect.objectContaining({
+      body: JSON.stringify({ runId: "run-1", stepId: "executive-dashboard", skipped: false }),
+    })));
   });
 
-  it("captures pointer interaction before an action control can re-render", async () => {
-    installApi("action");
-    render(<><button data-training-id="nav-dashboard">Generate AI recommendations</button><DemoCenter /></>);
+  it("shows live lesson outlines and links to separate practice without starting a mission", async () => {
+    const training = status();
+    mocks.api.mockResolvedValue({
+      ...training, practice: { enabled: false, url: "https://practice.example.test" },
+      missions: [], lessons: [mission],
+    });
+    render(<DemoCenter />);
     await waitFor(() => expect(mocks.api).toHaveBeenCalled());
     fireEvent(window, new Event("knox:demo-center"));
-    fireEvent.click(await screen.findByRole("button", { name: /start silently/i }));
-    const target = await screen.findByRole("button", { name: "Generate AI recommendations" });
-    fireEvent.pointerDown(target);
-    expect(await screen.findByText(/highlighted control used/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /verify & complete/i })).toBeEnabled();
-  });
-
-  it("accepts the registered interaction emitted by trained action buttons", async () => {
-    installApi("action");
-    render(<><Button data-training-id="nav-dashboard">Generate AI recommendations</Button><DemoCenter /></>);
-    await waitFor(() => expect(mocks.api).toHaveBeenCalled());
-    fireEvent(window, new Event("knox:demo-center"));
-    fireEvent.click(await screen.findByRole("button", { name: /start silently/i }));
-    fireEvent.click(await screen.findByRole("button", { name: "Generate AI recommendations" }));
-    expect(await screen.findByText(/highlighted control used/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /verify & complete/i })).toBeEnabled();
+    expect(await screen.findByText("Executive Tour")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /open fictional practice workspace/i })).toHaveAttribute("href", "https://practice.example.test");
+    expect(screen.queryByRole("button", { name: /start silently/i })).toBeNull();
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
   it("keeps a contextual Page Guide available outside missions", async () => {
@@ -160,7 +153,7 @@ describe("DemoCenter", () => {
     fireEvent.click(await screen.findByRole("button", { name: /start with voice/i }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const request = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    fireEvent.click(screen.getByRole("button", { name: "Mute narration" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Mute narration" }));
     expect(request[1].signal?.aborted).toBe(true);
     await act(async () => { resolveAudio(narrationResponse("OpenAI", true)); });
     expect(audio.audio).not.toHaveBeenCalled();
@@ -201,4 +194,105 @@ describe("DemoCenter", () => {
     expect(screen.getByText(/ElevenLabs · Selected teaching voice/)).toBeInTheDocument();
     expect(screen.queryByText(/Playing the backup voice/i)).not.toBeInTheDocument();
   });
+  it("offers explicit resume for an active mission from another perspective", async () => {
+    const training = status();
+    training.missions = [{ ...mission, key: "sales", name: "Sales mission", role: "sales" }];
+    const run = { id: "other-role-run", userId: "owner", missionKey: "sales", manifestVersion: "test", status: "active" as const, currentStep: 0, voiceEnabled: false, checkpoints: [], startedAt: "now", updatedAt: "now" };
+    training.runs = [run];
+    mocks.switchPersona.mockImplementation(async () => { mocks.user.role = "sales"; mocks.user.previewRole = "sales"; });
+    mocks.api.mockImplementation((path: string) => {
+      if (path === "/api/demo/status") return Promise.resolve(training);
+      if (path === "/api/demo/missions/sales") return Promise.resolve(run);
+      throw new Error("Unexpected request: " + path);
+    });
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    await screen.findByRole("button", { name: /open dashboard page guide/i });
+    expect(screen.queryByText("Your command center")).not.toBeInTheDocument();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(mocks.switchPersona).toHaveBeenCalledWith("sales"));
+    expect(await screen.findByText("Your command center")).toBeInTheDocument();
+  });
+
+  it("hides an active lesson immediately after switching away from its role", async () => {
+    installApi();
+    const view = render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start silently/i }));
+    expect(await screen.findByText("Your command center")).toBeInTheDocument();
+    mocks.user.role = "operations";
+    view.rerender(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    await waitFor(() => expect(screen.queryByText("Your command center")).not.toBeInTheDocument());
+  });
+
+  it("lets business dialogs own focus and Escape while training stays paused visually", async () => {
+    installApi();
+    const content = (open: boolean) => <><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /><Dialog open={open}><DialogContent><DialogTitle>Record receipt</DialogTitle><DialogDescription>Save the actual delivery.</DialogDescription><input aria-label="Received boxes" /></DialogContent></Dialog></>;
+    const view = render(content(false));
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start silently/i }));
+    expect(await screen.findByText("Your command center")).toBeInTheDocument();
+    view.rerender(content(true));
+    await waitFor(() => expect(document.querySelector('aside[aria-labelledby="training-step-title"]')).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Record receipt" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByLabelText("Received boxes"), { key: "Escape" });
+    expect(mocks.api.mock.calls.some(([path]) => String(path).endsWith("/exit"))).toBe(false);
+    view.rerender(content(false));
+    expect(await screen.findByText("Your command center")).toBeInTheDocument();
+  });
+
+  it("leaves Escape with a newly opened business dialog before its observer runs", async () => {
+    installApi();
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start silently/i }));
+    expect(await screen.findByRole("dialog", { name: "Your command center" })).toBeInTheDocument();
+    const businessDialog = document.createElement("div");
+    businessDialog.setAttribute("role", "dialog");
+    businessDialog.setAttribute("data-state", "open");
+    const input = document.createElement("input");
+    businessDialog.append(input);
+    try {
+      act(() => {
+        // The first keystroke may arrive before MutationObserver updates React.
+        document.body.append(businessDialog);
+        fireEvent.keyDown(input, { key: "Escape" });
+      });
+      expect(mocks.api.mock.calls.some(([path]) => String(path).endsWith("/exit"))).toBe(false);
+    } finally {
+      act(() => businessDialog.remove());
+    }
+  });
+
+  it("labels skipped completion without claiming verified practice", async () => {
+    const training = status();
+    training.runs = [{ id: "skipped-run", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "completed", currentStep: 0, voiceEnabled: false, checkpoints: ["executive-dashboard:skipped"], startedAt: "now", updatedAt: "now" }];
+    mocks.api.mockResolvedValue(training);
+    render(<DemoCenter />);
+    fireEvent(window, new Event("knox:demo-center"));
+    expect(await screen.findByText("Finished with skipped steps — restart to practice")).toBeInTheDocument();
+    expect(screen.queryByText("Completed and verified")).not.toBeInTheDocument();
+  });
+
+  it("shows the title at the top when advancing a scrolled training panel", async () => {
+    const training = status();
+    training.missions[0].steps.push({ ...mission.steps[0], id: "next-step", title: "Next step heading" });
+    const run = { id: "run-1", userId: "owner", missionKey: "executive", manifestVersion: "test", status: "active", currentStep: 0, voiceEnabled: false, checkpoints: [], startedAt: "now", updatedAt: "now" };
+    mocks.api.mockImplementation((path: string) => {
+      if (path === "/api/demo/status") return Promise.resolve(training);
+      if (path.endsWith("/start")) return Promise.resolve(run);
+      if (path.endsWith("/verify")) return Promise.resolve({ ...run, currentStep: 1 });
+      throw new Error("Unexpected request: " + path);
+    });
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start silently/i }));
+    const panel = await screen.findByRole("dialog", { name: "Your command center" });
+    panel.scrollTop = 250;
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    const nextPanel = await screen.findByRole("dialog", { name: "Next step heading" });
+    expect(nextPanel.scrollTop).toBe(0);
+  });
+
 });

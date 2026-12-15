@@ -47,7 +47,7 @@ export function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
     <div className="flex flex-col h-full bg-sidebar text-sidebar-foreground">
       <div className="border-b border-sidebar-border px-5 py-5">
         <ProductBrand dark />
-        <p className="mt-4 truncate border-t border-white/10 pt-3 text-xs text-slate-300" title={settings.companyName}>{settings.companyName || "Knoxville Flooring Center"}</p>
+        <p className="mt-4 truncate border-t border-white/10 pt-3 text-xs text-slate-300" title={settings.companyName}>{settings.companyName || "Company workspace"}</p>
       </div>
       <nav aria-label="Main navigation" className="flex-1 py-4 px-3 space-y-4 overflow-y-auto">
         {navGroups.map((group) => ({ ...group, items: group.items.filter((item) => canAccess(item, user?.role ?? "installer")) })).filter((group) => group.items.length > 0).map((group) => (
@@ -91,7 +91,7 @@ export function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
         ))}
       </nav>
       <div className="p-3 border-t border-sidebar-border">
-        {utilities.length > 0 && <DropdownMenu><DropdownMenuTrigger className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-left text-sm text-slate-300 hover:bg-sidebar-accent hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><Settings className="h-4 w-4" />Workspace tools<ChevronUp className="ml-auto h-4 w-4" /></DropdownMenuTrigger><DropdownMenuContent side="top" align="start" className="w-56">{utilities.map((item) => <DropdownMenuItem key={item.href} asChild><Link href={item.href} onClick={onNavigate} aria-current={location === item.href ? "page" : undefined}><item.icon className="mr-2 h-4 w-4" />{item.name}</Link></DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
+        {utilities.length > 0 && <DropdownMenu modal={!onNavigate}><DropdownMenuTrigger className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-left text-sm text-slate-300 hover:bg-sidebar-accent hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><Settings className="h-4 w-4" />Workspace tools<ChevronUp className="ml-auto h-4 w-4" /></DropdownMenuTrigger><DropdownMenuContent side="top" align="start" className="w-56">{utilities.map((item) => <DropdownMenuItem key={item.href} asChild><Link href={item.href} onClick={onNavigate} aria-current={location === item.href ? "page" : undefined}><item.icon className="mr-2 h-4 w-4" />{item.name}</Link></DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
         <div className="flex items-center gap-3 px-3 py-2">
           <div className="w-9 h-9 rounded-full bg-sidebar-accent flex items-center justify-center text-sm font-semibold text-sidebar-accent-foreground border border-sidebar-border">
             {getInitials(user?.name || settings.ownerName)}

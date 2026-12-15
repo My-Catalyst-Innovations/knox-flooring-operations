@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, or, and, inArray, sql } from "drizzle-orm";
+import { eq, ne, or, and, inArray, sql } from "drizzle-orm";
 import {
   db,
   jobsTable,
@@ -23,6 +23,7 @@ import {
 } from "@workspace/api-zod";
 import { stripNulls } from "../lib/strip-nulls";
 import { depositAmountFor } from "./proposals";
+import { isPortalPhoto, publishedLogoUrl } from "../lib/file-store";
 
 const router: IRouter = Router();
 
@@ -63,7 +64,7 @@ async function publicQuotePayload(proposal: ProposalRow) {
     signature: proposal.signature,
     company: {
       companyName: settings?.companyName ?? "",
-      companyLogoUrl: settings?.companyLogoUrl ?? null,
+      companyLogoUrl: publishedLogoUrl(settings?.companyLogoUrl),
       customerAccentColor: settings?.customerAccentColor ?? "#7B00F5",
       address: settings?.address ?? "",
       phone: settings?.phone ?? "",
@@ -175,7 +176,9 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
   const invoiceRows = await db
     .select()
     .from(invoicesTable)
-    .where(eq(invoicesTable.jobId, job.id));
+    .where(
+      and(eq(invoicesTable.jobId, job.id), ne(invoicesTable.status, "Draft")),
+    );
   const sortedInvoices = [...invoiceRows].sort((a, b) =>
     (b.issueDate || "").localeCompare(a.issueDate || ""),
   );
@@ -192,6 +195,7 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
       total: inv.total,
       depositAmount: inv.depositAmount,
       paidAmount: inv.paidAmount,
+      creditedAmount: inv.creditedAmount,
       balanceAmount: inv.balanceAmount,
       refundedAmount: inv.refundedAmount,
       taxCode: inv.taxCode,
@@ -206,12 +210,15 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
 
   // Payment balances are imported from QuickBooks when connected.
   const invoicedTotal = sortedInvoices
-    .filter((inv) => inv.status !== "Draft" && inv.status !== "Voided")
+    .filter((inv) => inv.status !== "Voided")
     .reduce((sum, inv) => sum + (inv.total || 0), 0);
   const outstanding = sortedInvoices
-    .filter((inv) => inv.status !== "Draft" && inv.status !== "Voided")
+    .filter((inv) => inv.status !== "Voided")
     .reduce((sum, inv) => sum + Math.max(0, inv.balanceAmount || 0), 0);
-  const paidTotal = Math.max(0, invoicedTotal - outstanding);
+    const paidTotal = sortedInvoices.filter(inv => inv.status !== "Voided")
+      .reduce((sum, inv) => sum + Math.max(0, inv.depositAmount + inv.paidAmount - inv.refundedAmount), 0);
+    const creditedTotal = sortedInvoices.filter(inv => inv.status !== "Voided").reduce((sum, inv) => sum + (inv.creditedAmount ?? 0), 0);
+    const refundedTotal = sortedInvoices.filter(inv => inv.status !== "Voided").reduce((sum, inv) => sum + inv.refundedAmount, 0);
 
   const publicJob = stripNulls({
     jobNumber: job.jobNumber,
@@ -225,13 +232,16 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
     estCompletionDate: job.estCompletionDate,
     status: job.status,
     stageHistory: job.stageHistory,
-    photos: photos.map(stripNulls),
+    photos: photos.filter((photo) => isPortalPhoto(photo.objectPath)).map((photo) => stripNulls({
+      ...photo,
+      objectPath: `/api/public/jobs/${encodeURIComponent(params.data.token)}/photos/${encodeURIComponent(photo.id)}`,
+    })),
     quote,
     invoices,
-    balance: { invoicedTotal, paidTotal, outstanding },
+      balance: { invoicedTotal, paidTotal, creditedTotal, refundedTotal, outstanding },
     company: {
       companyName: settings?.companyName ?? "",
-      companyLogoUrl: settings?.companyLogoUrl ?? null,
+      companyLogoUrl: publishedLogoUrl(settings?.companyLogoUrl),
       customerAccentColor: settings?.customerAccentColor ?? "#7B00F5",
       address: settings?.address ?? "",
       phone: settings?.phone ?? "",

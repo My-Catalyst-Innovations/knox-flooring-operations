@@ -1,6 +1,8 @@
+import { safeDiagnostic } from "./safe-logging";
+import { workspaceEnvironment, workspaceScopeKey } from "@workspace/db/workspace";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { db, measurementsTable, leadsTable, jobsTable } from "@workspace/db";
+import { db, withWorkspaceConnection, measurementsTable, leadsTable, jobsTable } from "@workspace/db";
 import { logger } from "./logger";
 import { customerKey } from "./customer-key";
 import {
@@ -232,8 +234,7 @@ async function resolveRefs(
   return { leadId, jobId };
 }
 
-let timer: NodeJS.Timeout | null = null;
-let running = false;
+const timers = new Map<string, NodeJS.Timeout>();
 
 /**
  * Start the automatic background sync loop. Runs on an interval and no-ops
@@ -242,38 +243,43 @@ let running = false;
  * "Sync now" route remains available as an on-demand override.
  */
 export function startAutoSync(): void {
+  const key = workspaceScopeKey();
+  if (timers.has(key)) return;
+  const env = workspaceEnvironment();
   const enabled =
-    (process.env.MEASURE_SQUARE_AUTO_SYNC ?? "true").toLowerCase() !== "false";
+    (env.MEASURE_SQUARE_AUTO_SYNC ?? "true").toLowerCase() !== "false";
   if (!enabled) {
     logger.info("Measure Square auto-sync disabled via MEASURE_SQUARE_AUTO_SYNC");
     return;
   }
   const intervalMs = Math.max(
     60_000,
-    Number(process.env.MEASURE_SQUARE_SYNC_INTERVAL_MS) || 5 * 60_000,
+    Number(env.MEASURE_SQUARE_SYNC_INTERVAL_MS) || 5 * 60_000,
   );
 
+  let running = false;
   const tick = async (): Promise<void> => {
     if (running) return;
     // Skip the work entirely when there are no credentials.
     if (!isConfigured()) return;
     running = true;
     try {
-      const result = await runSync();
+      const result = await withWorkspaceConnection(() => runSync());
       logger.info(
         { pulled: result.pulled, pushed: result.pushed, errors: result.errors.length },
         "Measure Square auto-sync ran",
       );
     } catch (err) {
-      logger.warn({ err }, "Measure Square auto-sync failed");
+      logger.warn(safeDiagnostic("measure_square_sync_failed", err), "Measure Square auto-sync failed");
     } finally {
       running = false;
     }
   };
 
-  timer = setInterval(() => {
+  const timer = setInterval(() => {
     void tick();
   }, intervalMs);
+  timers.set(key, timer);
   // Don't keep the event loop alive solely for the sync timer.
   if (typeof timer.unref === "function") timer.unref();
 
@@ -283,8 +289,10 @@ export function startAutoSync(): void {
 }
 
 export function stopAutoSync(): void {
+  const key = workspaceScopeKey();
+  const timer = timers.get(key);
   if (timer) {
     clearInterval(timer);
-    timer = null;
+    timers.delete(key);
   }
 }

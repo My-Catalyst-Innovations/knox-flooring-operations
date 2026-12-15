@@ -50,6 +50,223 @@
       "when": 1792800785184,
       "tag": "0006_job_history_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795192500878,
+      "tag": "0007_job_updates",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795192500879,
+      "tag": "0008_warehouse_inventory",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795192500880,
+      "tag": "0009_supplier_catalog",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795192500881,
+      "tag": "0010_outlook_calendar",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795195591849,
+      "tag": "0011_inventory_issue_cost",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795202715983,
+      "tag": "0012_purchase_orders_and_bins",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1795203365618,
+      "tag": "0013_inventory_quantity_precision",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795216234400,
+      "tag": "0014_inventory_purchase_costing",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1795216899072,
+      "tag": "0015_purchase_receipt_damage",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1795221197299,
+      "tag": "0016_job_purchasing_and_physical_pieces",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795221587189,
+      "tag": "0017_staging_counts_and_operational_kpis",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1795226523801,
+      "tag": "0018_workspace_identity_and_purchase_units",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1795449538367,
+      "tag": "0019_outlook_mailbox_sender",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1795455420720,
+      "tag": "0020_physical_piece_cost_provenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795455458335,
+      "tag": "0021_user_profiles",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1795456080384,
+      "tag": "0022_outlook_external_change_review",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1795457356439,
+      "tag": "0023_microsoft_selected_files",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795461790952,
+      "tag": "0024_job_accounting_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1795475481787,
+      "tag": "0025_customer_import_review",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1795479572008,
+      "tag": "0026_legacy_history_archive",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1795481094094,
+      "tag": "0027_sms_consent_preferences",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795482193585,
+      "tag": "0028_supplier_contact_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1795482702117,
+      "tag": "0029_open_po_outstanding_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1795486468757,
+      "tag": "0030_active_job_cutover_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1795493353832,
+      "tag": "0031_vendor_bill_receipt_allocations",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796061600000,
+      "tag": "0032_reviewed_opening_cost",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796651584609,
+      "tag": "0033_creation_request_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796659684611,
+      "tag": "0034_customer_review_url",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797008309164,
+      "tag": "0035_financial_cutover_register",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797258854014,
+      "tag": "0036_quickbooks_quantity_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797346349472,
+      "tag": "0037_invoice_verified_credits",
+      "breakpoints": true
     }
   ]
 }

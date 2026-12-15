@@ -1,3 +1,6 @@
+import { assertCalendarPublicationAllowed } from "./calendar-publication-policy";
+import { safeDiagnostic } from "./safe-logging";
+import { workspaceEnvironment } from "@workspace/db/workspace";
 import { logger } from "./logger";
 
 // Two-way Google Calendar sync.
@@ -34,15 +37,13 @@ interface CachedToken {
 let cachedToken: CachedToken | null = null;
 
 async function getAccessToken(): Promise<string> {
-  if (cachedToken && cachedToken.expiresAt > Date.now() + 60_000) {
-    return cachedToken.accessToken;
-  }
-
-  const hostname = process.env.REPLIT_CONNECTORS_HOSTNAME;
-  const xReplitToken = process.env.REPL_IDENTITY
-    ? "repl " + process.env.REPL_IDENTITY
-    : process.env.WEB_REPL_RENEWAL
-      ? "depl " + process.env.WEB_REPL_RENEWAL
+  assertCalendarPublicationAllowed();
+  const env = workspaceEnvironment();
+  const hostname = env.REPLIT_CONNECTORS_HOSTNAME;
+  const xReplitToken = env.REPL_IDENTITY
+    ? "repl " + env.REPL_IDENTITY
+    : env.WEB_REPL_RENEWAL
+      ? "depl " + env.WEB_REPL_RENEWAL
       : null;
 
   if (!hostname || !xReplitToken) {
@@ -50,6 +51,9 @@ async function getAccessToken(): Promise<string> {
       "Google Calendar is not connected. Connect it in the integrations panel to enable sync.",
       503,
     );
+  }
+  if (cachedToken && cachedToken.expiresAt > Date.now() + 60_000) {
+    return cachedToken.accessToken;
   }
 
   let data: {
@@ -149,7 +153,7 @@ async function calFetch(
   if (res.status === 204) return null;
   if (!res.ok) {
     const detail = await safeText(res);
-    logger.warn({ status: res.status, detail }, "Google Calendar API error");
+    logger.warn(safeDiagnostic("google_calendar_failed", { status: res.status }), "Google Calendar API error");
     throw new GoogleCalendarError(`Google Calendar error: ${detail}`, 502);
   }
   if (res.headers.get("content-length") === "0") return null;
@@ -294,6 +298,8 @@ export async function gcalPatchEvent(
 }
 
 export async function gcalDeleteEvent(eventId: string): Promise<void> {
+  // Do not let the best-effort delete catch turn a mode refusal into success.
+  assertCalendarPublicationAllowed();
   try {
     await calFetch(
       `/calendars/${CALENDAR_ID}/events/${encodeURIComponent(eventId)}`,

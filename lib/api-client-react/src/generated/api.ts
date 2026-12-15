@@ -22,6 +22,7 @@ import type {
 import type {
   CloseInventoryReservationBody,
   Communication,
+  CompletionCommitment,
   ConvertEstimateDraftBody,
   ConvertLeadBody,
   ConvertProposalResult,
@@ -38,6 +39,7 @@ import type {
   Customer,
   CustomerSite,
   DraftConversion,
+  EmailDeliveryStatus,
   Error,
   ErrorEnvelope,
   EstimateDraft,
@@ -103,12 +105,15 @@ import type {
   SendSmsRequest,
   Settings,
   SettingsUpdate,
+  SmsDeliveryStatus,
+  StagnantInventoryReport,
   SyncMeasurementsRequest,
   SyncMeasurementsResult,
   Task,
   TaskInput,
   TaskUpdate,
   TransitionJobBody,
+  UpdateCompletionCommitmentBody,
   UpdateCrewBody,
   UpdateCrewBookingBody,
   UpdateCustomerBody,
@@ -1540,6 +1545,160 @@ export const useSendSms = <TError = ErrorType<Error>,
       > => {
       return useMutation(getSendSmsMutationOptions(options));
     }
+
+export const getGetEmailDeliveryStatusUrl = () => {
+
+
+
+
+  return `/api/communications/email/status`
+}
+
+/**
+ * @summary Determine whether company email senders are available
+ */
+export const getEmailDeliveryStatus = async ( options?: RequestInit): Promise<EmailDeliveryStatus> => {
+
+  return customFetch<EmailDeliveryStatus>(getGetEmailDeliveryStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetEmailDeliveryStatusQueryKey = () => {
+    return [
+    `/api/communications/email/status`
+    ] as const;
+    }
+
+
+export const getGetEmailDeliveryStatusQueryOptions = <TData = Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetEmailDeliveryStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getEmailDeliveryStatus>>> = ({ signal }) => getEmailDeliveryStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetEmailDeliveryStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getEmailDeliveryStatus>>>
+export type GetEmailDeliveryStatusQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Determine whether company email senders are available
+ */
+
+export function useGetEmailDeliveryStatus<TData = Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetEmailDeliveryStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getGetSmsDeliveryStatusUrl = () => {
+
+
+
+
+  return `/api/communications/sms/status`
+}
+
+/**
+ * @summary Determine whether company SMS submission is available
+ */
+export const getSmsDeliveryStatus = async ( options?: RequestInit): Promise<SmsDeliveryStatus> => {
+
+  return customFetch<SmsDeliveryStatus>(getGetSmsDeliveryStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetSmsDeliveryStatusQueryKey = () => {
+    return [
+    `/api/communications/sms/status`
+    ] as const;
+    }
+
+
+export const getGetSmsDeliveryStatusQueryOptions = <TData = Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSmsDeliveryStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSmsDeliveryStatus>>> = ({ signal }) => getSmsDeliveryStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetSmsDeliveryStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getSmsDeliveryStatus>>>
+export type GetSmsDeliveryStatusQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Determine whether company SMS submission is available
+ */
+
+export function useGetSmsDeliveryStatus<TData = Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetSmsDeliveryStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
 
 export const getListMeasurementsUrl = (params?: ListMeasurementsParams,) => {
   const normalizedParams = new URLSearchParams();
@@ -7414,6 +7573,155 @@ export const useTransitionJob = <TError = ErrorType<void>,
       > => {
       return useMutation(getTransitionJobMutationOptions(options));
     }
+
+export const getUpdateCompletionCommitmentUrl = (id: string,) => {
+
+
+
+
+  return `/api/jobs/${id}/committed-completion`
+}
+
+/**
+ * @summary Record the agreed completion date for an open job
+ */
+export const updateCompletionCommitment = async (id: string,
+    updateCompletionCommitmentBody: UpdateCompletionCommitmentBody, options?: RequestInit): Promise<CompletionCommitment> => {
+
+  return customFetch<CompletionCommitment>(getUpdateCompletionCommitmentUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      updateCompletionCommitmentBody,)
+  }
+);}
+
+
+
+
+export const getUpdateCompletionCommitmentMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCompletionCommitment>>, TError,{id: string;data: BodyType<UpdateCompletionCommitmentBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateCompletionCommitment>>, TError,{id: string;data: BodyType<UpdateCompletionCommitmentBody>}, TContext> => {
+
+const mutationKey = ['updateCompletionCommitment'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateCompletionCommitment>>, {id: string;data: BodyType<UpdateCompletionCommitmentBody>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  updateCompletionCommitment(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateCompletionCommitmentMutationResult = NonNullable<Awaited<ReturnType<typeof updateCompletionCommitment>>>
+    export type UpdateCompletionCommitmentMutationBody = BodyType<UpdateCompletionCommitmentBody>
+    export type UpdateCompletionCommitmentMutationError = ErrorType<void>
+
+    /**
+ * @summary Record the agreed completion date for an open job
+ */
+export const useUpdateCompletionCommitment = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCompletionCommitment>>, TError,{id: string;data: BodyType<UpdateCompletionCommitmentBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateCompletionCommitment>>,
+        TError,
+        {id: string;data: BodyType<UpdateCompletionCommitmentBody>},
+        TContext
+      > => {
+      return useMutation(getUpdateCompletionCommitmentMutationOptions(options));
+    }
+
+export const getGetStagnantInventoryUrl = () => {
+
+
+
+
+  return `/api/metrics/stagnant-inventory`
+}
+
+/**
+ * @summary Value current stock by days since its last stock-changing movement
+ */
+export const getStagnantInventory = async ( options?: RequestInit): Promise<StagnantInventoryReport> => {
+
+  return customFetch<StagnantInventoryReport>(getGetStagnantInventoryUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetStagnantInventoryQueryKey = () => {
+    return [
+    `/api/metrics/stagnant-inventory`
+    ] as const;
+    }
+
+
+export const getGetStagnantInventoryQueryOptions = <TData = Awaited<ReturnType<typeof getStagnantInventory>>, TError = ErrorType<void>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getStagnantInventory>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetStagnantInventoryQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getStagnantInventory>>> = ({ signal }) => getStagnantInventory({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getStagnantInventory>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetStagnantInventoryQueryResult = NonNullable<Awaited<ReturnType<typeof getStagnantInventory>>>
+export type GetStagnantInventoryQueryError = ErrorType<void>
+
+
+/**
+ * @summary Value current stock by days since its last stock-changing movement
+ */
+
+export function useGetStagnantInventory<TData = Awaited<ReturnType<typeof getStagnantInventory>>, TError = ErrorType<void>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getStagnantInventory>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetStagnantInventoryQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
 
 export const getGetOperationalMetricsUrl = (params?: GetOperationalMetricsParams,) => {
   const normalizedParams = new URLSearchParams();

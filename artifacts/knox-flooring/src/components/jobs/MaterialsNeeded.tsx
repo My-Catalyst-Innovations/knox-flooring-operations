@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { ProductBinSelect, useWarehouseBins } from "@/components/inventory/WarehouseBinSelect";
+import { StageReservationDialog } from "@/components/inventory/StageReservationDialog";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,10 +21,16 @@ import {
   useRefreshOperations,
   quantity,
   type StockSummary,
-  type Reservation,
 } from "@/lib/operations";
+import {
+  inventoryRoles,
+  warehouseName,
+  type Warehouse,
+  type WarehouseReservation,
+} from "@/lib/warehouse-inventory";
 import type { JobMaterial, Product } from "@/lib/types";
 import type { JobEntryContext } from "@workspace/api-client-react";
+import { binName, binStockQuery, type BinStock } from "@/lib/purchasing";
 
 const empty = () => ({ name: "", quantity: "", unit: "", productId: "" });
 const selectClass =
@@ -43,17 +51,21 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
     "owner",
     "operations",
   ]);
-  const reservationsQuery = useOperation<Reservation[]>(
-    "/inventory/reservations",
-    ["owner", "operations"],
+  const warehouseQuery = useOperation<Warehouse[]>(
+    "/inventory/warehouses",
+    inventoryRoles,
+  );
+  const warehouses = warehouseQuery.data ?? [];
+  const bins = useWarehouseBins();
+  const reservationsQuery = useOperation<WarehouseReservation[]>(
+    `/inventory/reservations?jobId=${encodeURIComponent(jobId)}`,
+    inventoryRoles,
   );
   const context = useOperation<JobEntryContext>(`/jobs/${jobId}/entry-context`);
   const canStock = user?.role === "owner" || user?.role === "operations";
   const materials = materialsQuery.data ?? [];
   const products = productsQuery.data ?? [];
-  const reservations = (reservationsQuery.data ?? []).filter(
-    (r) => r.jobId === jobId,
-  );
+  const reservations = reservationsQuery.data ?? [];
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(empty);
@@ -61,7 +73,14 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
   const [error, setError] = useState("");
   const [reserve, setReserve] = useState<JobMaterial | null>(null);
   const [reserveQuantity, setReserveQuantity] = useState("");
-  const [consume, setConsume] = useState<Reservation | null>(null);
+  const [reserveWarehouseId, setReserveWarehouseId] = useState("");
+  const [consume, setConsume] = useState<WarehouseReservation | null>(null);
+  const [picking, setPicking] = useState<WarehouseReservation>();
+  const pickStock = useOperation<BinStock[]>(
+    binStockQuery({ productId: picking?.productId, warehouseId: picking?.warehouseId ?? undefined }),
+    picking ? inventoryRoles : [],
+  );
+  const [consumeBinId, setConsumeBinId] = useState("");
   const [callbackId, setCallbackId] = useState("");
   const requestKey = useRef({ payload: "", key: "" });
   const run = async (action: () => Promise<unknown>, message: string) => {
@@ -118,9 +137,15 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
     event.preventDefault();
     if (!reserve?.productId) return;
     void run(async () => {
+      if (warehouseQuery.isLoading || warehouseQuery.isError) {
+        throw new Error(
+          "Warehouse locations could not load. Try again before reserving stock.",
+        );
+      }
       const data = {
         productId: reserve.productId,
         jobId,
+        warehouseId: reserveWarehouseId || null,
         quantity: Number(reserveQuantity),
       };
       const payload = JSON.stringify(data);
@@ -131,6 +156,7 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
         idempotencyKey: requestKey.current.key,
       });
       requestKey.current = { payload: "", key: "" };
+      setReserveWarehouseId("");
       setReserve(null);
     }, "Stock reserved for this job");
   };
@@ -289,11 +315,17 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
                       {quantity(reservation.quantity)}{" "}
                       {products.find((p) => p.id === reservation.productId)
                         ?.unit ?? "units"}{" "}
-                      · {reservation.status}
+                      · {warehouseName(warehouses, reservation.warehouseId)} ·{" "}
+                      {reservation.stagedBinId ? `Staged in ${binName(bins.data ?? [], reservation.stagedBinId)} · ${reservation.status}` : reservation.status}
                     </p>
                   </div>
                   {reservation.status === "Active" && (
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      {reservation.warehouseId && !reservation.stagedBinId && (
+                        <Button size="sm" variant="outline" disabled={busy || !bins.isSuccess || !warehouseQuery.isSuccess} onClick={() => setPicking(reservation)}>
+                          Pick and stage
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"
@@ -321,6 +353,7 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
                         onClick={() => {
                           setError("");
                           setConsume(reservation);
+                          setConsumeBinId("");
                           setCallbackId("");
                         }}
                       >
@@ -437,7 +470,10 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
       <Dialog
         open={!!reserve}
         onOpenChange={(v) => {
-          if (!v && !busy) setReserve(null);
+          if (!v && !busy) {
+            setReserve(null);
+            setReserveWarehouseId("");
+          }
         }}
       >
         <DialogContent>
@@ -454,6 +490,21 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
               Reserving sets stock aside for this job without recording
               consumption.
             </p>
+            <Label htmlFor="reserve-warehouse">Reserve at warehouse</Label>
+            <select
+              id="reserve-warehouse"
+              className={selectClass}
+              disabled={warehouseQuery.isLoading || warehouseQuery.isError}
+              value={reserveWarehouseId}
+              onChange={(event) => setReserveWarehouseId(event.target.value)}
+            >
+              <option value="">Unassigned</option>
+              {warehouses.map((warehouse) => (
+                <option key={warehouse.id} value={warehouse.id}>
+                  {warehouse.name}
+                </option>
+              ))}
+            </select>
             <Label htmlFor="reserve-quantity">Quantity ({reserve?.unit})</Label>
             <Input
               id="reserve-quantity"
@@ -492,6 +543,9 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
             {products.find((p) => p.id === consume?.productId)?.unit ?? "units"}{" "}
             as used. Inventory and job material cost update together.
           </p>
+          {consume?.stagedBinId && <p className="text-sm">Issue from staged bin {binName(bins.data ?? [], consume.stagedBinId)}.</p>}
+          {consume?.warehouseId && !consume.stagedBinId && <ProductBinSelect label="Issue from bin" productId={consume.productId} warehouseId={consume.warehouseId} bins={bins.data ?? []} value={consumeBinId} onChange={setConsumeBinId} disabled={busy || bins.isLoading || bins.isError} />}
+          {consume?.warehouseId && bins.isError && <p role="alert" className="text-sm text-destructive">Could not load warehouse bins. <button type="button" className="underline" onClick={() => void bins.refetch()}>Retry</button></p>}
           <Label htmlFor="consume-callback">Work category</Label>
           <select
             id="consume-callback"
@@ -508,7 +562,7 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
           </select>
           <DialogFooter>
             <Button
-              disabled={busy || !consume}
+              disabled={busy || !consume || Boolean(consume.warehouseId && (bins.isLoading || bins.isError))}
               onClick={() => {
                 if (consume)
                   void run(async () => {
@@ -518,6 +572,7 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
                       {
                         revision: consume.revision,
                         status: "Consumed",
+                        ...(consume.warehouseId ? { binId: consume.stagedBinId || consumeBinId || null } : {}),
                         callbackId: callbackId || undefined,
                       },
                     );
@@ -530,6 +585,18 @@ export function MaterialsNeeded({ jobId }: { jobId: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {picking && (
+        <StageReservationDialog reservation={picking}
+          unit={products.find((product) => product.id === picking.productId)?.unit ?? "units"}
+          warehouses={warehouses} bins={bins.data ?? []} stock={pickStock.data ?? []}
+          stockStatus={pickStock.isError ? "unavailable" : pickStock.isLoading ? "loading" : undefined}
+          onClose={() => setPicking(undefined)}
+          onSaved={() => {
+            setPicking(undefined);
+            toast({ title: "Reserved stock staged for the job" });
+            void refresh();
+          }} />
+      )}
     </Card>
   );
 }

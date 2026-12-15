@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "rootDir": "..", "incremental": false, "noEmit": true },
+  "include": ["invoice-settlement-workflow.ts"]
+}

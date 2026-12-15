@@ -12,11 +12,14 @@ import {
   settingsTable,
   customersTable,
   customerSitesTable,
+  measurementsTable,
+  leadsTable,
 } from "@workspace/db";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { parse } from "./domain-http";
 import { DomainError } from "./operations-rules";
+import { estimateMeasurementSourceSchema, reviewEstimateMeasurementSource } from "./estimate-measurement-source";
 
 export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export const estimateInputSchema = z.object({
@@ -24,6 +27,7 @@ export const estimateInputSchema = z.object({
   customerId: z.string().optional(),
   siteId: z.string().optional(),
   leadId: z.string().optional(),
+  measurementSource: estimateMeasurementSourceSchema.optional(),
   city: z.string().max(200),
   flooringType: z.string().max(100),
   rooms: z
@@ -125,9 +129,14 @@ export async function reviewedEstimate(
   previous?: Record<string, unknown> | null,
 ): Promise<EstimateSnapshot> {
   const input = parse(estimateInputSchema, raw) as EstimateInput;
+  const prior = previous as unknown as EstimateSnapshot | undefined;
+  await reviewEstimateMeasurementSource(input, prior?.inputs, async (measurementId, leadId) => {
+    const [measurement] = await tx.select().from(measurementsTable).where(eq(measurementsTable.id, measurementId)).for("share");
+    const [lead] = await tx.select().from(leadsTable).where(eq(leadsTable.id, leadId)).for("share");
+    return { measurement, lead };
+  });
   await validateCustomerLinks(tx, input.customerId, input.siteId);
   const products = await tx.select().from(productsTable);
-  const prior = previous as unknown as EstimateSnapshot | undefined;
   for (const line of input.lines) {
     const product = products.find((p) => p.id === line.productId);
     const old = prior?.inputs?.lines.find(

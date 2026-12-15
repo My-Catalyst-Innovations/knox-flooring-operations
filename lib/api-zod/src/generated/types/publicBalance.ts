@@ -8,6 +8,11 @@
 
 export interface PublicBalance {
   invoicedTotal: number;
+  /** Net cash collected: recorded cash payments plus invoice deposits once, less verified refunds. Applied credits are excluded. */
   paidTotal: number;
+  /** Applied customer credits, separate from cash collected. */
+  readonly creditedTotal?: number;
+  /** Verified cash returned, already deducted from paidTotal. */
+  readonly refundedTotal?: number;
   outstanding: number;
 }

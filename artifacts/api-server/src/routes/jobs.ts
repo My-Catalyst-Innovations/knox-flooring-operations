@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { randomBytes, randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
-import { db, jobsTable, type JobInsert, type StageEvent } from "@workspace/db";
+import { eq, getTableColumns, sql } from "drizzle-orm";
+import { db, jobsTable, materialUsageTable, type JobInsert, type StageEvent } from "@workspace/db";
 import {
   ListJobsResponse,
   CreateJobBody,
@@ -20,8 +20,27 @@ import { DomainError } from "../lib/operations-rules";
 import { nextDocumentNumber } from "../lib/conversions";
 import { ensureCustomer, validateCustomerLinks } from "../lib/estimate-service";
 import { deleteUnreferencedJob } from "../lib/job-deletion";
+import { reviewedLaborCostCentsSql } from "../lib/quickbooks-job-cost";
+import { jobCutoverMoneyKeys, jobMigrationCutover } from "../lib/job-cutover";
 
 const router: IRouter = Router();
+
+function selectJobsWithMaterialCost() {
+  const laborCents=reviewedLaborCostCentsSql(sql.raw("labor_entries.hours"),sql.raw("labor_entries.hourly_cost"));
+  const usageCost = db.select({
+    total: sql<number | null>`round(sum(${materialUsageTable.cost}::numeric), 2)::double precision`.as("total"),
+  })
+    .from(materialUsageTable)
+    .where(eq(materialUsageTable.jobId, jobsTable.id))
+    .as("usage_cost");
+  return db.select({
+    ...getTableColumns(jobsTable),
+    trackedMaterialCost: usageCost.total,
+    trackedLaborCost: sql<number|null>`(SELECT (COALESCE(sum(CASE WHEN EXISTS(SELECT 1 FROM job_expenses WHERE related_labor_entry_id=labor_entries.id) THEN 0 ELSE ${laborCents} END),0) / 100)::double precision FROM labor_entries WHERE job_id=${jobsTable.id} AND cost_reviewed=true HAVING count(*)>0)`,
+    unpricedLaborCount: sql<number>`(SELECT count(*)::integer FROM labor_entries WHERE job_id=${jobsTable.id} AND cost_reviewed=false)`,
+    trackedExpenseCost: sql<number>`(SELECT (COALESCE(sum(amount_cents),0)::numeric / 100)::double precision FROM job_expenses WHERE job_id=${jobsTable.id})`,
+  }).from(jobsTable).leftJoinLateral(usageCost, sql`true`);
+}
 
 function nextJobNumber(existing: string[]): string {
   const nums = existing
@@ -35,17 +54,21 @@ function generateShareToken(): string {
   return randomBytes(12).toString("hex");
 }
 
-router.get("/jobs", async (_req, res): Promise<void> => {
-  const jobs = await db.select().from(jobsTable);
-  res.json(ListJobsResponse.parse(jobs.map(stripNulls)));
-});
+function preserveJobNulls(job: typeof jobsTable.$inferSelect) {
+  return { ...stripNulls(job), ...Object.fromEntries(jobCutoverMoneyKeys.map(key => [key,job[key]])) };
+}
+router.get("/jobs", domainRoute(async (_req, res): Promise<void> => {
+  const jobs = await selectJobsWithMaterialCost();
+  const parsed=ListJobsResponse.parse(jobs.map(preserveJobNulls));
+  res.json(await Promise.all(parsed.map(async(job,index)=>({...job,trackedLaborCost:jobs[index].trackedLaborCost,trackedExpenseCost:jobs[index].trackedExpenseCost,unpricedLaborCount:jobs[index].unpricedLaborCount,migrationCutover:await jobMigrationCutover(db,jobs[index])}))));
+}));
 
 router.post(
   "/jobs",
   domainRoute(async (req, res) => {
     const parsed = CreateJobBody.safeParse(req.body);
     if (!parsed.success) {
-      req.log.warn({ errors: parsed.error.message }, "Invalid job body");
+      req.log.warn({ diagnostic: "request_validation_failed" }, "Invalid job body");
       res.status(400).json({ error: parsed.error.message });
       return;
     }
@@ -90,24 +113,22 @@ router.post(
   }),
 );
 
-router.get("/jobs/:id", async (req, res): Promise<void> => {
+router.get("/jobs/:id", domainRoute(async (req, res): Promise<void> => {
   const params = GetJobParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
     return;
   }
 
-  const [job] = await db
-    .select()
-    .from(jobsTable)
+  const [job] = await selectJobsWithMaterialCost()
     .where(eq(jobsTable.id, params.data.id));
 
   if (!job) {
     res.status(404).json({ error: "Job not found" });
     return;
   }
-  res.json(GetJobResponse.parse(stripNulls(job)));
-});
+  res.json({...GetJobResponse.parse(preserveJobNulls(job)),trackedLaborCost:job.trackedLaborCost,trackedExpenseCost:job.trackedExpenseCost,unpricedLaborCount:job.unpricedLaborCount,migrationCutover:await jobMigrationCutover(db,job)});
+}));
 
 router.patch(
   "/jobs/:id",
@@ -162,8 +183,9 @@ router.patch(
         revision,
       );
     });
-    await queueQuickBooksReview("project", job.id, "update", stripNulls(job));
-    res.json(UpdateJobResponse.parse(stripNulls(job)));
+    const migrationCutover=await jobMigrationCutover(db,job);
+    if(!migrationCutover)await queueQuickBooksReview("project", job.id, "update", stripNulls(job));
+    res.json({...UpdateJobResponse.parse(preserveJobNulls(job)),migrationCutover});
   }),
 );
 
