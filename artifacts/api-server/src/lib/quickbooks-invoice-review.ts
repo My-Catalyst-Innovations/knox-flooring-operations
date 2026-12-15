@@ -52,12 +52,12 @@ export function reviewedInvoicesAvailable(
 }
 
 export const requiresInvoiceReview = (
-  invoice: Pick<InvoiceRow, "taxAmount" | "depositAmount" | "discountAmount" | "paidAmount">,
+  invoice: Pick<InvoiceRow, "taxAmount" | "depositAmount" | "discountAmount" | "paidAmount"> & { creditedAmount?: number },
 ) =>
   invoice.taxAmount !== 0 ||
   invoice.depositAmount !== 0 ||
   invoice.discountAmount !== 0 ||
-  invoice.paidAmount !== 0;
+  invoice.paidAmount !== 0 || (invoice.creditedAmount ?? 0) !== 0;
 
 export function invoiceReviewFingerprint(
   company: Company,

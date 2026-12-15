@@ -44,7 +44,9 @@ type QueueItem = {
     demoResult?: { id: string; direction: string; completedAt: string };
   };
 };
-type Candidate = { entityType: string; localId: string; localName: string; matches: { id: string; name: string; confidence: string }[] };
+type DecisionReview = { savedDecision: "unreviewed" | "linked" | "ignored" | "other_company"; expectedMappingVersion: string; sourceFingerprint: string; savedCompany: { realmId: string | null; environment: string | null } | null };
+type Candidate = DecisionReview & { entityType: string; localId: string; localName: string; matches: { id: string; name: string; confidence: string }[] };
+const candidateKey = (candidate: Candidate) => `${candidate.entityType}:${candidate.localId}`;
 type ReconciliationJob = { id: string; jobNumber: string; customerName: string };
 
 function reconciliationJob(candidate: Candidate, jobs?: ReconciliationJob[]) {
@@ -64,6 +66,10 @@ export function QuickBooksSettings() {
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [reconciledJobs, setReconciledJobs] = useState<ReconciliationJob[]>();
   const [reconciledConnection, setReconciledConnection] = useState("");
+  const [reconciledScope, setReconciledScope] = useState<{ realmId: string; environment: string }>();
+  const [decisionMessages, setDecisionMessages] = useState<Record<string, string>>({});
+  const [reviewingIgnored, setReviewingIgnored] = useState<string[]>([]);
+  const [companyReplacements, setCompanyReplacements] = useState<string[]>([]);
   const [vendors, setVendors] = useState<SandboxVendor[]>([]);
   const [accounts, setAccounts] = useState<SandboxAccount[]>([]);
   const [catalog, setCatalog] = useState<QuickBooksCatalogItems>();
@@ -115,18 +121,23 @@ export function QuickBooksSettings() {
   };
   const reconcile = async () => {
     setCandidates([]);
+    setDecisionMessages({}); setReviewingIgnored([]); setCompanyReplacements([]);
     setReconciledJobs(undefined);
-    const result = await customFetch<{ candidates: Candidate[]; connectionId: string; lists: { vendor: SandboxVendor[]; item: QuickBooksCatalogItem[]; account: SandboxAccount[] } }>("/api/quickbooks/reconcile", { method: "POST", responseType: "json" });
+    const result = await customFetch<{ candidates: Candidate[]; connectionId: string; realmId: string; environment: string; lists: { vendor: SandboxVendor[]; item: QuickBooksCatalogItem[]; account: SandboxAccount[] } }>("/api/quickbooks/reconcile", { method: "POST", responseType: "json" });
     const jobs = await jobIdentities.refetch();
     if (!jobs.isError && Array.isArray(jobs.data)) setReconciledJobs(jobs.data);
     setCandidates(result.candidates);
     setReconciledConnection(result.connectionId);
+    setReconciledScope({ realmId: result.realmId, environment: result.environment });
     setVendors(result.lists.vendor);
     setAccounts(result.lists.account ?? []);
     setCatalog({ connectionId: result.connectionId, items: result.lists.item });
     setPolicyRefresh((value) => value + 1);
   };
+  const scopeCurrent = !!status?.connection.connected && reconciledScope?.realmId === status.connection.realmId && reconciledScope?.environment === status.connection.environment;
   const decide = async (candidate: Candidate, decision: "link" | "ignore", quickbooksId = "") => {
+    const key = candidateKey(candidate);
+    if (!scopeCurrent || decisionMessages[key] || !/^[a-f0-9]{64}$/.test(candidate.expectedMappingVersion ?? "") || !/^[a-f0-9]{64}$/.test(candidate.sourceFingerprint ?? "")) return;
     if (candidate.entityType === "customer") {
       const job = reconciliationJob(candidate, reconciledJobs);
       if (!job || job.customerName !== candidate.localName) {
@@ -134,14 +145,24 @@ export function QuickBooksSettings() {
         return;
       }
     }
-    const saved = await run(`map-${candidate.localId}`, () => customFetch(`/api/quickbooks/entity-mappings/${candidate.entityType}/${candidate.localId}`, { method: "PUT", body: JSON.stringify({ decision, quickbooksId, connectionId: reconciledConnection }), responseType: "json" }), `${candidate.localName} reconciled`);
-    if (saved) {
-      setCandidates((value) => value.filter((item) => item.localId !== candidate.localId || item.entityType !== candidate.entityType));
-      setManualItem({ productId: "", itemId: "" });
-      if (candidate.entityType === "item") setPolicyRefresh((value) => value + 1);
-    }
-  };
-  const demoQueue = queue.filter((item) => item.payload?.demoSimulation).sort((a, b) => Number(a.payload?.flowStep ?? 0) - Number(b.payload?.flowStep ?? 0));
+    if (candidate.savedDecision === "other_company" && !companyReplacements.includes(key)) return;
+    setBusy(`map-${candidate.localId}`);
+    try {
+      const saved = await customFetch<{ reconciliation: DecisionReview }>(`/api/quickbooks/entity-mappings/${candidate.entityType}/${candidate.localId}`, {
+        method: "PUT", body: JSON.stringify({ decision, quickbooksId, connectionId: reconciledConnection, expectedMappingVersion: candidate.expectedMappingVersion, sourceFingerprint: candidate.sourceFingerprint, requestKey: crypto.randomUUID(), ...(companyReplacements.includes(key) ? { confirmCompanyReplacement: true } : {}) }), responseType: "json",
+      });
+      if (!saved.reconciliation || !/^[a-f0-9]{64}$/.test(saved.reconciliation.expectedMappingVersion)) throw new Error("The saved decision reply could not be verified.");
+      setCandidates(value => value.map(item => candidateKey(item) !== key ? item : { ...item, ...saved.reconciliation, matches: decision === "link" ? [{ id: quickbooksId, name: candidate.matches.find(match => match.id === quickbooksId)?.name ?? `QuickBooks record ${quickbooksId}`, confidence: "exact" }] : item.matches }));
+      setManualItem({ productId: "", itemId: "" }); setReviewingIgnored(value => value.filter(item => item !== key)); setCompanyReplacements(value => value.filter(item => item !== key));
+      toast({ title: decision === "ignore" ? "Ignored decision saved" : "QuickBooks link saved" });
+      if (candidate.entityType === "item") setPolicyRefresh(value => value + 1);
+      try { await load(); } catch { toast({ title: "Decision saved", description: "The separate status refresh did not finish. Import & reconcile to review current records." }); }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "The saved decision could not be confirmed.";
+      setDecisionMessages(value => ({ ...value, [key]: `Decision not confirmed. Import & reconcile to read the saved decision before trying again. ${detail}` }));
+      toast({ title: "Review the saved QuickBooks decision", description: detail, variant: "destructive" });
+    } finally { setBusy(""); }
+  };  const demoQueue = queue.filter((item) => item.payload?.demoSimulation).sort((a, b) => Number(a.payload?.flowStep ?? 0) - Number(b.payload?.flowStep ?? 0));
   const accountingEnabled = status?.connection.connected && invoiceAccounting.data?.enabled
     && invoiceAccounting.data.realmId === status.connection.realmId
     && invoiceAccounting.data.environment === status.connection.environment;
@@ -206,21 +227,34 @@ export function QuickBooksSettings() {
     {status && !status.demoAvailable && <VendorBillSandbox key="review" mode="review" vendors={[]} />}
     {status?.demoAvailable && !status.connection.connected && <VendorBillSandbox key="simulated" mode="simulated" vendors={[]} />}
 
-    {candidates.length > 0 && <Card><CardHeader><CardTitle>Reconcile existing records</CardTitle><CardDescription>Review each job's customer or catalog product before confirming its QuickBooks link.</CardDescription></CardHeader><CardContent className="space-y-2">{candidates.map((candidate) => {
-      const isCustomer = candidate.entityType === "customer";
+    {candidates.length > 0 && <Card><CardHeader><CardTitle>Reconcile existing records</CardTitle><CardDescription>Saved decisions are retained for the reviewed QuickBooks company. Importing lists does not approve or send accounting work.</CardDescription></CardHeader><CardContent className="space-y-2">
+    {!scopeCurrent && <p role="status">The QuickBooks company changed. Import &amp; reconcile again before changing these saved decisions.</p>}
+    {candidates.map(candidate => {
+      const key = candidateKey(candidate), isCustomer = candidate.entityType === "customer";
       const job = isCustomer ? reconciliationJob(candidate, reconciledJobs) : undefined;
       const identityReady = !isCustomer || !!job && job.customerName === candidate.localName;
-      return <div key={`${candidate.entityType}-${candidate.localId}`} role="group" aria-label={isCustomer ? `Customer mapping for ${job?.jobNumber ?? "unverified job"}` : `Product mapping for ${candidate.localName}`} className="rounded-lg border p-3">
+      const reviewReady = /^[a-f0-9]{64}$/.test(candidate.expectedMappingVersion ?? "") && /^[a-f0-9]{64}$/.test(candidate.sourceFingerprint ?? "");
+      const ignored = candidate.savedDecision === "ignored", reviewing = reviewingIgnored.includes(key), replacement = companyReplacements.includes(key);
+      const actionReady = identityReady && reviewReady && scopeCurrent && !decisionMessages[key] && (candidate.savedDecision !== "other_company" || replacement);
+      return <div key={key} role="group" aria-label={isCustomer ? `Customer mapping for ${job?.jobNumber ?? "unverified job"}` : `Product mapping for ${candidate.localName}`} className="rounded-lg border p-3">
         <div className="font-medium">{job && <span>{job.jobNumber} · </span>}{candidate.localName} <span className="text-xs font-normal text-muted-foreground">({candidate.entityType})</span></div>
         {job && <a className="mt-1 inline-block text-sm underline" href={`/jobs/${encodeURIComponent(job.id)}`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${job.jobNumber} in a new tab`}>Open job details (new tab)</a>}
         {isCustomer && !identityReady && <p role="status" className="mt-2 text-sm text-amber-700">{job ? "This job's customer changed after reconciliation." : "The exact job identity could not be verified."} Use Import &amp; reconcile again before changing its customer link.</p>}
-        {candidate.entityType === "item" && <p className="mt-1 text-xs text-muted-foreground">Review how the QuickBooks item tracks stock before linking. Works physical stock is unchanged by the link. Off requires an active Non-inventory or Service item.</p>}
-        <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !identityReady || candidate.entityType === "item" && itemLinkBlocked(match.id)} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}{candidate.entityType === "item" && ` · ${itemEffect(match.id)}`}</Button>)}
-    {candidate.entityType === "item" && manualItem.productId !== candidate.localId && <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => setManualItem({ productId: candidate.localId, itemId: "" })}>Link by item ID</Button>}
-    {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="space-y-1"><div className="flex gap-2"><Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} value={manualItem.itemId} inputMode="numeric" onChange={(event) => setManualItem({ productId: candidate.localId, itemId: event.target.value })} /><Button size="sm" variant="outline" disabled={busy !== "" || !/^\d+$/.test(manualItem.itemId) || itemLinkBlocked(manualItem.itemId)} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button></div>{manualItem.itemId && <p className="text-xs text-muted-foreground">{itemEffect(manualItem.itemId)}{!itemDetail(manualItem.itemId) && ". This item is absent from the imported catalog; its type and eligibility must be verified by QuickBooks before the link is saved."}{itemLinkBlocked(manualItem.itemId) && ". Choose an active item compatible with the saved company quantity choice."}</p>}</div>}
-    <Button size="sm" variant="ghost" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>{candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div></div>;
+        {!reviewReady && <p role="status">The saved decision version could not be verified. Import &amp; reconcile again before choosing a link or Ignore.</p>}
+        {candidate.savedDecision === "linked" && <p className="mt-2 text-sm font-medium">Saved: Linked</p>}
+        {ignored && <div className="mt-2 space-y-2 text-sm"><p className="font-medium">Saved: Ignored</p><p>This company has no linked QuickBooks record for this choice. Reimport keeps the saved Ignore; it does not approve an export.</p><Button size="sm" variant="outline" disabled={busy !== "" || !actionReady} onClick={() => setReviewingIgnored(value => reviewing ? value.filter(item => item !== key) : [...value, key])}>{reviewing ? "Keep ignored" : "Review ignored decision"}</Button></div>}
+        {candidate.savedDecision === "other_company" && <div className="mt-2 space-y-2 text-sm"><p>A saved decision belongs to {candidate.savedCompany?.environment ?? "another environment"} company {candidate.savedCompany?.realmId ?? "unknown"}. It has not been applied to the connected company. Works retains one current mapping per record.</p><label className="flex items-start gap-2"><input type="checkbox" checked={replacement} disabled={busy !== "" || !identityReady || !scopeCurrent || !reviewReady || !!decisionMessages[key]} onChange={event => setCompanyReplacements(value => event.target.checked ? [...value, key] : value.filter(item => item !== key))} />I reviewed the company and intend to replace this record's single saved decision.</label></div>}
+        {decisionMessages[key] && <p role="alert" className="mt-2 text-sm text-destructive">{decisionMessages[key]}</p>}
+        {(!ignored || reviewing) && <>
+          {candidate.entityType === "item" && <p className="mt-1 text-xs text-muted-foreground">Review how the QuickBooks item tracks stock before linking. Works physical stock is unchanged by the link. Off requires an active Non-inventory or Service item.</p>}
+          <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map(match => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !actionReady || candidate.entityType === "item" && itemLinkBlocked(match.id)} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}{candidate.entityType === "item" && ` · ${itemEffect(match.id)}`}</Button>)}
+          {candidate.entityType === "item" && manualItem.productId !== candidate.localId && <Button size="sm" variant="ghost" disabled={busy !== "" || !actionReady} onClick={() => setManualItem({ productId: candidate.localId, itemId: "" })}>Link by item ID</Button>}
+          {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="space-y-1"><div className="flex gap-2"><Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} value={manualItem.itemId} inputMode="numeric" maxLength={30} disabled={busy !== "" || !actionReady} onChange={event => setManualItem({ productId: candidate.localId, itemId: event.target.value })} /><Button size="sm" variant="outline" disabled={busy !== "" || !actionReady || !/^\d{1,30}$/.test(manualItem.itemId) || itemLinkBlocked(manualItem.itemId)} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button></div>{manualItem.itemId && <p className="text-xs text-muted-foreground">{itemEffect(manualItem.itemId)}{!itemDetail(manualItem.itemId) && ". This item is absent from the imported catalog; its type and eligibility must be verified by QuickBooks before the link is saved."}{itemLinkBlocked(manualItem.itemId) && ". Choose an active item compatible with the saved company quantity choice."}</p>}</div>}
+          {!ignored && <Button size="sm" variant="ghost" disabled={busy !== "" || !actionReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>}
+          {candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div>
+        </>}
+      </div>;
     })}</CardContent></Card>}
-
     <QuickBooksQueueBrowser connected={!!status?.connection.connected} companyKey={`${status?.connection.environment ?? ""}:${status?.connection.realmId ?? ""}`} accountingEnabled={!!accountingEnabled} accounts={accounts} onChanged={load} />
   </div>;
 }

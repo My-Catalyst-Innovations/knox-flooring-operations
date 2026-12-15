@@ -545,6 +545,8 @@ export const ConvertProposalParams = zod.object({
 })
 
 
+export const convertProposalResponseInvoiceCreditedAmountMin = 0;
+
 
 
 export const ConvertProposalResponse = zod.object({
@@ -605,6 +607,8 @@ export const ConvertProposalResponse = zod.object({
   "completionChecklist": zod.record(zod.string(), zod.boolean()).optional()
 }),
   "invoice": zod.object({
+  "editVersion": zod.string().describe('Server version of the saved invoice; includes financial and source changes.'),
+  "accountingReviewWarning": zod.string().optional().describe('Retained accounting exception; confirmed cash and credit amounts were preserved.'),
   "id": zod.string(),
   "invoiceNumber": zod.string(),
   "jobId": zod.string(),
@@ -627,6 +631,7 @@ export const ConvertProposalResponse = zod.object({
   "total": zod.number(),
   "depositAmount": zod.number(),
   "paidAmount": zod.number(),
+  "creditedAmount": zod.number().min(convertProposalResponseInvoiceCreditedAmountMin),
   "balanceAmount": zod.number(),
   "refundedAmount": zod.number(),
   "taxCode": zod.string(),
@@ -1784,7 +1789,13 @@ export const DeleteSalespersonParams = zod.object({
 /**
  * @summary List all invoices
  */
+export const listInvoicesResponseCreditedAmountMin = 0;
+
+
+
 export const ListInvoicesResponseItem = zod.object({
+  "editVersion": zod.string().describe('Server version of the saved invoice; includes financial and source changes.'),
+  "accountingReviewWarning": zod.string().optional().describe('Retained accounting exception; confirmed cash and credit amounts were preserved.'),
   "id": zod.string(),
   "invoiceNumber": zod.string(),
   "jobId": zod.string(),
@@ -1807,6 +1818,7 @@ export const ListInvoicesResponseItem = zod.object({
   "total": zod.number(),
   "depositAmount": zod.number(),
   "paidAmount": zod.number(),
+  "creditedAmount": zod.number().min(listInvoicesResponseCreditedAmountMin),
   "balanceAmount": zod.number(),
   "refundedAmount": zod.number(),
   "taxCode": zod.string(),
@@ -1860,6 +1872,7 @@ export const UpdateInvoiceParams = zod.object({
 })
 
 export const UpdateInvoiceBody = zod.object({
+  "expectedEditVersion": zod.string().describe('Exact editVersion read when the edit began. Missing or stale versions are rejected without saving.'),
   "customerName": zod.string().optional(),
   "lineItems": zod.array(zod.object({
   "id": zod.string(),
@@ -1882,7 +1895,13 @@ export const UpdateInvoiceBody = zod.object({
   "customerId": zod.string().nullish()
 })
 
+export const updateInvoiceResponseCreditedAmountMin = 0;
+
+
+
 export const UpdateInvoiceResponse = zod.object({
+  "editVersion": zod.string().describe('Server version of the saved invoice; includes financial and source changes.'),
+  "accountingReviewWarning": zod.string().optional().describe('Retained accounting exception; confirmed cash and credit amounts were preserved.'),
   "id": zod.string(),
   "invoiceNumber": zod.string(),
   "jobId": zod.string(),
@@ -1905,6 +1924,7 @@ export const UpdateInvoiceResponse = zod.object({
   "total": zod.number(),
   "depositAmount": zod.number(),
   "paidAmount": zod.number(),
+  "creditedAmount": zod.number().min(updateInvoiceResponseCreditedAmountMin),
   "balanceAmount": zod.number(),
   "refundedAmount": zod.number(),
   "taxCode": zod.string(),
@@ -2414,6 +2434,8 @@ export const GetPublicJobParams = zod.object({
 })
 
 
+export const getPublicJobResponseInvoicesItemCreditedAmountMin = 0;
+
 
 
 export const GetPublicJobResponse = zod.object({
@@ -2496,6 +2518,7 @@ export const GetPublicJobResponse = zod.object({
   "total": zod.number(),
   "depositAmount": zod.number(),
   "paidAmount": zod.number(),
+  "creditedAmount": zod.number().min(getPublicJobResponseInvoicesItemCreditedAmountMin),
   "balanceAmount": zod.number(),
   "refundedAmount": zod.number(),
   "taxCode": zod.string(),
@@ -2508,7 +2531,9 @@ export const GetPublicJobResponse = zod.object({
 })).optional(),
   "balance": zod.object({
   "invoicedTotal": zod.number(),
-  "paidTotal": zod.number(),
+  "paidTotal": zod.number().describe('Net cash collected: recorded cash payments plus invoice deposits once, less verified refunds. Applied credits are excluded.'),
+  "creditedTotal": zod.number().optional().describe('Applied customer credits, separate from cash collected.'),
+  "refundedTotal": zod.number().optional().describe('Verified cash returned, already deducted from paidTotal.'),
   "outstanding": zod.number()
 }).optional(),
   "company": zod.object({

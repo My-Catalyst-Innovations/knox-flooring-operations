@@ -756,6 +756,7 @@ try {
     "all retained gross invoice consumption, including drafts, enforces exact remaining ceiling",
   );
   const edited = await call(owner, "PATCH", `/invoices/${created.id}`, {
+    expectedEditVersion: created.editVersion,
     lineItems: [{ ...requestBody.lineItems[0], unitPrice: 55 }],
     expectedCutoverRevision: job.migrationCutover.revision,
     expectedInvoiceFingerprint: created.invoiceFinancialFingerprint,
@@ -770,6 +771,7 @@ try {
     `/invoices/${created.id}`,
     {
       lineItems: [{ ...requestBody.lineItems[0], unitPrice: 101 }],
+      expectedEditVersion: edited.editVersion,
       expectedCutoverRevision: job.migrationCutover.revision,
       expectedInvoiceFingerprint: edited.invoiceFinancialFingerprint,
     },
@@ -781,6 +783,7 @@ try {
     `/invoices/${created.id}`,
     {
       customerId: null,
+      expectedEditVersion: edited.editVersion,
       expectedCutoverRevision: job.migrationCutover.revision,
       expectedInvoiceFingerprint: edited.invoiceFinancialFingerprint,
     },
@@ -791,6 +794,7 @@ try {
     "over-ceiling edit, customer removal and deletion cannot free billing capacity",
   );
   const voided = await call(owner, "PATCH", `/invoices/${created.id}`, {
+    expectedEditVersion: edited.editVersion,
     status: "Voided",
     expectedCutoverRevision: job.migrationCutover.revision,
     expectedInvoiceFingerprint: edited.invoiceFinancialFingerprint,
@@ -824,6 +828,7 @@ try {
     `/invoices/${accepted.id}`,
     {
       notes: "Changed after submission",
+      expectedEditVersion: accepted.editVersion,
       expectedCutoverRevision: job.migrationCutover.revision,
       expectedInvoiceFingerprint: accepted.invoiceFinancialFingerprint,
     },
@@ -949,6 +954,7 @@ try {
     `/invoices/${emptyDraft.id}`,
     {
       taxAmount: 200000.01,
+      expectedEditVersion: emptyDraft.editVersion,
       expectedCutoverRevision: job.migrationCutover.revision,
       expectedInvoiceFingerprint: emptyDraft.invoiceFinancialFingerprint,
     },

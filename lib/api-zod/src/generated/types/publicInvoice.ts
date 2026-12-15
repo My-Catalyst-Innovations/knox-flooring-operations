@@ -19,6 +19,8 @@ export interface PublicInvoice {
   total: number;
   depositAmount: number;
   paidAmount: number;
+  /** @minimum 0 */
+  readonly creditedAmount: number;
   balanceAmount: number;
   refundedAmount: number;
   taxCode: string;

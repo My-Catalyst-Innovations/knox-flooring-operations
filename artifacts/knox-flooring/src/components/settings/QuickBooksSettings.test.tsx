@@ -138,17 +138,18 @@ it("claims provider revocation only after an explicit confirmed response", async
   expect(screen.queryByRole("button", { name: "Retry revocation" })).not.toBeInTheDocument();
 });
 
+const reviewedCandidate = (candidate: any) => ({ savedDecision: "unreviewed", expectedMappingVersion: "a".repeat(64), sourceFingerprint: "b".repeat(64), savedCompany: null, ...candidate });
 function reconciliationCandidates() {
   return [
     { entityType: "customer", localId: "job-new", localName: "MOCK — Catalyst Internal Test", matches: [{ id: "157", name: "MOCK — Catalyst Internal Test", confidence: "suggested" }] },
     { entityType: "customer", localId: "job-old", localName: "MOCK — Catalyst Internal Test", matches: [{ id: "157", name: "MOCK — Catalyst Internal Test", confidence: "suggested" }] },
     { entityType: "item", localId: "product-one", localName: "Catalog flooring", matches: [{ id: "19", name: "Existing inventory item", confidence: "exact" }] },
-  ];
+  ].map(reviewedCandidate);
 }
 function mockReconciliation() {
   const original = state.fetch.getMockImplementation()!;
   state.fetch.mockImplementation(async (path: string, options?: unknown) => path === "/api/quickbooks/reconcile"
-    ? { connectionId: "connected-sandbox", candidates: reconciliationCandidates(), lists: { vendor: [], item: [], account: [] } }
+    ? { connectionId: "connected-sandbox", realmId: "111", environment: state.environment, candidates: reconciliationCandidates(), lists: { vendor: [], item: [], account: [] } }
     : original(path, options));
 }
 
@@ -170,10 +171,11 @@ it("identifies equal-name customer cards by exact job ID rather than either list
   expect(details).toHaveAttribute("rel", "noopener noreferrer");
   expect(state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/") || path === "/api/quickbooks/queue/approve")).toEqual([]);
   fireEvent.click(within(current).getByRole("button", { name: "Link to MOCK — Catalyst Internal Test · suggested" }));
-  await waitFor(() => expect(state.fetch).toHaveBeenCalledWith("/api/quickbooks/entity-mappings/customer/job-new", {
-    method: "PUT", body: JSON.stringify({ decision: "link", quickbooksId: "157", connectionId: "connected-sandbox" }), responseType: "json",
-  }));
-  expect(screen.getByRole("group", { name: "Customer mapping for J-1014" })).toBeVisible();
+  await waitFor(() => {
+    const write = state.fetch.mock.calls.find(([path]) => path === "/api/quickbooks/entity-mappings/customer/job-new");
+    expect(write).toBeDefined();
+    expect(JSON.parse(write![1].body)).toMatchObject({ decision: "link", quickbooksId: "157", connectionId: "connected-sandbox", expectedMappingVersion: "a".repeat(64), sourceFingerprint: "b".repeat(64), requestKey: expect.stringMatching(/^[a-f0-9-]{36}$/) });
+  });  expect(screen.getByRole("group", { name: "Customer mapping for J-1014" })).toBeVisible();
   expect(state.fetch.mock.calls.some(([path]) => path === "/api/quickbooks/queue/approve")).toBe(false);
 });
 
@@ -238,7 +240,7 @@ it("holds inventory tools for an unreviewed choice and a failed company-policy r
 it("preserves enabled On stock tools and explains actual imported item types on suggested and manual links", async () => {
   const original = state.fetch.getMockImplementation()!;
   state.fetch.mockImplementation(async (path: string, options?: unknown) => path === "/api/quickbooks/reconcile" ? {
-    connectionId: "connected-sandbox", candidates: [{ entityType: "item", localId: "product-one", localName: "Catalog flooring", matches: [
+    connectionId: "connected-sandbox", realmId: "111", environment: state.environment, candidates: [{ ...reviewedCandidate({}), entityType: "item", localId: "product-one", localName: "Catalog flooring", matches: [
       { id: "19", name: "Existing inventory item", confidence: "exact" },
       { id: "20", name: "Accounting product", confidence: "suggested" },
     ] }], lists: { vendor: [], account: [], item: [
@@ -259,4 +261,94 @@ it("preserves enabled On stock tools and explains actual imported item types on 
   expect(screen.getByRole("button", { name: "Confirm item link" })).toBeEnabled();
   fireEvent.change(screen.getByRole("textbox", { name: "Item ID for Catalog flooring" }), { target: { value: "999" } });
   expect(screen.getByText(/Quantity effect unverified.*absent from the imported catalog/)).toBeVisible();
+});
+
+function mockSavedDecision(initial = "unreviewed", loseReply = false) {
+  const original = state.fetch.getMockImplementation()!;
+  let decision = initial;
+  state.jobRefetch.mockResolvedValue({ isError: false, data: [{ id: "job-new", jobNumber: "J-1019", customerName: "MOCK — Catalyst Internal Test" }] });
+  state.fetch.mockImplementation(async (path: string, options?: any) => {
+    const candidate = reviewedCandidate({ ...reconciliationCandidates()[0], savedDecision: decision, expectedMappingVersion: decision === "ignored" ? "c".repeat(64) : "a".repeat(64) });
+    if (path === "/api/quickbooks/reconcile") return { connectionId: "connected-sandbox", realmId: "111", environment: state.environment, candidates: [candidate], lists: { vendor: [], item: [], account: [] } };
+    if (path === "/api/quickbooks/entity-mappings/customer/job-new") {
+      decision = JSON.parse(options.body).decision === "ignore" ? "ignored" : "linked";
+      if (loseReply) throw new Error("Decision reply was lost");
+      return { reconciliation: { ...candidate, savedDecision: decision, expectedMappingVersion: "c".repeat(64) } };
+    }
+    return original(path, options);
+  });
+}
+
+it("QBO03 retains a visible saved Ignore through reimport and a full settings remount", async () => {
+  mockSavedDecision("ignored");
+  const view = render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const card = await screen.findByRole("group", { name: "Customer mapping for J-1019" });
+  expect(within(card).getByText("Saved: Ignored")).toBeVisible();
+  expect(within(card).queryByRole("button", { name: /Link to/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Import & reconcile" }));
+  expect(await screen.findByText("Saved: Ignored")).toBeVisible();
+  view.unmount(); render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  expect(await screen.findByText("Saved: Ignored")).toBeVisible();
+  expect(state.fetch.mock.calls.some(([path]) => path.includes("/entity-mappings/"))).toBe(false);
+});
+
+it("QBO03 keeps the confirmed Ignore card and sends the exact reviewed source/mapping versions once", async () => {
+  mockSavedDecision(); render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const card = await screen.findByRole("group", { name: "Customer mapping for J-1019" });
+  fireEvent.click(within(card).getByRole("button", { name: "Ignore" }));
+  expect(await screen.findByText("Saved: Ignored")).toBeVisible();
+  const writes = state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/"));
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0][1].body)).toMatchObject({ decision: "ignore", connectionId: "connected-sandbox", expectedMappingVersion: "a".repeat(64), sourceFingerprint: "b".repeat(64), requestKey: expect.stringMatching(/^[a-f0-9-]{36}$/) });
+  fireEvent.click(screen.getByRole("button", { name: "Review ignored decision" }));
+  expect(screen.getByRole("button", { name: /Link to/ })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Keep ignored" }));
+  expect(screen.queryByRole("button", { name: /Link to/ })).toBeNull();
+  expect(state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/"))).toHaveLength(1);
+});
+
+it("QBO03 holds an unconfirmed reply until reimport reveals the durable decision without another PUT", async () => {
+  mockSavedDecision("unreviewed", true); render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ignore" }));
+  expect(await screen.findByText(/Decision not confirmed.*Import & reconcile/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Ignore" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Import & reconcile" }));
+  expect(await screen.findByText("Saved: Ignored")).toBeVisible();
+  expect(screen.queryByText(/Decision not confirmed/)).toBeNull();
+  expect(state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/"))).toHaveLength(1);
+  expect(state.fetch.mock.calls.some(([path]) => path === "/api/quickbooks/queue/approve")).toBe(false);
+});
+
+it("QBO03 requires explicit company replacement and never treats a foreign Ignore as current", async () => {
+  mockSavedDecision("other_company");
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: any) => {
+    const result = await original(path, options);
+    return path !== "/api/quickbooks/reconcile" ? result : { ...result, candidates: result.candidates.map((row: any) => ({ ...row, savedCompany: { realmId: "999", environment: "sandbox" } })) };
+  });
+  render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  expect(await screen.findByText(/saved decision belongs to sandbox company 999/)).toBeVisible();
+  expect(screen.queryByText("Saved: Ignored")).toBeNull();
+  expect(screen.getByRole("button", { name: "Ignore" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: /intend to replace this record/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Ignore" }));
+  expect(await screen.findByText("Saved: Ignored")).toBeVisible();
+  const write = state.fetch.mock.calls.find(([path]) => path.includes("/entity-mappings/"));
+  expect(JSON.parse(write![1].body).confirmCompanyReplacement).toBe(true);
+});
+
+it("QBO03 disables stale company decisions when a separate status refresh changes the environment", async () => {
+  mockSavedDecision(); render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const ignore = await screen.findByRole("button", { name: "Ignore" });
+  state.environment = "production";
+  fireEvent.click(ignore);
+  expect(await screen.findByText(/QuickBooks company changed.*Import & reconcile/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Review ignored decision" })).toBeDisabled();
+  expect(state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/"))).toHaveLength(1);
 });

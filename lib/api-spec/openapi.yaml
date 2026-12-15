@@ -3142,6 +3142,7 @@ components:
         - total
         - depositAmount
         - paidAmount
+        - creditedAmount
         - balanceAmount
         - refundedAmount
         - taxCode
@@ -3173,6 +3174,10 @@ components:
           type: number
         paidAmount:
           type: number
+        creditedAmount:
+          type: number
+          minimum: 0
+          readOnly: true
         balanceAmount:
           type: number
         refundedAmount:
@@ -3202,6 +3207,15 @@ components:
           type: number
         paidTotal:
           type: number
+          description: "Net cash collected: recorded cash payments plus invoice deposits once, less verified refunds. Applied credits are excluded."
+        creditedTotal:
+          type: number
+          readOnly: true
+          description: Applied customer credits, separate from cash collected.
+        refundedTotal:
+          type: number
+          readOnly: true
+          description: Verified cash returned, already deducted from paidTotal.
         outstanding:
           type: number
     PublicPortalQuote:
@@ -4078,6 +4092,7 @@ components:
     Invoice:
       type: object
       required:
+        - editVersion
         - id
         - invoiceNumber
         - jobId
@@ -4091,6 +4106,7 @@ components:
         - total
         - depositAmount
         - paidAmount
+        - creditedAmount
         - balanceAmount
         - refundedAmount
         - taxCode
@@ -4102,6 +4118,14 @@ components:
         - createdAt
         - updatedAt
       properties:
+        editVersion:
+          type: string
+          readOnly: true
+          description: Server version of the saved invoice; includes financial and source changes.
+        accountingReviewWarning:
+          type: string
+          readOnly: true
+          description: Retained accounting exception; confirmed cash and credit amounts were preserved.
         id:
           type: string
         invoiceNumber:
@@ -4130,6 +4154,10 @@ components:
           type: number
         paidAmount:
           type: number
+        creditedAmount:
+          type: number
+          minimum: 0
+          readOnly: true
         balanceAmount:
           type: number
         refundedAmount:
@@ -4510,7 +4538,12 @@ components:
           nullable: true
     InvoiceUpdate:
       type: object
+      required:
+        - expectedEditVersion
       properties:
+        expectedEditVersion:
+          type: string
+          description: Exact editVersion read when the edit began. Missing or stale versions are rejected without saving.
         customerName:
           type: string
         lineItems:

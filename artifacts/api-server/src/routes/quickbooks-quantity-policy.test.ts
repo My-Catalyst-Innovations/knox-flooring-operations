@@ -37,7 +37,11 @@ const app = express().use(express.json(), (req, _res, next) => {
 const now = "2026-12-14T12:00:00Z";
 const company = (id = "connection-a", realmId = "123") => ({ id, realmId, environment: "sandbox", status: "connected", companyName: "Fictional company", encryptedAccessToken: "synthetic", encryptedRefreshToken: "synthetic", accessTokenExpiresAt: "2099-01-01", refreshTokenExpiresAt: "2099-01-01", createdAt: now, updatedAt: now });
 const save = (mode: string, expectedRevision = 0, connectionId = "connection-a") => request(app).put("/quickbooks/quantity-policy").send({ mode, expectedRevision, connectionId });
-const link = (decision = "link", quickbooksId = "17") => request(app).put("/quickbooks/entity-mappings/item/product-a").send({ decision, quickbooksId, connectionId: "connection-a" });
+const link = (decision = "link", quickbooksId = "17") => ({ expect: async (status: number) => {
+  const imported = await request(app).post("/quickbooks/reconcile").expect(200);
+  const candidate = imported.body.candidates.find((row: any) => row.entityType === "item" && row.localId === "product-a");
+  return request(app).put("/quickbooks/entity-mappings/item/product-a").send({ decision, quickbooksId, connectionId: "connection-a", expectedMappingVersion: candidate.expectedMappingVersion, sourceFingerprint: candidate.sourceFingerprint, requestKey: crypto.randomUUID() }).expect(status);
+} });
 beforeAll(async () => {
   const directory = new URL("../../../../lib/db/migrations/", import.meta.url);
   for (const name of (await readdir(directory)).filter(name => /^\d{4}_[a-z0-9_]+\.sql$/.test(name)).sort())

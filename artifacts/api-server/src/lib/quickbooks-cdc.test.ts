@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { quickBooksCdcInvoiceIds, quickBooksPaymentInvoiceIds } from "./quickbooks-cdc";
+import { quickBooksCdcInvoiceChanges, quickBooksCdcInvoiceIds, quickBooksPaymentInvoiceIds } from "./quickbooks-cdc";
 
 const payment = {
   Id: "88",
@@ -28,5 +28,10 @@ describe("QuickBooks payment change recovery", () => {
     expect(() => quickBooksCdcInvoiceIds({})).toThrow();
     const capped = { CDCResponse: [{ QueryResponse: [{ Payment: Array.from({ length: 1000 }, () => payment) }] }] };
     expect(() => quickBooksCdcInvoiceIds(capped)).toThrow(/change limit/);
+  });
+  it("retains changed payment identities even after all invoice allocations are removed", () => {
+    const changes = quickBooksCdcInvoiceChanges({ CDCResponse: [{ QueryResponse: [{ Payment: [{ Id: "88", TotalAmt: 100, UnappliedAmt: 100, Line: [] }] }] }] });
+    expect([...changes.invoiceIds]).toEqual([]);
+    expect([...changes.changedPaymentIds]).toEqual(["88"]);
   });
 });

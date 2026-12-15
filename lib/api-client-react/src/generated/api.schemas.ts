@@ -415,6 +415,8 @@ export interface PublicInvoice {
   total: number;
   depositAmount: number;
   paidAmount: number;
+  /** @minimum 0 */
+  readonly creditedAmount: number;
   balanceAmount: number;
   refundedAmount: number;
   taxCode: string;
@@ -428,7 +430,12 @@ export interface PublicInvoice {
 
 export interface PublicBalance {
   invoicedTotal: number;
+  /** Net cash collected: recorded cash payments plus invoice deposits once, less verified refunds. Applied credits are excluded. */
   paidTotal: number;
+  /** Applied customer credits, separate from cash collected. */
+  readonly creditedTotal?: number;
+  /** Verified cash returned, already deducted from paidTotal. */
+  readonly refundedTotal?: number;
   outstanding: number;
 }
 
@@ -751,6 +758,10 @@ export type InvoiceLineItem = PublicInvoiceLineItem & {
 };
 
 export interface Invoice {
+  /** Server version of the saved invoice; includes financial and source changes. */
+  readonly editVersion: string;
+  /** Retained accounting exception; confirmed cash and credit amounts were preserved. */
+  readonly accountingReviewWarning?: string;
   id: string;
   invoiceNumber: string;
   jobId: string;
@@ -764,6 +775,8 @@ export interface Invoice {
   total: number;
   depositAmount: number;
   paidAmount: number;
+  /** @minimum 0 */
+  readonly creditedAmount: number;
   balanceAmount: number;
   refundedAmount: number;
   taxCode: string;
@@ -1008,6 +1021,8 @@ export interface InvoiceInput {
 }
 
 export interface InvoiceUpdate {
+  /** Exact editVersion read when the edit began. Missing or stale versions are rejected without saving. */
+  expectedEditVersion: string;
   customerName?: string;
   lineItems?: InvoiceLineItem[];
   depositAmount?: number;

@@ -4,16 +4,19 @@ type InvoiceBalanceFields = {
   total: number;
   depositAmount?: number;
   paidAmount?: number;
+  creditedAmount?: number;
+  status?: InvoiceStatus;
   balanceAmount?: number;
 };
 
 export function invoiceBalance(invoice: InvoiceBalanceFields): number {
+  if (invoice.status === "Voided") return 0;
   if (Number.isFinite(invoice.balanceAmount)) {
     return Math.max(0, invoice.balanceAmount ?? 0);
   }
   return Math.max(
     0,
-    invoice.total - (invoice.depositAmount ?? 0) - (invoice.paidAmount ?? 0),
+    invoice.total - (invoice.depositAmount ?? 0) - (invoice.paidAmount ?? 0) - (invoice.creditedAmount ?? 0),
   );
 }
 

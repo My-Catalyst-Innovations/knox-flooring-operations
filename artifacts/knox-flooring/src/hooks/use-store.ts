@@ -356,6 +356,8 @@ export function useStore() {
       | "discountAmount"
       | "total"
       | "paidAmount"
+      | "creditedAmount"
+      | "editVersion"
       | "balanceAmount"
       | "refundedAmount"
       | "taxCode"
@@ -374,7 +376,7 @@ export function useStore() {
 
   const updateInvoice = async (
     id: string,
-    updates: Partial<Invoice> & { expectedCutoverRevision?: number; expectedInvoiceFingerprint?: string },
+    updates: Omit<Partial<Invoice>, "creditedAmount" | "editVersion"> & { expectedEditVersion: string; expectedCutoverRevision?: number; expectedInvoiceFingerprint?: string },
   ): Promise<void> => {
     await updateInvoiceMutation.mutateAsync({
       id,

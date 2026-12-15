@@ -182,7 +182,7 @@ it.each(["/", "/jobs", "/tasks?create=1", "/settings", "/unknown"])(
   async (path) => {
     const location = open(path);
     expect(
-      await screen.findByRole("heading", { name: "Work guides" }),
+      await screen.findByRole("heading", { name: "My work" }),
     ).toBeVisible();
     expect(location.history?.at(-1)).toBe("/work-guides");
     expect(state.officeLayout).not.toHaveBeenCalled();
@@ -215,7 +215,7 @@ it("sends a successful real sign-in to installer work rather than mounting the o
   });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   expect(
-    await screen.findByRole("heading", { name: "Work guides" }),
+    await screen.findByRole("heading", { name: "My work" }),
   ).toBeVisible();
   expect(state.login).toHaveBeenCalledWith(
     "staff@example.invalid",
@@ -241,7 +241,7 @@ it("keeps own profile functional outside the office store and returns to safe wo
   expect(state.queries.every((query) => query === "/auth/profile")).toBe(true);
   fireEvent.click(screen.getByRole("link", { name: "My work" }));
   expect(
-    await screen.findByRole("heading", { name: "Work guides" }),
+    await screen.findByRole("heading", { name: "My work" }),
   ).toBeVisible();
 });
 it("uses effective installer preview and offers an explicit exit without granting office access", async () => {
@@ -273,7 +273,7 @@ it("keeps safe work-order URLs outside the office layout and never forwards stal
     location.navigate("/work-guides?job=assigned-job&order=office-order"),
   );
   expect(
-    await screen.findByRole("heading", { name: "Work guides" }),
+    await screen.findByRole("heading", { name: "My work" }),
   ).toBeVisible();
   expect(state.queries.some((query) => query.includes("order="))).toBe(false);
   expect(state.officeLayout).not.toHaveBeenCalled();

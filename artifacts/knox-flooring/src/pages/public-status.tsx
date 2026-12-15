@@ -43,6 +43,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import { invoiceBalance } from "@/lib/invoices";
+import { portalInvoiceStatus } from "@/lib/portal-invoice-status";
 import { stageProgressPct } from "@/lib/stages";
 import {
   money,
@@ -547,6 +548,7 @@ function QuoteTab({
 /* ---------------- Invoices ---------------- */
 
 function InvoicesTab({
+  job,
   invoices,
   outstanding,
   token,
@@ -556,6 +558,8 @@ function InvoicesTab({
   outstanding: number;
   token: string;
 }) {
+  // Public job data cannot establish historical reconciliation. Scope the label to issued invoices.
+  const portalInvoices = portalInvoiceStatus({ invoices, outstanding: job.balance?.outstanding, allowFullPaymentLabel: false });
   if (invoices.length === 0) {
     return (
       <Card>
@@ -572,12 +576,12 @@ function InvoicesTab({
     <>
       <div className="bg-card rounded-lg border shadow-sm p-5 flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Wallet className="w-4 h-4" /> Outstanding balance
+          <Wallet className="w-4 h-4" /> Issued invoice balance
         </div>
         <div
-          className={`text-2xl font-bold ${outstanding > 0 ? "text-foreground" : "text-green-600"}`}
+          className={`text-2xl font-bold ${portalInvoices.kind === "paid" ? "text-green-600" : "text-foreground"}`}
         >
-          {outstanding > 0 ? money(outstanding) : "Paid in full"}
+          {portalInvoices.kind === "outstanding" ? money(outstanding) : portalInvoices.label}
         </div>
       </div>
 
@@ -613,7 +617,13 @@ function InvoicesTab({
                   value={`− ${money(inv.paidAmount)}`}
                 />
               )}
+              {inv.creditedAmount > 0 && (
+                <Row label="Credits applied" value={`− ${money(inv.creditedAmount)}`} />
+              )}
               <Row label="Balance Due" value={money(balanceDue)} bold />
+              {inv.refundedAmount > 0 && (
+                <Row label="Refunds recorded" value={money(inv.refundedAmount)} />
+              )}
             </div>
             <DownloadLink
               href={printUrl(token, `invoice/${inv.id}`)}

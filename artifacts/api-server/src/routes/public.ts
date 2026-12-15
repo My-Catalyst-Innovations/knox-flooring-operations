@@ -195,6 +195,7 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
       total: inv.total,
       depositAmount: inv.depositAmount,
       paidAmount: inv.paidAmount,
+      creditedAmount: inv.creditedAmount,
       balanceAmount: inv.balanceAmount,
       refundedAmount: inv.refundedAmount,
       taxCode: inv.taxCode,
@@ -214,7 +215,10 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
   const outstanding = sortedInvoices
     .filter((inv) => inv.status !== "Voided")
     .reduce((sum, inv) => sum + Math.max(0, inv.balanceAmount || 0), 0);
-  const paidTotal = Math.max(0, invoicedTotal - outstanding);
+    const paidTotal = sortedInvoices.filter(inv => inv.status !== "Voided")
+      .reduce((sum, inv) => sum + Math.max(0, inv.depositAmount + inv.paidAmount - inv.refundedAmount), 0);
+    const creditedTotal = sortedInvoices.filter(inv => inv.status !== "Voided").reduce((sum, inv) => sum + (inv.creditedAmount ?? 0), 0);
+    const refundedTotal = sortedInvoices.filter(inv => inv.status !== "Voided").reduce((sum, inv) => sum + inv.refundedAmount, 0);
 
   const publicJob = stripNulls({
     jobNumber: job.jobNumber,
@@ -234,7 +238,7 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
     })),
     quote,
     invoices,
-    balance: { invoicedTotal, paidTotal, outstanding },
+      balance: { invoicedTotal, paidTotal, creditedTotal, refundedTotal, outstanding },
     company: {
       companyName: settings?.companyName ?? "",
       companyLogoUrl: publishedLogoUrl(settings?.companyLogoUrl),

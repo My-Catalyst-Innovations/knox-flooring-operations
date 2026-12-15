@@ -1,5 +1,6 @@
 import { jobsTable } from "./jobs";
-import { index, pgTable, text, real, jsonb } from "drizzle-orm/pg-core";
+import { index, pgTable, text, real, jsonb, check } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 export type InvoiceLineCategory = "Labor" | "Materials" | "Add-on";
 
@@ -28,6 +29,7 @@ export const invoicesTable = pgTable("invoices", {
   total: real("total").notNull().default(0),
   depositAmount: real("deposit_amount").notNull().default(0),
   paidAmount: real("paid_amount").notNull().default(0),
+  creditedAmount: real("credited_amount").notNull().default(0),
   balanceAmount: real("balance_amount").notNull().default(0),
   refundedAmount: real("refunded_amount").notNull().default(0),
   taxCode: text("tax_code").notNull().default(""),
@@ -39,7 +41,9 @@ export const invoicesTable = pgTable("invoices", {
   notes: text("notes").notNull().default(""),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
-}, (table) => [index("invoices_job_id_idx").on(table.jobId)]);
+}, (table) => [index("invoices_job_id_idx").on(table.jobId),
+  check("invoices_credited_amount_check", sql`${table.creditedAmount} >= 0 and ${table.creditedAmount} < 'Infinity'::real`),
+]);
 
 export type InvoiceRow = typeof invoicesTable.$inferSelect;
 export type InvoiceInsert = typeof invoicesTable.$inferInsert;
