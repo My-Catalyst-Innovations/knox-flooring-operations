@@ -23,6 +23,7 @@ import {
 } from "@workspace/api-zod";
 import { stripNulls } from "../lib/strip-nulls";
 import { depositAmountFor } from "./proposals";
+import {hasScopeRevisionTag} from "../lib/scope-revisions";
 import { isPortalPhoto, publishedLogoUrl } from "../lib/file-store";
 
 const router: IRouter = Router();
@@ -119,7 +120,7 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
     );
   // Prefer a converted quote, then most recently created.
   const proposal =
-    [...linkedProposals].sort((a, b) => {
+    linkedProposals.filter(row=>!hasScopeRevisionTag(row.estimateSnapshot)).sort((a, b) => {
       const aConv = a.convertedJobId === job.id ? 1 : 0;
       const bConv = b.convertedJobId === job.id ? 1 : 0;
       if (aConv !== bConv) return bConv - aConv;

@@ -1,10 +1,11 @@
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ job: {} as any, invoices: [] as any[], role: "owner", routeJobId: "job-1", publicJob: {} as any }));
+const state = vi.hoisted(() => ({ job: {} as any, invoices: [] as any[], role: "owner", routeJobId: "job-1", publicJob: {} as any, proposals: [] as any[], scopeQuery: vi.fn() }));
 vi.mock("wouter", () => ({ useParams: () => ({ id: state.routeJobId, token: "synthetic-portal" }), Link: ({ href, children, ...props }: any) => <a href={href} {...props}>{children}</a> }));
-vi.mock("@/hooks/use-store", () => ({ useStore: () => ({ jobs: [state.job], invoices: state.invoices, proposals: [], salespeople: [], settings: {}, updateJob: vi.fn(), queryState: { jobs: { isLoading: false }, invoices: { isLoading: false, isError: false }, proposals: { isLoading: false, isError: false } } }) }));
-vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { role: state.role } }) }));
+vi.mock("@/hooks/use-store", () => ({ useStore: () => ({ jobs: [state.job], invoices: state.invoices, proposals: state.proposals, salespeople: [], settings: {}, updateJob: vi.fn(), queryState: { jobs: { isLoading: false }, invoices: { isLoading: false, isError: false }, proposals: { isLoading: false, isError: false } } }) }));
+vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { id:"owner-test",role: state.role,actualRole:state.role,previewRole:null } }) }));
+vi.mock("@/lib/operations",()=>({useOperation:(...args:any[])=>{state.scopeQuery(...args);return {data:undefined,isLoading:false,isError:false,refetch:vi.fn()};},useRefreshOperations:()=>vi.fn(),operation:vi.fn()}));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@workspace/api-client-react", () => ({ useGetPublicJob: () => ({ data: state.publicJob, isLoading: false, refetch: vi.fn() }), getGetPublicJobQueryKey: () => ["synthetic-portal"] }));
 vi.mock("@/hooks/use-public-quote-response", () => ({ usePublicQuoteResponse: vi.fn() }));
@@ -31,6 +32,7 @@ import { importedJob } from "@/test/active-job-fixtures";
 const draft = { id: "invoice-1", jobId: "job-1", invoiceNumber: "INV-TEST", status: "Draft", total: 223.08, depositAmount: 0, paidAmount: 0, balanceAmount: 223.08, refundedAmount: 0, creditedAmount: 0, issueDate: "2026-12-11", dueDate: "2027-01-10", lineItems: [], notes: "" };
 beforeEach(() => {
   state.job = { ...structuredClone(importedJob), migrationCutover: undefined, estRevenue: 223.08, actualRevenue: 0, actualLaborCost: 0, actualMaterialCost: 0, actualAddOnCost: 0 };
+  state.proposals=[];state.scopeQuery.mockClear();
   state.invoices = [{ ...draft }]; state.role = "owner"; state.routeJobId = "job-1";
   state.publicJob = { jobNumber: "J-TEST", customerName: "Fictional customer", city: "Test city", flooringType: "Carpet", status: "Approved", stageHistory: [], photos: [], company: { companyName: "Fictional company" }, invoices: [{ ...draft, status: "Paid", paidAmount: 223.08, balanceAmount: 0 }], balance: { outstanding: 0 } };
 });
@@ -95,3 +97,5 @@ it("shows credits and recorded refunds separately while retaining the verified p
   expect(screen.getByText("Balance Due").parentElement).toHaveTextContent("$1,590.00");
   expect(screen.queryByText("Paid in full")).not.toBeInTheDocument();
 });
+it("mounts the additional-work review on the actual Owner job page and keeps the original quote as portal baseline",()=>{state.proposals=[{id:"original",jobId:"job-1",convertedJobId:"job-1",status:"Accepted",createdAt:"2026-12-01",estimateSnapshot:null},{id:"addition",jobId:"job-1",convertedJobId:"job-1",status:"Draft",createdAt:"2026-12-15",estimateSnapshot:{scopeRevision:{}}}];render(<JobDetail/>);expect(screen.getByText("Additional work")).toBeVisible();expect(state.scopeQuery).toHaveBeenCalledWith("/jobs/job-1/scope-revisions",["owner"]);expect(screen.getByText("Accepted")).toBeVisible();});
+it("makes no additional financial scope query on the Operations job page",()=>{state.role="operations";render(<JobDetail/>);expect(screen.queryByText("Additional work")).not.toBeInTheDocument();expect(state.scopeQuery).not.toHaveBeenCalled();});

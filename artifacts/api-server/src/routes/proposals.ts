@@ -34,6 +34,8 @@ import { domainRoute } from "../lib/domain-http";
 import { ensureCustomer, validateCustomerLinks } from "../lib/estimate-service";
 import { assertRevision, DomainError } from "../lib/operations-rules";
 
+import { assertControlledProposalPatch, assertNoReservedScopeInput, hasScopeRevisionTag, presentProposalForRole } from "../lib/scope-revisions";
+const actualOwner=(req:import("express").Request)=>req.auth?.role==="owner"&&req.auth.actualRole==="owner"&&!req.auth.previewRole;
 const router: IRouter = Router();
 
 function generateShareToken(): string {
@@ -67,14 +69,15 @@ export function depositAmountFor(proposal: {
   return 0;
 }
 
-router.get("/proposals", async (_req, res): Promise<void> => {
+router.get("/proposals", async (req, res): Promise<void> => {
   const proposals = await db.select().from(proposalsTable);
-  res.json(ListProposalsResponse.parse(proposals.map(stripNulls)));
+  res.json(ListProposalsResponse.parse(proposals.map(row=>stripNulls(presentProposalForRole(row,actualOwner(req))))));
 });
 
 router.post(
   "/proposals",
   domainRoute(async (req, res) => {
+    assertNoReservedScopeInput(req.body);
     const parsed = CreateProposalBody.safeParse(req.body);
     if (!parsed.success) {
       req.log.warn({ diagnostic: "request_validation_failed" }, "Invalid proposal body");
@@ -113,6 +116,7 @@ router.post(
 router.patch(
   "/proposals/:id",
   domainRoute(async (req, res) => {
+    assertNoReservedScopeInput(req.body);
     const params = UpdateProposalParams.parse(req.params);
     const parsed = UpdateProposalBody.safeParse(req.body);
     if (!parsed.success) {
@@ -128,6 +132,7 @@ router.patch(
         .for("update");
       if (!current) throw new DomainError(404, "Proposal not found");
       assertRevision(current.revision, revision);
+      assertControlledProposalPatch(current,data);
       if (["Accepted", "Declined"].includes(current.status))
         throw new DomainError(
           409,
@@ -173,14 +178,14 @@ router.patch(
         .returning();
       return row;
     });
-    await queueQuickBooksReview(
+    if(!hasScopeRevisionTag(proposal.estimateSnapshot))await queueQuickBooksReview(
       "estimate",
       proposal.id,
       "update",
       stripNulls(proposal),
       ["Customer must be reconciled before approval"],
     );
-    res.json(UpdateProposalResponse.parse(stripNulls(proposal)));
+    res.json(UpdateProposalResponse.parse(stripNulls(presentProposalForRole(proposal,actualOwner(req)))));
   }),
 );
 
@@ -188,7 +193,7 @@ router.post(
   "/proposals/:id/convert",
   domainRoute(async (req, res) => {
     const result = await db.transaction((tx) =>
-      convertProposal(tx, String(req.params.id),{expectedCutoverRevision:req.body?.expectedCutoverRevision,actorUserId:req.auth!.userId}),
+      convertProposal(tx, String(req.params.id),{expectedCutoverRevision:req.body?.expectedCutoverRevision,actorUserId:req.auth!.userId,scopeOwnerAuthorized:actualOwner(req)}),
     );
     const response=ConvertProposalResponse.parse({
         job: {...stripNulls(result.job),...Object.fromEntries(jobCutoverMoneyKeys.map(key=>[key,result.job[key]]))},
