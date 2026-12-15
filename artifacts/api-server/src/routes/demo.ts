@@ -318,6 +318,9 @@ router.get("/demo/audio/:stepId", createTrainingAudioHandler({
   writeCache: async (audio) => {
     await db.insert(trainingAudioCacheTable).values({ ...audio, id: randomUUID(), createdAt: new Date().toISOString() }).onConflictDoNothing();
   },
+  auditFailed: async (req, stepId, details) => {
+    await audit("training.narration.failed", { userId: req.auth!.userId, entityType: "training_audio", entityId: stepId, ip: req.ip, details });
+  },
   auditGenerated: async (req, stepId, details) => {
     await audit("training.narration.generated", { userId: req.auth!.userId, entityType: "training_audio", entityId: stepId, ip: req.ip, details });
   },

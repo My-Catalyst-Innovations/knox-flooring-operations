@@ -31,9 +31,35 @@ const DEFAULT_OPENAI_MODEL = "gpt-4o-mini-tts";
 const DEFAULT_OPENAI_VOICE = "marin";
 
 class NarrationProviderError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly retryAfterMs = 0) {
-    super(`ElevenLabs narration failed (${status}, ${code})`);
+  constructor(readonly status: number, readonly code: string, readonly retryAfterMs = 0, readonly provider: "ElevenLabs" | "OpenAI" = "ElevenLabs") {
+    super(`${provider} narration failed (${status}, ${code})`);
   }
+}
+
+export type NarrationFailureMetadata = {
+  code: "voice_access_denied" | "voice_busy" | "voice_request_rejected" | "voice_timeout" | "voice_unavailable";
+  provider?: "ElevenLabs" | "OpenAI";
+  status?: number;
+};
+
+// Classify only our own typed provider error, never a diagnostic message or body.
+export function narrationFailureMetadata(error: unknown): NarrationFailureMetadata {
+  if (error instanceof NarrationProviderError) return {
+    provider: error.provider, status: error.status,
+    code: error.status === 401 || error.status === 403 ? "voice_access_denied"
+      : error.status === 402 || error.status === 429 ? "voice_busy"
+        : error.status >= 400 && error.status < 500 ? "voice_request_rejected" : "voice_unavailable",
+  };
+  if (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)) return { code: "voice_timeout" };
+  return { code: "voice_unavailable" };
+}
+
+export function narrationFailureMessage(code: NarrationFailureMetadata["code"]): string {
+  if (code === "voice_access_denied") return "Voice narration access needs attention. Captions remain available. Ask your administrator to check the voice provider access.";
+  if (code === "voice_busy") return "The voice service cannot accept this request right now. Captions remain available; try Replay later.";
+  if (code === "voice_request_rejected") return "The voice service could not use the configured voice settings. Captions remain available; ask your administrator to check voice setup.";
+  if (code === "voice_timeout") return "The voice service took too long to respond. Captions remain available; try Replay again.";
+  return "Voice narration is temporarily unavailable. Continue with the visible captions and try Replay shortly.";
 }
 
 // Keep current-step generation and prefetch within the account's concurrency allowance.
@@ -178,7 +204,7 @@ async function generateWithOpenAI(text: string, fetchImpl: FetchLike, env: NodeJ
     }),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!response.ok) throw new Error(`OpenAI speech request failed with status ${response.status}`);
+  if (!response.ok) throw new NarrationProviderError(response.status, `http_${response.status}`, 0, "OpenAI");
   return { audio: Buffer.from(await response.arrayBuffer()), contentType: "audio/mpeg", provider: "OpenAI", model, voice, voiceId: voice, outputFormat: "mp3" };
 }
 
