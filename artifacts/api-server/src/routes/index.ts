@@ -30,6 +30,7 @@ import quickbooksRouter, { quickBooksOAuthCallback, quickBooksWebhook } from "./
 import quickbooksEntryRouter from "./quickbooks-entry";
 import quickBooksStockItemsRouter from "./quickbooks-stock-items";
 import quickBooksInventoryReconciliationRouter from "./quickbooks-inventory-reconciliation";
+import quickBooksCustomerSettlementsRouter from "./quickbooks-customer-settlements";
 import { emailWebhook } from "../lib/email-webhooks";
 import vendorBillsRouter from "./vendor-bills";
 import billReceiptCoverageRouter from "./bill-receipt-coverage";
@@ -121,6 +122,7 @@ router.use(outlookCalendarRouter);
 router.use(microsoftFilesRouter);
 router.use(storageRouter);
 router.use(quickbooksRouter);
+router.use(quickBooksCustomerSettlementsRouter);
 router.use(quickBooksProjectsRouter);
 router.use(quickBooksStockItemsRouter);
 router.use(quickBooksInventoryReconciliationRouter);

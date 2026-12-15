@@ -18,13 +18,14 @@ const paymentSchema = transaction.extend({
 const creditSchema = transaction.extend({ Balance: z.number().optional(), DocNumber: z.string().optional() });
 
 export const invoiceReversalWarning = "QuickBooks reports a refund or another allocation that cannot be assigned safely to this invoice. The last confirmed cash and credit amounts were retained for accounting review.";
+export const invoiceRefundSourceWarning = "A reviewed QuickBooks refund changed or was removed. Its last confirmed refund amount and history were retained. Refresh the source and review its local invoice association.";
 export const invoiceDeletedWarning = "QuickBooks reports this invoice was deleted. Its local invoice and settlement history were retained for accounting review.";
 export const invoiceAllocationWarning = "The QuickBooks balance could not be reconciled to verified cash and credits applied to this invoice. The last confirmed amounts were retained for accounting review.";
 export const invoiceAmountWarning = "The QuickBooks total differs from the retained local invoice. Review its accounting terms before importing settlement changes.";
 export const invoiceCurrencyWarning = "The currency of the QuickBooks invoice and its settlement records could not be verified. The last confirmed amounts were retained for accounting review.";
 export function invoiceAccountingReviewWarning(value: unknown) {
   if (typeof value !== "string" || !value.trim()) return null;
-  return [invoiceReversalWarning, invoiceDeletedWarning, invoiceAllocationWarning, invoiceAmountWarning, invoiceCurrencyWarning].includes(value)
+  return [invoiceReversalWarning, invoiceRefundSourceWarning, invoiceDeletedWarning, invoiceAllocationWarning, invoiceAmountWarning, invoiceCurrencyWarning].includes(value)
     ? value : "An accounting update needs review in QuickBooks settings. The saved invoice and confirmed settlement amounts were retained.";
 }
 

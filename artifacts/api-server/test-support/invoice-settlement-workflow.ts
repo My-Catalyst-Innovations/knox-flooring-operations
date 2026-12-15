@@ -145,7 +145,7 @@ try {
   assert.ok(queue.length > 0 && queue.every(row => row.status === "pending_approval" && row.attempts === 0 && !row.approvedAt));
   assert.equal(forbiddenProviderWrites, 0); assert.equal(externalNetworkRequests, 0);
   assert.equal((await db.select().from(invoicesTable)).length, 2);
-  console.log(JSON.stringify({ invoiceSettlementNative: "passed", checks, checkCount: checks.length, actualPostgreSQL: true, actualOwnerAuthAndHttp: true, syntheticProviderTransport: true, testLinkagePrerequisitesSeeded: true, genuineProviderVerified: false, applicationPoolMaximum: 2, distinctBackendPids: pids, providerReads: requests.length, forbiddenProviderWrites, externalNetworkRequests, queuedRowsUnapproved: queue.length, schema: "0037_invoice_verified_credits", wholeCaseGradeChanged: false }));
+  console.log(JSON.stringify({ invoiceSettlementNative: "passed", checks, checkCount: checks.length, actualPostgreSQL: true, actualOwnerAuthAndHttp: true, syntheticProviderTransport: true, testLinkagePrerequisitesSeeded: true, genuineProviderVerified: false, applicationPoolMaximum: 2, distinctBackendPids: pids, providerReads: requests.length, forbiddenProviderWrites, externalNetworkRequests, queuedRowsUnapproved: queue.length, schema: "0038_quickbooks_refund_reconciliation", wholeCaseGradeChanged: false }));
 } finally {
   globalThis.fetch = originalFetch;
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

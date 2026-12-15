@@ -19,6 +19,9 @@ import { assertCutoverProviderJobAllowed } from "./job-cutover";
 import { cutoverHash } from "./cutover-hash";
 import { assertQuantityPolicyApproval, assertQuantityPolicyItem, quantityPolicyRecord, reviewedQuantityPolicy } from "./quickbooks-quantity-policy";
 import { hasConcurrentQuickBooksInvoiceChanges, invoiceAllocationWarning, invoiceAmountWarning, invoiceCurrencyWarning, invoiceDeletedWarning, invoiceReversalWarning, isStaleQuickBooksInvoiceVersion, quickBooksCurrencyCents, quickBooksStoredCurrencyCents, quickBooksInvoicePaymentLinks, quickBooksSettlementEvidence, quickBooksSingleCurrency, quickBooksTransactionId } from "./quickbooks-payment-evidence";
+import { invoiceRefundSourceWarning } from "./quickbooks-payment-evidence";
+import { importCustomerSettlement, managedInvoiceRefundState } from "./quickbooks-customer-settlements";
+import { quickBooksSettlementCdcChanges } from "./quickbooks-refund-evidence";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type QueueJob = typeof quickbooksSyncJobsTable.$inferSelect;
@@ -498,7 +501,11 @@ export async function importInvoice(quickbooksId: string, connection: ConnectedC
   const remote = context.deleted ? null : (await qboRequest(`/invoice/${quickbooksId}`, {}, connection.id)).Invoice;
   if (!context.deleted && remote?.Id !== quickbooksId) throw new Error("QuickBooks returned a different invoice. Local values were preserved.");
   const importedAt = new Date();
-  const payment = remote ? quickBooksInvoicePaymentState(local, remote, importedAt) : undefined;
+  const managedRefund = local.refundedAmount > 0 ? await managedInvoiceRefundState(db, local.id, connection) : null;
+  const providerManaged = managedRefund?.managed && managedRefund.amountCents === quickBooksStoredCurrencyCents(local.refundedAmount);
+  // Only the immutable reviewed provider path can continue a refund projection.
+  // Legacy manually settled/refunded rows keep their original conservative rail.
+  const payment = remote ? quickBooksInvoicePaymentState(providerManaged ? { ...local, refundedAmount: 0 } : local, remote, importedAt) : undefined;
   const linked = remote ? quickBooksInvoicePaymentLinks(remote.LinkedTxn) : null;
   let warning: string | null = context.deleted ? invoiceDeletedWarning : linked?.reversal ? invoiceReversalWarning : null;
   if (remote && !/^\d{1,30}$/.test(String(remote.SyncToken ?? ""))) warning = invoiceAllocationWarning;
@@ -527,7 +534,7 @@ export async function importInvoice(quickbooksId: string, connection: ConnectedC
   }
   if (!warning && !payment) return;
   const now = importedAt.toISOString();
-  await db.transaction(async tx=>{
+  return db.transaction(async tx=>{
     await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
     const [current]=await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id,connection.id)).for("update");
     if(!current||current.status!=="connected"||current.realmId!==connection.realmId||current.environment!==connection.environment)throw new Error("The QuickBooks company changed during payment reconciliation. Local values were preserved.");
@@ -575,12 +582,15 @@ export async function importInvoice(quickbooksId: string, connection: ConnectedC
       .where(and(eq(invoicesTable.id, local.id), eq(invoicesTable.updatedAt, local.updatedAt)))
       .returning({ id: invoicesTable.id });
     if (!updated) throw new Error("The local invoice changed during payment reconciliation. Retry the sync.");
-    await tx.update(mappings).set({ syncToken: String(remote.SyncToken ?? link.syncToken), fingerprint: fingerprint(remote), lastError: null, ...(unchanged ? {} : { lastSyncedAt: now }), updatedAt: now }).where(eq(mappings.id, link.id));
+    const refundState = providerManaged ? await managedInvoiceRefundState(tx, local.id, connection) : null;
+    await tx.update(mappings).set({ syncToken: String(remote.SyncToken ?? link.syncToken), fingerprint: fingerprint(remote), lastError: refundState?.reviewRequired ? invoiceRefundSourceWarning : null, ...(unchanged ? {} : { lastSyncedAt: now }), updatedAt: now }).where(eq(mappings.id, link.id));
     if (!saved) await audit("quickbooks.invoice_payment_imported", { entityType: "invoice", entityId: local.id, details: {
       ...scope, connectionId: connection.id, customerId: remote.CustomerRef?.value ?? null, evidenceFingerprint, currency: evidence?.currency ?? null, currencyBasis,
       before: { status: local.status, paidAmount: local.paidAmount, creditedAmount: local.creditedAmount, balanceAmount: local.balanceAmount, refundedAmount: local.refundedAmount },
       after: projection, settlements,
     } }, tx);
+    return { verified: true as const, invoiceId: local.id, quickbooksId, remoteFingerprint: cutoverHash(remote), evidenceFingerprint,
+      cashCents: evidence?.cashCents ?? 0, creditCents: evidence?.creditCents ?? 0, balanceCents: quickBooksCurrencyCents(remote.Balance), currency: evidence?.currency ?? null };
   });
 }
 
@@ -628,7 +638,7 @@ export async function importQuickBooksPayment(id: string, connection: ConnectedC
   for (const invoiceId of affected) await importInvoice(invoiceId, connection, { payments: new Map([[id, payment]]) });
 }
 
-async function processWebhookInbox() {
+export async function processWebhookInbox() {
   const connection = await getConnection();
   if (connection?.status !== "connected") return;
   const inbox = quickbooksWebhookEventsTable;
@@ -638,6 +648,11 @@ async function processWebhookInbox() {
   for (const event of events) {
     try {
       for (const change of quickBooksWebhookChanges(event.payload, connection.realmId)) {
+        if (change.entity === "RefundReceipt" || change.entity === "CreditMemo") {
+          await importCustomerSettlement(change.entity, change.id, connection, { deleted: change.deleted, observation: "signed_webhook" });
+          if (change.entity === "CreditMemo") await refreshCreditMemoInvoices(change.id, connection);
+          continue;
+        }
         if (change.entity === "Invoice") {
           await importInvoice(change.id, connection, { deleted: change.deleted });
           continue;
@@ -651,6 +666,32 @@ async function processWebhookInbox() {
 }
 
 const lastCdcRuns = new Map<string, { connectionId: string; startedAt: number }>();
+const lastSettlementRuns = new Map<string, { connectionId: string; startedAt: number }>();
+export async function refreshCreditMemoInvoices(id: string, connection: ConnectedCompany) {
+  const log = auditEventsTable;
+  const rows = await db.selectDistinct({ quickbooksId: sql<string>`${log.details}->>'quickbooksId'` }).from(log).where(and(
+    eq(log.action, "quickbooks.invoice_payment_imported"), sql`${log.details}->>'realmId' = ${connection.realmId}`, sql`${log.details}->>'environment' = ${connection.environment}`,
+    sql`${log.details}->'settlements' @> ${JSON.stringify([{ id, kind: "credit" }])}::jsonb`)).limit(1001);
+  if (rows.length > 1000) throw new Error("This credit memo has more retained invoice links than the current review limit. The earlier checkpoint was retained.");
+  for (const row of rows) if (quickBooksTransactionId.safeParse(row.quickbooksId).success) await importInvoice(row.quickbooksId, connection);
+}
+export async function pollCustomerSettlementChanges() {
+  const connection = await getConnection(); if (connection?.status !== "connected") return;
+  const startedAt = Date.now(), key = workspaceScopeKey(), previous = lastSettlementRuns.get(key);
+  if (previous?.connectionId === connection.id && startedAt - previous.startedAt < 5 * 60_000) return;
+  lastSettlementRuns.set(key, { connectionId: connection.id, startedAt });
+  const changedSince = connection.lastSettlementCdcAt ?? new Date(startedAt - 24 * 60 * 60_000).toISOString();
+  if (!Number.isFinite(Date.parse(changedSince)) || Date.parse(changedSince) < startedAt - 30 * 86400000) throw new Error("The refund/credit source window exceeds Intuit's 30-day recovery limit. Its checkpoint was retained; review older exact source IDs.");
+  const response = await qboRequest(`/cdc?entities=RefundReceipt,CreditMemo&changedSince=${encodeURIComponent(changedSince)}`, {}, connection.id);
+  for (const change of quickBooksSettlementCdcChanges(response)) {
+    if (Date.now() - startedAt > 120000) throw new Error("The bounded refund/credit pass ended before completion. Its checkpoint was retained for recovery.");
+    await importCustomerSettlement(change.entityType, change.id, connection, { deleted: change.deleted, observation: "change_data_capture" });
+    if (change.entityType === "CreditMemo") await refreshCreditMemoInvoices(change.id, connection);
+  }
+  await db.update(quickbooksConnectionsTable).set({ lastSettlementCdcAt: new Date(startedAt).toISOString(), updatedAt: new Date().toISOString() }).where(and(
+    eq(quickbooksConnectionsTable.id, connection.id), eq(quickbooksConnectionsTable.status, "connected"), eq(quickbooksConnectionsTable.realmId, connection.realmId), eq(quickbooksConnectionsTable.environment, connection.environment),
+    or(sql`${quickbooksConnectionsTable.lastSettlementCdcAt} is null`, lte(quickbooksConnectionsTable.lastSettlementCdcAt, new Date(startedAt).toISOString()))));
+}
 async function pollChanges() {
   const connection = await getConnection();
   if (connection?.status !== "connected") return;
@@ -684,7 +725,7 @@ export function startQuickBooksWorker() {
   const key = workspaceScopeKey();
   if (timers.has(key)) return;
   const timer = setInterval(() =>
-    withWorkspaceConnection(() => Promise.all([processQuickBooksQueue(), processWebhookInbox(), pollChanges()]))
+    withWorkspaceConnection(() => Promise.all([processQuickBooksQueue(), processWebhookInbox(), pollChanges(), pollCustomerSettlementChanges()]))
       .catch((error) => logger.error(safeDiagnostic("qbo_worker_failed", error), "QuickBooks worker failed")), 30_000);
   timers.set(key, timer);
   timer.unref();

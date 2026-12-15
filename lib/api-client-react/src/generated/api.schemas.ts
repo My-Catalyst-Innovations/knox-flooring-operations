@@ -5,6 +5,212 @@
  * API specification
  * OpenAPI spec version: 0.1.0
  */
+export type QuickBooksSettlementSourceEntityType = typeof QuickBooksSettlementSourceEntityType[keyof typeof QuickBooksSettlementSourceEntityType];
+
+
+export const QuickBooksSettlementSourceEntityType = {
+  RefundReceipt: 'RefundReceipt',
+  CreditMemo: 'CreditMemo',
+} as const;
+
+export type QuickBooksSettlementSourceVersionStatus = typeof QuickBooksSettlementSourceVersionStatus[keyof typeof QuickBooksSettlementSourceVersionStatus];
+
+
+export const QuickBooksSettlementSourceVersionStatus = {
+  recorded: 'recorded',
+  zero: 'zero',
+  voided: 'voided',
+  deleted: 'deleted',
+  needs_review: 'needs_review',
+} as const;
+
+export type QuickBooksSettlementSourceVersionFinancialEvidence = { [key: string]: unknown };
+
+export type QuickBooksSettlementSourceVersion = {
+  id: string;
+  fingerprint: string;
+  syncToken?: string | null;
+  customerId: string | null;
+  currency: string | null;
+  /**
+     * @minimum 0
+     * @maximum 9007199254740991
+     */
+  totalCents: number;
+  status: QuickBooksSettlementSourceVersionStatus;
+  transactionDate: string | null;
+  reference: string;
+  observedAt: string;
+  sourceModifiedAt?: string | null;
+  financialEvidence?: QuickBooksSettlementSourceVersionFinancialEvidence;
+};
+
+export interface QuickBooksSettlementSource {
+  id: string;
+  environment: string;
+  realmId: string;
+  entityType: QuickBooksSettlementSourceEntityType;
+  providerId: string;
+  revision: number;
+  /** @minimum 0 */
+  allocatedCents: number;
+  /** @minimum 0 */
+  unallocatedCents: number | null;
+  reviewRequired: boolean;
+  notice: string;
+  version: QuickBooksSettlementSourceVersion;
+}
+
+export type QuickBooksSettlementListConnection = {
+  id: string;
+  realmId: string;
+  environment: string;
+  connected: boolean;
+} | null;
+
+export interface QuickBooksSettlementList {
+  connection: QuickBooksSettlementListConnection;
+  rows: QuickBooksSettlementSource[];
+  hasMore: boolean;
+  coverageSince: string | null;
+  coverageNotice?: string;
+}
+
+export type QuickBooksSettlementDetailVersionsItem = { [key: string]: unknown };
+
+export type QuickBooksSettlementDetailReviewsItem = { [key: string]: unknown };
+
+export type QuickBooksSettlementDetailInvoiceChoicesItem = {
+  id: string;
+  invoiceNumber: string;
+  jobNumber: string;
+  customerName: string;
+  balanceAmount: number;
+  previouslyAssociated?: boolean;
+};
+
+export type QuickBooksSettlementDetail = QuickBooksSettlementSource & {
+  versions: QuickBooksSettlementDetailVersionsItem[];
+  versionsHasMore: boolean;
+  reviews: QuickBooksSettlementDetailReviewsItem[];
+  invoiceChoicesHasMore: boolean;
+  invoiceChoices: QuickBooksSettlementDetailInvoiceChoicesItem[];
+};
+
+export type QuickBooksRefundReviewInputDecision = typeof QuickBooksRefundReviewInputDecision[keyof typeof QuickBooksRefundReviewInputDecision];
+
+
+export const QuickBooksRefundReviewInputDecision = {
+  associate: 'associate',
+  revoke: 'revoke',
+} as const;
+
+export interface QuickBooksRefundReviewInput {
+  connectionId: string;
+  invoiceId: string;
+  /**
+     * @minimum 0
+     * @maximum 9007199254740991
+     */
+  amountCents: number;
+  decision: QuickBooksRefundReviewInputDecision;
+  /**
+     * @minLength 10
+     * @maxLength 2000
+     */
+  reason: string;
+  requestKey: string;
+}
+
+export type QuickBooksRefundReviewSaveDecision = typeof QuickBooksRefundReviewSaveDecision[keyof typeof QuickBooksRefundReviewSaveDecision];
+
+
+export const QuickBooksRefundReviewSaveDecision = {
+  associate: 'associate',
+  revoke: 'revoke',
+} as const;
+
+export interface QuickBooksRefundReviewSave {
+  connectionId: string;
+  invoiceId: string;
+  /**
+     * @minimum 0
+     * @maximum 9007199254740991
+     */
+  amountCents: number;
+  decision: QuickBooksRefundReviewSaveDecision;
+  /**
+     * @minLength 10
+     * @maxLength 2000
+     */
+  reason: string;
+  requestKey: string;
+  /** @pattern ^[a-f0-9]{64}$ */
+  fingerprint: string;
+}
+
+export type QuickBooksRefundReviewPreview = ({
+  connectionId: string;
+  invoiceId: string;
+  amountCents: number;
+  decision: 'associate' | 'revoke';
+  reason: string;
+  requestKey: string;
+}) & ({
+  fingerprint: string;
+  sourceId: string;
+  sourceVersionId: string;
+  sourceRevision: number;
+  invoiceEditVersion: string;
+  sourceBalanceCents: number;
+  invoiceGrossCashCents: number;
+  invoiceTotalCents: number;
+  depositCents: number;
+  cashReceivedCents: number;
+  creditedCents: number | null;
+  previousRefundCents: number;
+  nextRefundCents: number;
+  notice: string;
+  invoiceNumber: string;
+  source: QuickBooksSettlementSource;
+});
+
+export type QuickBooksRefundReviewReceiptDecision = typeof QuickBooksRefundReviewReceiptDecision[keyof typeof QuickBooksRefundReviewReceiptDecision];
+
+
+export const QuickBooksRefundReviewReceiptDecision = {
+  associate: 'associate',
+  revoke: 'revoke',
+} as const;
+
+export interface QuickBooksRefundReviewReceipt {
+  id: string;
+  sourceId: string;
+  sourceVersionId: string;
+  sourceRevision: number;
+  invoiceId: string;
+  amountCents: number;
+  decision: QuickBooksRefundReviewReceiptDecision;
+  reason: string;
+  reviewedBy: string;
+  reviewedAt: string;
+  replayed: boolean;
+  currentlyEffective: boolean;
+  notice: string;
+}
+
+export type InvoiceSettlementHistoryPaymentHistoryItem = { [key: string]: unknown };
+
+export type InvoiceSettlementHistoryRefundReviewsItem = { [key: string]: unknown };
+
+export interface InvoiceSettlementHistory {
+  invoiceId: string;
+  paymentHistory: InvoiceSettlementHistoryPaymentHistoryItem[];
+  refundReviews: InvoiceSettlementHistoryRefundReviewsItem[];
+  hasMore: boolean;
+  notice: string;
+}
+
 export interface HealthStatus {
   status: string;
 }
@@ -2277,5 +2483,50 @@ export type UpdateCompletionCommitmentBody = {
 export type GetOperationalMetricsParams = {
 from?: string;
 to?: string;
+};
+
+export type ListQuickBooksCustomerSettlementsParams = {
+/**
+ * @minimum 1
+ * @maximum 100
+ */
+limit?: number;
+/**
+ * @minimum 0
+ * @maximum 10000
+ */
+offset?: number;
+realmId?: string;
+environment?: ListQuickBooksCustomerSettlementsEnvironment;
+};
+
+export type ListQuickBooksCustomerSettlementsEnvironment = typeof ListQuickBooksCustomerSettlementsEnvironment[keyof typeof ListQuickBooksCustomerSettlementsEnvironment];
+
+
+export const ListQuickBooksCustomerSettlementsEnvironment = {
+  sandbox: 'sandbox',
+  production: 'production',
+} as const;
+
+export type ImportQuickBooksCustomerSettlementBodyEntityType = typeof ImportQuickBooksCustomerSettlementBodyEntityType[keyof typeof ImportQuickBooksCustomerSettlementBodyEntityType];
+
+
+export const ImportQuickBooksCustomerSettlementBodyEntityType = {
+  RefundReceipt: 'RefundReceipt',
+  CreditMemo: 'CreditMemo',
+} as const;
+
+export type ImportQuickBooksCustomerSettlementBody = {
+  connectionId: string;
+  entityType: ImportQuickBooksCustomerSettlementBodyEntityType;
+  /** @pattern ^[0-9]{1,30}$ */
+  providerId: string;
+};
+
+export type GetQuickBooksCustomerSettlementParams = {
+/**
+ * @maxLength 80
+ */
+invoiceSearch?: string;
 };
 

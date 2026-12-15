@@ -16,6 +16,7 @@ import { QuickBooksProjectsCapability } from "./QuickBooksProjectsCapability";
 import { QuickBooksQuantityPolicySettings, quickBooksItemQuantityEffect, quickBooksItemTypeLabel, type QuickBooksQuantityPolicy } from "./QuickBooksQuantityPolicy";
 import { useOperation } from "@/lib/operations";
 import { quickBooksAuthorizationDestination } from "@/lib/quickbooks-entry";
+import { QuickBooksCustomerSettlements } from "./QuickBooksCustomerSettlements";
 
 type Status = {
   configured: boolean;
@@ -199,6 +200,7 @@ export function QuickBooksSettings() {
     </Card>
 
     {status?.connection.connected && status.connection.realmId && status.connection.environment && <QuickBooksQuantityPolicySettings key={`quantity-setting:${status.connection.environment}:${status.connection.realmId}`} realmId={status.connection.realmId} environment={status.connection.environment} refreshKey={policyRefresh} onChanged={setQuantityPolicy} />}
+    {status?.connection.realmId && status.connection.environment && <QuickBooksCustomerSettlements key={`customer-settlements:${status.connection.environment}:${status.connection.realmId}`} realmId={status.connection.realmId} environment={status.connection.environment} />}
     {status?.connection.connected && <InvoiceServiceMappings key={`invoice-services:${status.connection.environment}:${status.connection.realmId}`} catalog={catalog} />}
     {status?.connection.connected && quickBooksQuantities && status.connection.environment === "sandbox" && reconciledConnection &&
       <EnabledSandboxStockItems key={reconciledConnection} realmId={status.connection.realmId} connectionId={reconciledConnection} accounts={accounts} />}
