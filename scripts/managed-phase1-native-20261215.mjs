@@ -14,9 +14,32 @@ const repo=path.resolve(fileURLToPath(new URL('../',import.meta.url)));
 const expectedRepo='C:\\Users\\Josh\\.codex\\worktrees\\works-failure-repairs-20261215\\knox-flooring-operations';
 assert.equal(repo.toLowerCase(),expectedRepo.toLowerCase(),'Use this adapter only for its reviewed Flooring checkout');
 const packet="C:/Projects/Catalyst Flooring/.local/testing-20261215/accounting-managed-native";
-const planPath=path.join(packet,'managed-phase1-plan.json');
-const argv=process.argv.slice(2),planning=argv[0]==='--plan';
-assert.ok(argv.length===2&&(planning?/^[a-f0-9]{40}$/.test(argv[1]):argv[0]==='--execute'&&/^[a-f0-9]{64}$/.test(argv[1])),'Use --plan exactHead or --execute reviewedPlanSha256');
+// BEGIN PURE FINANCIAL PLAN GUARDS
+function parseNativeMode(argv){
+ assert.equal(argv.length,2,'Require one explicit mode and one exact pin');
+ const planning=['--plan','--plan-financial'].includes(argv[0]);
+ assert.ok(planning||['--execute','--execute-financial'].includes(argv[0]),'No arbitrary lane skip is supported');
+ assert.match(argv[1],planning?/^[a-f0-9]{40}$/:/^[a-f0-9]{64}$/,'Require an exact head or reviewed plan hash');
+ return {planning,financialOnly:argv[0].endsWith('-financial')};
+}
+function verifyPrior125Counts(proof){
+ assert.equal(proof.kind,'ROOT_VERIFIED_EXISTING_NATIVE_125_PASS_PROOF');assert.equal(proof.sourceHead,'6e221157755070f9a61b754aa0a89e2462bb69d5');
+ assert.equal(proof.checksPassed,125);assert.equal(proof.checksFailed,0);assert.equal(proof.checksSkipped,0);assert.equal(proof.postgresStopped,true);
+ const expected={'db-imports':5,'db-schemas':16,'db-coverage':8,'reviewed-invoice':37,release:57,sms:1,financial:1};
+ assert.deepEqual(proof.caseResults.map(row=>row.name).sort(),Object.keys(expected).sort());
+ for(const row of proof.caseResults){assert.equal(row.tests,expected[row.name]);assert.equal(row.pass,row.tests);assert.equal(row.fail,0);assert.equal(row.skipped,0);assert.equal(row.code,0);}
+}
+function verifyFinancialSourceDelta(previous,current){
+ const allowed=['.github/workflows/catalyst-linux-verification.yml','lib/db/scripts/invoice-settlement-postgres.test.mjs','scripts/managed-phase1-native-20261215.mjs'];
+ assert.equal(previous.files.length,1275);assert.equal(current.files.length,1275);
+ assert.deepEqual(current.files.map(row=>row.path).sort(),previous.files.map(row=>row.path).sort(),'Source membership must remain exact');
+ const old=new Map(previous.files.map(row=>[row.path,row.sha256]));
+ const changed=current.files.filter(row=>old.get(row.path)!==row.sha256).map(row=>row.path).sort();
+ assert.deepEqual(changed,allowed,'Only the declared loader/diagnostics verification files may differ');return changed;
+}
+// END PURE FINANCIAL PLAN GUARDS
+const argv=process.argv.slice(2),{planning,financialOnly}=parseNativeMode(argv);
+const planPath=path.join(packet,financialOnly?'managed-phase1-financial-plan.json':'managed-phase1-plan.json');
 const expectedHead=planning?argv[1]:JSON.parse(fs.readFileSync(planPath,'utf8')).head;
 const lab='D:/Catalyst Test Lab',activeRoot=path.join(lab,'active'),projectRoot=path.join(activeRoot,'flooring');
 const roots={runRoot:path.join(projectRoot,'runs'),fixtureRoot:path.join(projectRoot,'fixtures'),runtimeRoot:path.join(lab,'runtimes')};
@@ -86,23 +109,45 @@ const available=await capacity();assert.ok(BigInt(available.freeBytes)>=budgets.
 const testConfig={path:'C:/Projects/Catalyst Flooring/.local/testing-20261215/repair-api-focused.config.mjs',sha256:sha('C:/Projects/Catalyst Flooring/.local/testing-20261215/repair-api-focused.config.mjs')};
 const runtimeFiles=['initdb.exe','pg_ctl.exe','postgres.exe','pg_dump.exe','pg_restore.exe'].map(name=>({name,path:path.join(pgBin,name),sha256:sha(path.join(pgBin,name))}));
 const applicationBundles=['artifacts/api-server/dist/index.mjs','artifacts/api-server/dist/recovery.mjs','artifacts/knox-flooring/dist/public/index.html'].map(name=>({path:path.join(repo,name),sha256:sha(path.join(repo,name))}));
-const sourceInputsPath=path.join(packet,'phase1-source-inputs.json');
+const sourceInputsPath=path.join(packet,financialOnly?'phase1-financial-source-inputs.json':'phase1-source-inputs.json');
 let sourceInputs;
 if(planning){const files=git(['ls-files','-z']).split('\0').filter(Boolean).sort().map(input=>({path:input,sha256:sha(path.join(repo,input))}));assert.ok(files.length>1000);sourceInputs={head:expectedHead,files};await durableJson(sourceInputsPath,sourceInputs);}
 else sourceInputs=JSON.parse(await readFile(sourceInputsPath,'utf8'));
 assert.equal(sourceInputs.head,expectedHead);assert.ok(sourceInputs.files.length>1000);
 for(const input of sourceInputs.files)assert.equal(sha(path.join(repo,input.path)),input.sha256,'Pinned source input changed');
-const plan={schema:1,status:'PLAN_ONLY_NO_EXTERNAL_ROOT_OR_DATABASE_CREATED',source:repo,head:expectedHead,adapterSha256:sha(fileURLToPath(import.meta.url)),media:identity,activeRoot,projectRoot,...roots,
+const prior125Path='C:/Projects/Catalyst Flooring/.local/testing-20261215/phase1-native-125-passed-proof.json';
+const prior125Sha='cbe7896067f6ac12b9207cfa61381cdaaf35450deb3dcdb7027cf400f19d7448';
+const priorHold=path.join(packet,'frozen-before-financial-only-6e221');
+async function verifiedPrior125(){
+ assert.equal(sha(prior125Path),prior125Sha,'The actual root-verified native proof changed');
+ const proof=JSON.parse(await readFile(prior125Path,'utf8'));verifyPrior125Counts(proof);
+ const previousPlanPath=path.join(priorHold,'managed-phase1-plan.json');assert.equal(sha(previousPlanPath),'7ac9c21b10b7814aaabf66b29c3a60ef9eef8f6b0676a4b30401b66a9631455c');
+ const previousPlan=JSON.parse(await readFile(previousPlanPath,'utf8'));assert.equal(previousPlan.head,proof.sourceHead);assert.deepEqual(previousPlan.applicationBundles,applicationBundles,'The pinned original normal/recovery/UI artifacts must remain unchanged');
+ const previousInputsPath=path.join(priorHold,'phase1-source-inputs.json');assert.equal(sha(previousInputsPath),previousPlan.sourceInputs.sha256);
+ const previousInputs=JSON.parse(await readFile(previousInputsPath,'utf8'));assert.equal(previousInputs.head,proof.sourceHead);
+ const resultPath=path.join(priorHold,'managed-phase1-latest.json');assert.equal(sha(resultPath),proof.runResult.sha256);
+ const result=JSON.parse(await readFile(resultPath,'utf8'));assert.equal(result.head,proof.sourceHead);assert.equal(result.postgresStopped,true);assert.equal(result.status,'FAILED_HELD_FOR_ARCHIVE_REVIEW');
+ assert.deepEqual(result.cases,proof.caseResults);
+ const artifacts=[];for(const row of proof.caseResults){for(const [suffix,pinned]of[['.tap',row.tapSha256],['.stderr',row.stderrSha256]]){const file=path.join(proof.sourceRun,row.name+suffix);assert.equal(sha(file),pinned,'A retained actual native result changed');artifacts.push({file,sha256:pinned});}}
+ const shutdown=JSON.parse(await readFile(path.join(proof.sourceRun,'shutdown.json'),'utf8'));assert.equal(shutdown.postgresStopped,true);assert.equal(shutdown.portClosed,true);assert.equal(shutdown.nativeStopUnverified,false);
+ const originalRuntime=JSON.parse(await readFile(path.join(proof.sourceRun,'source-runtime-storage.json'),'utf8'));assert.equal(originalRuntime.head,proof.sourceHead);assert.deepEqual(originalRuntime.applicationBundles,applicationBundles,'Use the unchanged normal/recovery/UI artifacts');
+ assert.match(await readFile(path.join(proof.sourceRun,'invoice-settlement.stderr'),'utf8'),/ERR_MODULE_NOT_FOUND[\s\S]*pino-http/);
+ assert.equal(fs.statSync(path.join(proof.sourceRun,'invoice-settlement.tap')).size,0,'The inherited proof must not claim financial scenarios ran');
+ const changedVerificationFiles=verifyFinancialSourceDelta(previousInputs,sourceInputs);
+ return {path:prior125Path,sha256:prior125Sha,sourceHead:proof.sourceHead,sourceManifest:{path:previousInputsPath,sha256:sha(previousInputsPath)},actualNativeChecksPassed:125,checksFailed:0,checksSkipped:0,artifacts,changedVerificationFiles,normalRecoveryAndUiBundlesUnchanged:true};
+}
+const inherited125=financialOnly?await verifiedPrior125():null;
+const plan={schema:1,nativeMode:financialOnly?'financial-only-from-root-verified125':'full131',inherited125,status:'PLAN_ONLY_NO_EXTERNAL_ROOT_OR_DATABASE_CREATED',source:repo,head:expectedHead,adapterSha256:sha(fileURLToPath(import.meta.url)),media:identity,activeRoot,projectRoot,...roots,
  budgets:Object.fromEntries(Object.entries(budgets).map(([name,value])=>[name,String(value)])),preflight:available,sharedOwnerPins:ownerPins,runtimeFiles,applicationBundles,testConfig,sourceInputs:{path:sourceInputsPath,sha256:sha(sourceInputsPath),inputFilesChecked:sourceInputs.files.length},
  scenario:'Existing Flooring synthetic adapters; Northstar catalog is not force-adopted',sourceAndDependenciesCopied:false,runtimeInstalled:false,externalMissingBehavior:'FAIL_NO_C_FALLBACK',
  successfulData:'Shared owner stops new PG cluster, retains synced reports/identities/logs, then disposes only its new successful PGDATA and owned temp files',
  failedOrUnknownData:'Retain exact external owned data and logs; archive and verify recovery evidence before any removal. No automatic failed-data disposal.',
  limits:['Measured boundaries and periodic growth checks are not OS quotas.','No global registry for other products is claimed; this adapter measures the complete configured shared-active tree against10GiB.','Cold archive root is immutable and is never used as active scratch.'],
- latestSchema:'0037_invoice_verified_credits',dbOriginalFiles,dbExpectedFiles,dbPartitions,nativeLanes:['db-imports','db-schemas','db-coverage','reviewed-invoice','release','sms','financial','invoice-settlement'],nativeExpectedTests:{'db-imports':5,'db-schemas':16,'db-coverage':8,'reviewed-invoice':37,release:57,sms:1,financial:1,'invoice-settlement':6},deadlines:{sublaneMilliseconds:180000,overallWorkMilliseconds:600000},includesNormalAndRecoveryBundles:true,providerTransactions:0,cloudActions:0};
+ latestSchema:'0037_invoice_verified_credits',dbOriginalFiles,dbExpectedFiles,dbPartitions,nativeLanes:financialOnly?['invoice-settlement']:['db-imports','db-schemas','db-coverage','reviewed-invoice','release','sms','financial','invoice-settlement'],nativeExpectedTests:financialOnly?{'invoice-settlement':6}:{'db-imports':5,'db-schemas':16,'db-coverage':8,'reviewed-invoice':37,release:57,sms:1,financial:1,'invoice-settlement':6},deadlines:{sublaneMilliseconds:180000,overallWorkMilliseconds:600000},includesNormalAndRecoveryBundles:true,providerTransactions:0,cloudActions:0};
 if(planning){await durableJson(planPath,plan);console.log(JSON.stringify(plan));process.exit(0);}
 assert.equal(sha(planPath),argv[1],'Execute only the exact reviewed plan bytes');
 const reviewedPlan=JSON.parse(await readFile(planPath,'utf8'));
-for(const key of ['adapterSha256','head','media','activeRoot','projectRoot','runRoot','fixtureRoot','runtimeRoot','budgets','sharedOwnerPins','runtimeFiles','applicationBundles','sourceInputs','testConfig','nativeExpectedTests','deadlines'])
+for(const key of ['adapterSha256','head','media','activeRoot','projectRoot','runRoot','fixtureRoot','runtimeRoot','budgets','sharedOwnerPins','runtimeFiles','applicationBundles','sourceInputs','testConfig','nativeExpectedTests','nativeMode','inherited125','deadlines'])
  assert.deepEqual(plan[key],reviewedPlan[key],'Reviewed storage plan/runtime changed: '+key);
 
 // Only the reviewed execute path initializes explicitly named active directories.
@@ -117,7 +162,7 @@ process.env.SALY_TEST_STORAGE_PROFILE='ordinary';process.env.SALY_TEST_PG_BIN=pg
 const owner=await import(pathToFileURL(Object.keys(ownerPins)[0]).href),{createRunStorage}=await import(pathToFileURL(Object.keys(ownerPins)[1]).href);
 const {localPostgresOptions}=await import(pathToFileURL(Object.keys(ownerPins)[2]).href);
 const require=createRequire(path.join(repo,'lib/db/package.json')),pg=require('pg');
-let runDirectory,cluster,data,started=false,nativeUncertain=false,port,admin,children=[],cases=[],failure,lastGrowth,peakBytes=0n;
+let runDirectory,cluster,data,started=false,nativeUncertain=false,port,admin,children=[],cases=[],failure,lastGrowth,peakBytes=0n,nativePhase='prepare-owned-storage';
 const overallDeadline=Date.now()+600000;
 const assertWorkDeadline=()=>assert.ok(Date.now()<overallDeadline,'Managed ordinary run exceeded its10minute work deadline; retain failed data');
 const emptyPort=()=>new Promise((resolve,reject)=>{const listener=net.createServer();listener.once('error',reject);listener.listen(0,'127.0.0.1',()=>{const p=listener.address().port;listener.close(error=>error?reject(error):resolve(p));});});
@@ -139,7 +184,7 @@ async function stopChildren(){for(const child of children){
  await closed;if(killFailure&&!alreadyExited(child))throw killFailure;
 }}
 async function runLane(name,files,env,logicalCategory=name,concurrency=2,nativeVitest=false){
- assert.ok([1,2].includes(concurrency));
+ assert.ok([1,2].includes(concurrency));nativePhase=name;
  assertWorkDeadline();
  await owner.assertTestStorageBudget({force:true});lastGrowth=await capacity(cluster,runDirectory);peakBytes=BigInt(lastGrowth.runBytes)>peakBytes?BigInt(lastGrowth.runBytes):peakBytes;
  await durableJson(path.join(runDirectory,'progress.json'),{phase:name,cases,lastGrowth});console.log(JSON.stringify({phase:name,runDirectory}));
@@ -166,7 +211,7 @@ async function runLane(name,files,env,logicalCategory=name,concurrency=2,nativeV
   fs.closeSync(a);fs.closeSync(b);assert.ok(!checking,'Growth check did not settle within10seconds; FAILED_HELD');
  }
  const tap=await readFile(stdout,'utf8');let summary;
- if(nativeVitest==='workflow'){const line=tap.split(/\r?\n/).findLast(row=>row.startsWith('{"invoiceSettlementNative"'));assert.ok(line,'Require completed native accounting evidence');const report=JSON.parse(line);assert.equal(report.invoiceSettlementNative,'passed');assert.equal(report.forbiddenProviderWrites,0);assert.equal(report.externalNetworkRequests,0);assert.equal(report.applicationPoolMaximum,2);assert.equal(new Set(report.distinctBackendPids).size,2);summary={tests:report.checkCount,pass:report.checkCount,fail:0,skipped:0};await durableJson(path.join(runDirectory,'invoice-settlement-evidence.json'),report);}
+ if(nativeVitest==='workflow'){const line=tap.split(/\r?\n/).findLast(row=>row.startsWith('{"invoiceSettlementNative"'));if(!line){const stderrText=(await readFile(stderr,'utf8')).replace(/postgres(?:ql)?:\/\/[^\s]+/gi,'[synthetic database URL]');await durableJson(path.join(runDirectory,'invoice-settlement-startup-diagnostic.json'),{phase:'workflow-process',code,stdoutSha256:sha(stdout),stderrSha256:sha(stderr),stderrTail:stderrText.slice(-12000),syntheticOnly:true});}assert.ok(line,'Require completed native accounting evidence; inspect the retained startup diagnostic');const report=JSON.parse(line);assert.equal(report.invoiceSettlementNative,'passed');assert.equal(report.forbiddenProviderWrites,0);assert.equal(report.externalNetworkRequests,0);assert.equal(report.applicationPoolMaximum,2);assert.equal(new Set(report.distinctBackendPids).size,2);summary={tests:report.checkCount,pass:report.checkCount,fail:0,skipped:0};await durableJson(path.join(runDirectory,'invoice-settlement-evidence.json'),report);}
  else if(nativeVitest){const report=JSON.parse(await readFile(resultPath,'utf8'));summary={tests:report.numTotalTests,pass:report.numPassedTests,fail:report.numFailedTests,skipped:report.numPendingTests};}
  else summary=Object.fromEntries([...tap.matchAll(/^# (tests|pass|fail|skipped) (\d+)$/gm)].map(match=>[match[1],Number(match[2])]));
  assert.equal(summary.tests,plan.nativeExpectedTests[name],'All expected native checks must run');
@@ -194,7 +239,7 @@ try{
   const sourceIdentity={...plan,status:'ACTUAL_MANAGED_NATIVE_RUN',cluster,runDirectory,apiBundle:{path:path.join(repo,'artifacts/api-server/dist/index.mjs'),sha256:sha(path.join(repo,'artifacts/api-server/dist/index.mjs'))},recoveryBundle:{path:path.join(repo,'artifacts/api-server/dist/recovery.mjs'),sha256:sha(path.join(repo,'artifacts/api-server/dist/recovery.mjs'))},fixtureAdapters:'Existing source-controlled Flooring synthetic adapters; no real tenant or provider'};
   await durableJson(path.join(runDirectory,'source-runtime-storage.json'),sourceIdentity);
   const env={...safeEnv,TEMP:temporary,TMP:temporary,TEST_DATABASE_URL:url.href,PG_BIN:pgBin,DEMO_MODE:'true',DEMO_ACCESS_ENABLED:'false'};
-  for(const [name,part] of Object.entries(dbPartitions))await runLane('db-'+name,part.files,env,'db',part.concurrency);
+  if(!financialOnly){for(const [name,part] of Object.entries(dbPartitions))await runLane('db-'+name,part.files,env,'db',part.concurrency);
   assert.deepEqual(cases.filter(row=>row.logicalCategory==='db').flatMap(row=>row.files).sort(),[...dbExpectedFiles].sort(),'Execute all original14 DB files plus new0037 exactly once');
   const recoveryDatabase='qbo_invoice_recovery_'+randomUUID().replaceAll('-','');assert.match(recoveryDatabase,/^qbo_invoice_recovery_[a-f0-9]{32}$/);
   await admin.query('CREATE DATABASE "'+recoveryDatabase+'"');const recoveryUrl=new URL(url);recoveryUrl.pathname='/'+recoveryDatabase;
@@ -203,21 +248,26 @@ try{
   await runLane('release',['release-workflows.test.mjs'],env);
   await runLane('sms',['sms-preferences-workflow.test.mjs'],env);
   await runLane('financial',['financial-cutover-postgres.test.mjs'],env);
+  }
+  nativePhase='migrate-invoice-settlement';
   const accountingDatabase='accounting_repair_'+randomUUID().replaceAll('-','');assert.match(accountingDatabase,/^accounting_repair_[a-f0-9]{32}$/);
   await admin.query('CREATE DATABASE "'+accountingDatabase+'"');const accountingUrl=new URL(url);accountingUrl.pathname='/'+accountingDatabase;
   const migration=await import(pathToFileURL(path.join(repo,'lib/db/scripts/migration-runner.mjs')).href),accountingClient=new pg.Client({connectionString:accountingUrl.href});
   await accountingClient.connect();try{await migration.runMigrations(accountingClient,{migrations:await migration.loadMigrations(),expectedColumns:await migration.loadExpectedColumns(),expectedForeignKeys:await migration.loadExpectedForeignKeys()});assert.equal((await accountingClient.query('select id from catalyst_schema_migrations order by id desc limit 1')).rows[0].id,'0037_invoice_verified_credits');}finally{await accountingClient.end();}
   const accountingRunner=path.join(temporary,'invoice-settlement-workflow.mjs');
   const apiRequire=createRequire(path.join(repo,'artifacts/api-server/package.json')),esbuild=apiRequire('esbuild');
-  await esbuild.build({entryPoints:[path.join(repo,'artifacts/api-server/test-support/invoice-settlement-workflow.ts')],outfile:accountingRunner,bundle:true,platform:'node',format:'esm',logLevel:'silent',external:['pg-native','argon2','pino','pino-http','pino-pretty'],banner:{js:'import {createRequire as fixtureRequire} from "node:module";globalThis.require=fixtureRequire('+JSON.stringify(path.join(repo,'artifacts/api-server/package.json'))+');'}});
+  nativePhase='bundle-invoice-settlement';
+  await esbuild.build({entryPoints:[path.join(repo,'artifacts/api-server/test-support/invoice-settlement-workflow.ts')],outfile:accountingRunner,bundle:true,platform:'node',format:'esm',logLevel:'silent',external:['pg-native','argon2','pino','pino-http','pino-pretty'],plugins:[{name:'qualified-installed-externals',setup(build){build.onResolve({filter:/^(argon2|pino|pino-http|pino-pretty)$/},args=>({path:pathToFileURL(apiRequire.resolve(args.path)).href,external:true}));}}],banner:{js:'import {createRequire as fixtureRequire} from "node:module";globalThis.require=fixtureRequire('+JSON.stringify(path.join(repo,'artifacts/api-server/package.json'))+');'}});
   await runLane('invoice-settlement',[accountingRunner],{...env,DATABASE_URL:accountingUrl.href,APP_BASE_URL:'http://127.0.0.1:64912',CATALYST_ISOLATED_TEST:'true',PLATFORM_ENABLED:'false',NODE_ENV:'production',DEMO_MODE:'false',DEMO_ACCESS_ENABLED:'false',BACKGROUND_WORKERS_ENABLED:'false',QUICKBOOKS_ENCRYPTION_KEY:'Synthetic-managed-'+randomUUID(),LOG_LEVEL:'silent'},'invoice-settlement',1,'workflow');
   esbuild.stop();await admin.query('DROP DATABASE "'+accountingDatabase+'"');
+  nativePhase='verify-source-and-inherited-evidence';
+  if(financialOnly)assert.deepEqual(await verifiedPrior125(),inherited125,'Retained native125 provenance changed during the six-group run');
   for(const input of sourceInputs.files)assert.equal(sha(path.join(repo,input.path)),input.sha256,'Source changed during verification');
   for(const bundle of applicationBundles)assert.equal(sha(bundle.path),bundle.sha256,'Bundle changed during verification');
   assert.deepEqual((await admin.query("select datname from pg_database where datname not in ('postgres','template0','template1')")).rows,[],'Every native fixture must close/drop its own synthetic databases');
   assertWorkDeadline();assert.equal(git(['rev-parse','HEAD']),expectedHead);assert.equal(git(['status','--porcelain']),'');await media();lastGrowth=await capacity(cluster,runDirectory);assertWorkDeadline();
   await durableJson(path.join(runDirectory,'verification-result.json'),{status:'PASS_NATIVE_RELEASE_CHECKS',head:expectedHead,cases,peakOwnedRunBytes:String(peakBytes),lastGrowth,providerTransactions:0,cloudActions:0});
  });
-}catch(error){failure={name:error.name,message:String(error.message).replace(/postgresql:\/\/[^\s]+/g,'[synthetic-db-url]')};process.exitCode=1;}
+}catch(error){failure={phase:nativePhase,name:error.name,code:error.code??null,signal:error.signal??null,killed:error.killed??false,message:String(error.message).replace(/postgres(?:ql)?:\/\/[^\s]+/gi,'[synthetic-db-url]').slice(-12000)};if(runDirectory)await durableJson(path.join(runDirectory,'managed-failure-diagnostic.json'),{syntheticOnly:true,failure,rawLaneStdoutAndStderrRetained:true});process.exitCode=1;}
 const final={status:failure?'FAILED_HELD_FOR_ARCHIVE_REVIEW':'PASSED_MANAGED_NATIVE_RELEASE',head:expectedHead,runDirectory,cluster,cases,failure,postgresStopped:!started&&!nativeUncertain,rawDataExists:data?await exists(data):false,archiveRequiredBeforeAnyFailedDataRemoval:Boolean(failure),sourceAndDependencyCopies:0,providerTransactions:0,cloudActions:0};
-await durableJson(path.join(packet,'managed-phase1-latest.json'),final);console.log(JSON.stringify(final));
+await durableJson(path.join(packet,financialOnly?'managed-phase1-financial-latest.json':'managed-phase1-latest.json'),final);console.log(JSON.stringify(final));

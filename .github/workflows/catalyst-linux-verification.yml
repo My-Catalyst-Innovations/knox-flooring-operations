@@ -117,6 +117,7 @@ jobs:
       - name: Verify separate cash and credits with real PostgreSQL
         env:
           CATALYST_ISOLATED_TEST: 'true'
+          CATALYST_NATIVE_OUTPUT_ROOT: ${{ runner.temp }}
         run: node --test lib/db/scripts/invoice-settlement-postgres.test.mjs
       - name: Build production bundles with native Argon2
         run: |
@@ -206,6 +207,14 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           compression-level: 0
+      - name: Retain synthetic invoice-native failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # existing pinned artifact action
+        with:
+          name: invoice-native-synthetic-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/invoice-settlement-native-*/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Show container diagnostics on failure
         if: failure()
         run: |
