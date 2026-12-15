@@ -20,6 +20,8 @@ const origin = new URL(process.env.APP_BASE_URL!); assert.equal(origin.hostname,
 const checks: string[] = [], originalFetch = globalThis.fetch, receipts = new Map<string, any>();
 let providerReads = 0, providerWrites = 0, externalRequests = 0, invoiceHook: (() => Promise<void>) | undefined;
 const refundHooks = new Map<string, () => Promise<void>>();
+let cdcReply: unknown = { CDCResponse: [{ QueryResponse: [{ CreditMemo: [{ Id: "8810" }], RefundReceipt: [{ Id: "9001" }] }] }] };
+let cdcFaultEnvelopesHeld = 0, cdcDocumentedEmptyAdvanced = false;
 const invoiceSource = { Id: "8801", SyncToken: "1", CustomerRef: { value: "9101" }, CurrencyRef: { value: "USD" }, TotalAmt: 3190, Deposit: 1000, Balance: 1590, LinkedTxn: [{ TxnType: "Payment", TxnId: "8802" }, { TxnType: "Payment", TxnId: "8803" }], MetaData: { LastUpdatedTime: "2026-12-15T11:00:00Z" } };
 const otherInvoiceSource = { Id: "8804", SyncToken: "1", CustomerRef: { value: "9101" }, CurrencyRef: { value: "USD" }, TotalAmt: 100, Deposit: 100, Balance: 0, LinkedTxn: [], MetaData: { LastUpdatedTime: "2026-12-15T11:00:00Z" } };
 const source = (id: string, total: number) => ({ Id: id, SyncToken: "0", CustomerRef: { value: "9101" }, CurrencyRef: { value: "USD" }, TotalAmt: total, TxnDate: "2026-12-15", DocNumber: "SYNTHETIC-RF-" + id, DepositToAccountRef: { value: "35" }, Line: [{ Id: "1", Amount: total, DetailType: "SalesItemLineDetail", SalesItemLineDetail: { ItemRef: { value: "7" }, Qty: 1 } }] });
@@ -36,7 +38,7 @@ globalThis.fetch = (async (input: any, options: RequestInit = {}) => {
   if (route === "/creditmemo/8810") return Response.json({ CreditMemo: { Id: "8810", SyncToken: "0", CustomerRef: { value: "9101" }, CurrencyRef: { value: "USD" }, TotalAmt: 100, RemainingCredit: 0, TxnDate: "2026-12-10", DocNumber: "SYNTHETIC-CREDIT100" } });
   if (route === "/preferences") return Response.json({ Preferences: { CurrencyPrefs: { MultiCurrencyEnabled: false } } });
   if (route === "/customer/9101") return Response.json({ Customer: { Id: "9101", CurrencyRef: { value: "USD" } } });
-  if (route === "/cdc") return Response.json({ CDCResponse: [{ QueryResponse: [{ CreditMemo: [{ Id: "8810" }], RefundReceipt: [{ Id: "9001" }] }] }] });
+  if (route === "/cdc") return Response.json(cdcReply);
   if (route === "/query") { const id = /Id = '([0-9]+)'/.exec(remote.searchParams.get("query") ?? "")?.[1]; assert.ok(id); return Response.json({ QueryResponse: receipts.has(id) ? { RefundReceipt: [structuredClone(receipts.get(id))] } : {} }); }
   throw Error("Unexpected synthetic provider GET: " + route);
 }) as typeof fetch;
@@ -85,7 +87,19 @@ try {
   await processWebhookInbox(); await pollCustomerSettlementChanges(); const [polled] = await db.select().from(quickbooksConnectionsTable); assert.ok(polled.lastSettlementCdcAt); assert.equal(polled.lastCdcAt, null); assert.equal((await db.select().from(quickbooksSettlementSourcesTable)).filter(value => value.entityType === "CreditMemo").length, 1);
   assert.equal(Number((await pool.query("select count(*) n from quickbooks_webhook_events where status='processed'")).rows[0].n), 1);
   assert.equal((await db.select().from(quickbooksSettlementVersionsTable).where(eq(quickbooksSettlementVersionsTable.sourceId, row.id))).length, 1);
-  checks.push("actual signed duplicate/invalid refund webhook and separate CreditMemo/refund CDC recover once, without advancing existing Invoice/Payment cursor");
+  const cdcCheckpoint = polled.lastSettlementCdcAt, originalClock = Date.now; let clockStep = 0;
+  const badCdc = [
+    { CDCResponse: [{ QueryResponse: [{}] }], Fault: { Error: [{ code: "100" }] } },
+    { CDCResponse: [{ QueryResponse: [{}], Fault: { Error: [{ code: "100" }] } }] },
+    { CDCResponse: [{ QueryResponse: [{ Fault: { Error: [{ code: "100" }] } }] }] },
+    { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }] }, { Fault: { Error: [{ code: "100" }] } }] }] },
+    { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }], maxResults: 1, totalCount: 2 }] }] },
+  ];
+  try {
+    for (const value of badCdc) { cdcReply = value; const reads = providerReads; const fixedNow = originalClock() + ++clockStep * 6 * 60_000; Date.now = () => fixedNow; await assert.rejects(pollCustomerSettlementChanges(), /checkpoint/); assert.equal(providerReads, reads + 1); assert.equal((await call(owner, "GET", prefix)).coverageSince, cdcCheckpoint); cdcFaultEnvelopesHeld++; }
+    cdcReply = { CDCResponse: [{ QueryResponse: [{}], size: 0 }], time: "2026-12-15T12:00:00Z" }; const fixedNow = originalClock() + ++clockStep * 6 * 60_000; Date.now = () => fixedNow; await pollCustomerSettlementChanges(); assert.notEqual((await call(owner, "GET", prefix)).coverageSince, cdcCheckpoint); cdcDocumentedEmptyAdvanced = true;
+  } finally { Date.now = originalClock; }
+  checks.push("actual signed refund webhook/CDC recover once; all5 Fault/partial envelopes preserve the checkpoint in normal Owner HTTP readback, documented empty advances, Invoice/Payment cursor unchanged");
   const edited = receipts.get("9001"); edited.SyncToken = "1"; edited.TotalAmt = 40; edited.Line[0].Amount = 40; await importSource("9001"); assert.equal((await read()).refundedAmount, 50); assert.equal((await call(owner, "GET", `${prefix}/${row.id}`)).reviewRequired, true);
   const correction = input(invoice.id, 4000); await approve(owner, row.id, correction, await preview(row.id, correction)); receipts.delete("9001"); await importCustomerSettlement("RefundReceipt", "9001", company, { deleted: true, observation: "synthetic_native_cdc_delete" }); assert.equal((await read()).refundedAmount, 40);
   const revoke = { ...input(invoice.id, 0), decision: "revoke", reason: "Removed the local association after reviewing the deleted source" }; await approve(owner, row.id, revoke, await preview(row.id, revoke)); assert.deepEqual([(await read()).refundedAmount, (await read()).balanceAmount, (await read()).paidAmount], [0, 1590, 500]);
@@ -114,7 +128,7 @@ try {
   assert.equal(Number((await pool.query("select count(*) n from inventory_movements")).rows[0].n), 0);
   assert.equal(Number((await pool.query("select count(*) n from products")).rows[0].n), 0);
   checks.push("all local work remains unapproved/unexported, no provider write/stock change/external request and no whole-case/genuine-provider claim");
-  console.log(JSON.stringify({ refundReconciliationNative: "passed", checkCount: checks.length, checks, actualPostgreSQL: true, actualOwnerAuthAndHttp: true, applicationPoolMaximum: 2, distinctBackendPids: pids, syntheticProviderTransport: true, testIdentityAndOAuthPrerequisitesSeeded: true, genuineProviderVerified: false, providerReads, providerWrites, externalRequests, queuedUnapproved: queued.length, sourceRows: (await db.select().from(quickbooksSettlementSourcesTable)).length, sourceVersions: (await db.select().from(quickbooksSettlementVersionsTable)).length, reviewReceipts: (await db.select().from(quickbooksRefundReviewsTable)).length, auditRows: (await db.select().from(auditEventsTable)).length, schema: "0038_quickbooks_refund_reconciliation", wholeCaseGradeChanged: false }));
+  console.log(JSON.stringify({ refundReconciliationNative: "passed", checkCount: checks.length, checks, actualPostgreSQL: true, actualOwnerAuthAndHttp: true, applicationPoolMaximum: 2, distinctBackendPids: pids, syntheticProviderTransport: true, testIdentityAndOAuthPrerequisitesSeeded: true, genuineProviderVerified: false, providerReads, providerWrites, externalRequests, cdcFaultEnvelopesHeld, cdcDocumentedEmptyAdvanced, queuedUnapproved: queued.length, sourceRows: (await db.select().from(quickbooksSettlementSourcesTable)).length, sourceVersions: (await db.select().from(quickbooksSettlementVersionsTable)).length, reviewReceipts: (await db.select().from(quickbooksRefundReviewsTable)).length, auditRows: (await db.select().from(auditEventsTable)).length, schema: "0038_quickbooks_refund_reconciliation", wholeCaseGradeChanged: false }));
 } finally {
   for (const release of releases) release(); invoiceHook = undefined; refundHooks.clear(); globalThis.fetch = originalFetch;
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await closeWorkspaceConnections();

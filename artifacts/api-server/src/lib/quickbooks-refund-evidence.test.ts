@@ -33,3 +33,17 @@ it("captures standalone credit/refund CDC deletion and refuses malformed or capp
   expect(() => quickBooksSettlementCdcChanges({})).toThrow(/checkpoint/);
   expect(() => quickBooksSettlementCdcChanges({ CDCResponse: [{ QueryResponse: [{ RefundReceipt: Array.from({ length: 1000 }, (_, n) => ({ Id: String(n) })) }] }] })).toThrow(/limit/);
 });
+
+it("accepts the documented blank CDC and normal full-response metadata", () => { expect(quickBooksSettlementCdcChanges({ CDCResponse: [{ QueryResponse: [{}] }], time: "2015-12-23T12:36:51.763-08:00" })).toEqual([]); expect(quickBooksSettlementCdcChanges({ CDCResponse: [{ size: 2, QueryResponse: [{ RefundReceipt: [{ Id: "1", TotalAmt: 50, CustomerRef: { value: "9" } }], startPosition: 1, maxResults: 1 }, { CreditMemo: [{ Id: "2" }], startPosition: 1, maxResults: 1, totalCount: 2 }] }], time: "2026-12-15T12:00:00Z" })).toHaveLength(2); });
+it.each([
+  { CDCResponse: [{ QueryResponse: [{}] }], Fault: { Error: [{ code: "100" }] } },
+  { CDCResponse: [{ QueryResponse: [{}], Fault: { Error: [{ code: "100" }] } }] },
+  { CDCResponse: [{ QueryResponse: [{ Fault: { Error: [{ code: "100" }] } }] }] },
+  { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }] }, { Fault: { Error: [{ code: "100" }] } }] }] },
+  { CDCResponse: [{ QueryResponse: [{ Invoice: [{ Id: "9001" }] }] }] },
+  { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }], startPosition: 2, maxResults: 1 }] }] },
+  { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }], totalCount: 2 }] }] },
+  { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }], maxResults: 2 }] }] },
+  { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }], nextPage: "unknown" }] }] },
+  { CDCResponse: [] }, { CDCResponse: [{ QueryResponse: [] }] },
+])("rejects faulted, unknown or demonstrably partial CDC envelopes before advancing a checkpoint: %j", value => expect(() => quickBooksSettlementCdcChanges(value)).toThrow(/checkpoint/));

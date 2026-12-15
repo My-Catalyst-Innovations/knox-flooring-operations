@@ -55,13 +55,32 @@ export function assertRefundCapacity(input: { sourceTotalCents: number; invoiceG
   if (input.otherInvoiceCents + input.amountCents > input.invoiceGrossCashCents) throw new DomainError(409, "This refund exceeds the cash and deposit recorded for this invoice. Leave the unmatched amount unallocated for accounting review.");
 }
 export function quickBooksSettlementCdcChanges(input: unknown) {
+  // Intuit documents blank QueryResponse:{} and these metadata fields. Unknown
+  // envelope keys (including Fault/Warnings or another entity) must never become
+  // an empty successful window through Zod's default unknown-key stripping.
+  const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
   const item = z.object({ Id: quickBooksTransactionId, status: z.string().optional() });
-  const parsed = z.object({ CDCResponse: z.array(z.object({ QueryResponse: z.array(z.object({ RefundReceipt: z.array(item).default([]), CreditMemo: z.array(item).default([]) })) })) }).safeParse(input);
+  const query = z.object({ RefundReceipt: z.array(item).default([]), CreditMemo: z.array(item).default([]),
+    startPosition: count.refine(value => value >= 1).optional(), maxResults: count.optional(), totalCount: count.optional() }).strict();
+  const parsed = z.object({ CDCResponse: z.array(z.object({ QueryResponse: z.array(query).min(1), size: count.optional() }).strict()).min(1),
+    time: z.string().datetime({ offset: true }).optional() }).strict().safeParse(input);
   if (!parsed.success) throw new DomainError(409, "QuickBooks did not return a complete refund/credit change response. Its earlier checkpoint was retained.");
   const rows = parsed.data.CDCResponse.flatMap(response => response.QueryResponse.flatMap(query => [
     ...query.RefundReceipt.map(row => ({ entityType: "RefundReceipt" as const, id: row.Id, deleted: row.status === "Deleted" })),
     ...query.CreditMemo.map(row => ({ entityType: "CreditMemo" as const, id: row.Id, deleted: row.status === "Deleted" })),
   ]));
   if (rows.length >= 1000) throw new DomainError(409, "QuickBooks reached its refund/credit change limit. The checkpoint was retained; review the missing source window.");
+  for (const response of parsed.data.CDCResponse) {
+    const responseCount = response.QueryResponse.reduce((sum, query) => sum + query.RefundReceipt.length + query.CreditMemo.length, 0);
+    if (response.size !== undefined && response.size !== responseCount) throw new DomainError(409, "QuickBooks returned an incomplete refund/credit response size. Its earlier checkpoint was retained.");
+    for (const query of response.QueryResponse) {
+      const returned = query.RefundReceipt.length + query.CreditMemo.length;
+      // The official mixed-entity CDC example places the aggregate totalCount on
+      // its last query. Accept that exact total or the exact per-query total.
+      if (query.startPosition !== undefined && query.startPosition !== 1 || query.maxResults !== undefined && query.maxResults !== returned
+        || query.totalCount !== undefined && query.totalCount !== returned && query.totalCount !== rows.length)
+        throw new DomainError(409, "QuickBooks returned a partial refund/credit change window. Its earlier checkpoint was retained.");
+    }
+  }
   return rows;
 }

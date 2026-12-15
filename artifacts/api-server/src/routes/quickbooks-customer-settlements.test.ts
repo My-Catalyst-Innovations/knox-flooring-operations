@@ -21,6 +21,7 @@ import { requireAuth, enforceRoleAccess } from "../middlewares/auth";
 import { SESSION_COOKIE } from "../lib/auth";
 import router from "./quickbooks-customer-settlements";
 import { importCustomerSettlement } from "../lib/quickbooks-customer-settlements";
+import { pollCustomerSettlementChanges } from "../lib/quickbooks-worker";
 const app = express().use(express.json(), cookieParser(), (req, _res, next) => { req.log = { error: () => {} } as any; next(); }, requireAuth, enforceRoleAccess, router);
 const root = "/quickbooks/customer-settlements", connectionId = "a82fa5fa-3bfe-4de1-aea0-026087d05a90", jobId = "4c664eda-5f5e-4fc0-a9db-d3e3c4a73870", invoiceId = "41f5ba13-5e4a-470b-96d0-d18b3bc9d088", now = "2026-12-15T12:00:00Z";
 const actor = (method: string, url: string) => (request(app) as any)[method](url).set("Cookie", `${SESSION_COOKIE}=fixture`).set("x-csrf-token", "csrf");
@@ -124,3 +125,15 @@ it("persists standalone credit history without labeling it a cash refund or requ
 });
 
 it.each(["multicurrency", "unverified-customer"])("holds omitted invoice currency when single-currency proof is genuinely unavailable: %s", async condition => { delete f.invoice.CurrencyRef; delete f.refund.CurrencyRef; const original = f.provider.getMockImplementation()!; f.provider.mockImplementation(async (url, options) => url === "/preferences" && condition === "multicurrency" ? { Preferences: { CurrencyPrefs: { MultiCurrencyEnabled: true } } } : url === "/customer/9101" && condition === "unverified-customer" ? { Customer: { Id: "9101" } } : original(url, options)); const row = await load(); await actor("post", root + "/" + row.id + "/review-preview").send(draft()).expect(409); expect(await read()).toMatchObject({ refundedAmount: 0, paidAmount: 500, creditedAmount: 100, balanceAmount: 1590 }); });
+
+let cdcClockSequence = 0;
+const cdcCases = [
+  ["top-level Fault", { CDCResponse: [{ QueryResponse: [{}] }], Fault: { Error: [{ code: "100" }] } }],
+  ["CDC Fault", { CDCResponse: [{ QueryResponse: [{}], Fault: { Error: [{ code: "100" }] } }] }],
+  ["Query Fault", { CDCResponse: [{ QueryResponse: [{ Fault: { Error: [{ code: "100" }] } }] }] }],
+  ["mixed success/fault", { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }] }, { Fault: { Error: [{ code: "100" }] } }] }] }],
+  ["unrequested entity", { CDCResponse: [{ QueryResponse: [{ Invoice: [{ Id: "9001" }] }] }] }],
+  ["known partial count", { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }], maxResults: 1, totalCount: 2 }] }] }],
+] as const;
+it.each(cdcCases)("actual Owner HTTP read retains the refund checkpoint after %s", async (_label, envelope) => { const baseline = new Date(Date.now() - 15 * 60_000).toISOString(); await db.update(connections).set({ lastSettlementCdcAt: baseline }).where(eq(connections.id, connectionId)); const original = f.provider.getMockImplementation()!; f.provider.mockImplementation(async (url, options) => url.startsWith("/cdc?") ? envelope : original(url, options)); const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + ++cdcClockSequence * 6 * 60_000); let failure: unknown; try { await pollCustomerSettlementChanges(); } catch (error) { failure = error; } finally { clock.mockRestore(); } expect(f.provider.mock.calls.filter(([url]) => url.startsWith("/cdc?"))).toHaveLength(1); const readback = await actor("get", root).expect(200); expect(readback.body.coverageSince).toBe(baseline); expect(failure).toBeInstanceOf(Error); expect(await db.select().from(sources)).toEqual([]); });
+it("actual Owner HTTP read sees checkpoint advancement for documented blank CDC only", async () => { const baseline = new Date(Date.now() - 15 * 60_000).toISOString(); await db.update(connections).set({ lastSettlementCdcAt: baseline }).where(eq(connections.id, connectionId)); const original = f.provider.getMockImplementation()!; f.provider.mockImplementation(async (url, options) => url.startsWith("/cdc?") ? { CDCResponse: [{ QueryResponse: [{}] }], time: "2026-12-15T12:00:00Z" } : original(url, options)); const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + ++cdcClockSequence * 6 * 60_000); try { await pollCustomerSettlementChanges(); } finally { clock.mockRestore(); } const readback = await actor("get", root).expect(200); expect(readback.body.coverageSince).not.toBe(baseline); expect(await db.select().from(sources)).toEqual([]); });
