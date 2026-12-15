@@ -11,6 +11,10 @@ const cloudEventSchema = z.object({
     "qbo.invoice.voided.v1", "qbo.invoice.emailed.v1",
     "qbo.payment.created.v1", "qbo.payment.updated.v1", "qbo.payment.deleted.v1",
     "qbo.payment.voided.v1", "qbo.payment.emailed.v1",
+    "qbo.refundreceipt.created.v1", "qbo.refundreceipt.updated.v1", "qbo.refundreceipt.deleted.v1",
+    "qbo.refundreceipt.voided.v1", "qbo.refundreceipt.emailed.v1",
+    "qbo.creditmemo.created.v1", "qbo.creditmemo.updated.v1", "qbo.creditmemo.deleted.v1",
+    "qbo.creditmemo.voided.v1", "qbo.creditmemo.emailed.v1",
   ]),
   intuitaccountid: quickBooksId,
   intuitentityid: quickBooksId,
@@ -21,13 +25,13 @@ const legacyNotificationSchema = z.object({
 }).passthrough();
 const legacyBatchSchema = z.object({ eventNotifications: z.array(z.unknown()) });
 const legacyEntitySchema = z.object({
-  name: z.enum(["Invoice", "Payment"]),
+  name: z.enum(["Invoice", "Payment", "RefundReceipt", "CreditMemo"]),
   id: quickBooksId,
   operation: z.enum(["Create", "Update", "Delete", "Void", "Emailed"]),
 });
 const storedCloudEventSchema = z.object({ cloudEvent: cloudEventSchema });
 
-type WebhookChange = { entity: "Invoice" | "Payment"; id: string; deleted: boolean };
+type WebhookChange = { entity: "Invoice" | "Payment" | "RefundReceipt" | "CreditMemo"; id: string; deleted: boolean };
 
 export function verifyQuickBooksWebhookSignature(rawBody: Buffer, signature: string, verifier: string) {
   const expected = createHmac("sha256", verifier).update(rawBody).digest("base64");
@@ -67,7 +71,7 @@ export function quickBooksWebhookChanges(payload: unknown, realmId: string): Web
     const event = cloudEvent.data.cloudEvent;
     if (event.intuitaccountid !== realmId) return [];
     return [{
-      entity: event.type.startsWith("qbo.invoice.") ? "Invoice" : "Payment",
+      entity: event.type.startsWith("qbo.invoice.") ? "Invoice" : event.type.startsWith("qbo.payment.") ? "Payment" : event.type.startsWith("qbo.refundreceipt.") ? "RefundReceipt" : "CreditMemo",
       id: event.intuitentityid,
       deleted: event.type.endsWith(".deleted.v1"),
     }];

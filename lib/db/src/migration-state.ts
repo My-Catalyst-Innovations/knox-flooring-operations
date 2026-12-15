@@ -27,6 +27,7 @@ export const schemaMigrationIds = [
   "0035_financial_cutover_register",
   "0036_quickbooks_quantity_policy",
   "0037_invoice_verified_credits",
+  "0038_quickbooks_refund_reconciliation",
 ] as const;
 
 export async function assertMigrationsApplied(client: { query: (text: string) => Promise<{ rows: Array<{ id: string }> }> }) {

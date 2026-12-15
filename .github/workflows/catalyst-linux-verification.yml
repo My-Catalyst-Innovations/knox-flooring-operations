@@ -2,7 +2,7 @@ name: Catalyst Works Linux verification
 
 on:
   push:
-    branches: [codex/catalyst-works, codex/knoxville-supplier-preview, codex/warehouse-release-20261123, codex/works-live-completion-20261123, codex/works-accounting-completion-20261123, codex/works-sms-delivery-gates-20261123, codex/works-client-onboarding-20261123, codex/works-operational-guides-20261123, codex/works-customer-migration-20261123, codex/works-installer-access-20261123, codex/works-invoice-code-mapping-20261123, codex/works-client-readiness-20261123, codex/works-legacy-history-20261123, codex/works-sms-consent-20261123, codex/works-history-sms-20261123, codex/works-purchasing-readiness-20261123, codex/works-final-readiness-20261123, codex/works-receipt-bill-coverage-20261123, codex/receipt-hotfix-20261211, codex/qbo-customer-identity-20261211, codex/repair-integration-20261211, codex/financial-cutover-hotfix-20261211, codex/integrate-readonly-financial-20261211, codex/fix-qbo-queue-visibility-20261211, codex/qbo-quantity-policy-20261214, codex/failure-repairs-20261215]
+    branches: [codex/catalyst-works, codex/knoxville-supplier-preview, codex/warehouse-release-20261123, codex/works-live-completion-20261123, codex/works-accounting-completion-20261123, codex/works-sms-delivery-gates-20261123, codex/works-client-onboarding-20261123, codex/works-operational-guides-20261123, codex/works-customer-migration-20261123, codex/works-installer-access-20261123, codex/works-invoice-code-mapping-20261123, codex/works-client-readiness-20261123, codex/works-legacy-history-20261123, codex/works-sms-consent-20261123, codex/works-history-sms-20261123, codex/works-purchasing-readiness-20261123, codex/works-final-readiness-20261123, codex/works-receipt-bill-coverage-20261123, codex/receipt-hotfix-20261211, codex/qbo-customer-identity-20261211, codex/repair-integration-20261211, codex/financial-cutover-hotfix-20261211, codex/integrate-readonly-financial-20261211, codex/fix-qbo-queue-visibility-20261211, codex/qbo-quantity-policy-20261214, codex/failure-repairs-20261215, codex/qbo-refund-reconciliation-20261215]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/codex/catalyst-works' || github.ref == 'refs/heads/codex/knoxville-supplier-preview' || github.ref == 'refs/heads/codex/warehouse-release-20261123' || github.ref == 'refs/heads/codex/works-live-completion-20261123' || github.ref == 'refs/heads/codex/works-accounting-completion-20261123' || github.ref == 'refs/heads/codex/works-sms-delivery-gates-20261123' || github.ref == 'refs/heads/codex/works-client-onboarding-20261123' || github.ref == 'refs/heads/codex/works-operational-guides-20261123' || github.ref == 'refs/heads/codex/works-customer-migration-20261123' || github.ref == 'refs/heads/codex/works-installer-access-20261123' || github.ref == 'refs/heads/codex/works-invoice-code-mapping-20261123' || github.ref == 'refs/heads/codex/works-client-readiness-20261123' || github.ref == 'refs/heads/codex/works-legacy-history-20261123' || github.ref == 'refs/heads/codex/works-sms-consent-20261123' || github.ref == 'refs/heads/codex/works-history-sms-20261123' || github.ref == 'refs/heads/codex/works-purchasing-readiness-20261123' || github.ref == 'refs/heads/codex/works-final-readiness-20261123' || github.ref == 'refs/heads/codex/works-receipt-bill-coverage-20261123' || github.ref == 'refs/heads/codex/receipt-hotfix-20261211' || github.ref == 'refs/heads/codex/qbo-customer-identity-20261211' || github.ref == 'refs/heads/codex/repair-integration-20261211' || github.ref == 'refs/heads/codex/financial-cutover-hotfix-20261211' || github.ref == 'refs/heads/codex/integrate-readonly-financial-20261211' || github.ref == 'refs/heads/codex/fix-qbo-queue-visibility-20261211' || github.ref == 'refs/heads/codex/qbo-quantity-policy-20261214' || github.ref == 'refs/heads/codex/failure-repairs-20261215'
+    if: github.ref == 'refs/heads/codex/catalyst-works' || github.ref == 'refs/heads/codex/knoxville-supplier-preview' || github.ref == 'refs/heads/codex/warehouse-release-20261123' || github.ref == 'refs/heads/codex/works-live-completion-20261123' || github.ref == 'refs/heads/codex/works-accounting-completion-20261123' || github.ref == 'refs/heads/codex/works-sms-delivery-gates-20261123' || github.ref == 'refs/heads/codex/works-client-onboarding-20261123' || github.ref == 'refs/heads/codex/works-operational-guides-20261123' || github.ref == 'refs/heads/codex/works-customer-migration-20261123' || github.ref == 'refs/heads/codex/works-installer-access-20261123' || github.ref == 'refs/heads/codex/works-invoice-code-mapping-20261123' || github.ref == 'refs/heads/codex/works-client-readiness-20261123' || github.ref == 'refs/heads/codex/works-legacy-history-20261123' || github.ref == 'refs/heads/codex/works-sms-consent-20261123' || github.ref == 'refs/heads/codex/works-history-sms-20261123' || github.ref == 'refs/heads/codex/works-purchasing-readiness-20261123' || github.ref == 'refs/heads/codex/works-final-readiness-20261123' || github.ref == 'refs/heads/codex/works-receipt-bill-coverage-20261123' || github.ref == 'refs/heads/codex/receipt-hotfix-20261211' || github.ref == 'refs/heads/codex/qbo-customer-identity-20261211' || github.ref == 'refs/heads/codex/repair-integration-20261211' || github.ref == 'refs/heads/codex/financial-cutover-hotfix-20261211' || github.ref == 'refs/heads/codex/integrate-readonly-financial-20261211' || github.ref == 'refs/heads/codex/fix-qbo-queue-visibility-20261211' || github.ref == 'refs/heads/codex/qbo-quantity-policy-20261214' || github.ref == 'refs/heads/codex/failure-repairs-20261215' || github.ref == 'refs/heads/codex/qbo-refund-reconciliation-20261215'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -79,7 +79,8 @@ jobs:
           node --test artifacts/catalyst-platform/src/*.test.mjs
       - name: Verify stock tracking schema and real PostgreSQL approval locks
         run: |
-          node --test lib/db/scripts/quickbooks-quantity-policy-schema.test.mjs
+          node --test lib/db/scripts/quickbooks-quantity-policy-schema.test.mjs lib/db/scripts/invoice-credit-schema.test.mjs lib/db/scripts/quickbooks-refund-schema.test.mjs
+          node --test scripts/verify-refund-postgres.test.mjs
           pnpm --filter @workspace/db exec node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import { randomUUID } from 'node:crypto';
@@ -119,6 +120,16 @@ jobs:
           CATALYST_ISOLATED_TEST: 'true'
           CATALYST_NATIVE_OUTPUT_ROOT: ${{ runner.temp }}
         run: node --test lib/db/scripts/invoice-settlement-postgres.test.mjs
+      - name: Verify schema38 preservation with real PostgreSQL
+        timeout-minutes: 4
+        env:
+          CATALYST_ISOLATED_TEST: 'true'
+        run: node scripts/verify-refund-postgres.mjs --execute schema
+      - name: Verify Owner refund reconciliation with real PostgreSQL
+        timeout-minutes: 4
+        env:
+          CATALYST_ISOLATED_TEST: 'true'
+        run: node scripts/verify-refund-postgres.mjs --execute refund
       - name: Build production bundles with native Argon2
         run: |
           pnpm --filter @workspace/api-server build
@@ -213,6 +224,14 @@ jobs:
         with:
           name: invoice-native-synthetic-diagnostics-${{ github.run_id }}
           path: ${{ runner.temp }}/invoice-settlement-native-*/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Retain synthetic refund-native failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # existing immutable artifact action
+        with:
+          name: refund-native-synthetic-diagnostics-${{ github.run_id }}
+          path: ${{ runner.temp }}/refund-native-*/
           if-no-files-found: ignore
           retention-days: 7
       - name: Show container diagnostics on failure

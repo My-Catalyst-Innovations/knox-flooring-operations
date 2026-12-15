@@ -35,3 +35,18 @@ describe("QuickBooks payment change recovery", () => {
     expect([...changes.changedPaymentIds]).toEqual(["88"]);
   });
 });
+
+it("accepts documented blank and complete normal-metadata invoice/payment CDC", () => { expect([...quickBooksCdcInvoiceChanges({ CDCResponse: [{ QueryResponse: [{}] }], time: "2015-12-23T12:36:51.763-08:00" }).invoiceIds]).toEqual([]); expect([...quickBooksCdcInvoiceChanges({ CDCResponse: [{ size: 2, QueryResponse: [{ Invoice: [{ Id: "15", TotalAmt: 50 }], startPosition: 1, maxResults: 1 }, { Payment: [{ Id: "88", Line: [] }], startPosition: 1, maxResults: 1, totalCount: 2 }] }], time: "2026-12-15T12:00:00Z" }).invoiceIds]).toEqual(["15"]); });
+it.each([
+ { CDCResponse: [{ QueryResponse: [{}] }], Fault: { Error: [{ code: "100" }] } },
+ { CDCResponse: [{ QueryResponse: [{}], Fault: { Error: [{ code: "100" }] } }] },
+ { CDCResponse: [{ QueryResponse: [{ Fault: { Error: [{ code: "100" }] } }] }] },
+ { CDCResponse: [{ QueryResponse: [{ Invoice: [{ Id: "15" }] }, { Fault: { Error: [{ code: "100" }] } }] }] },
+ { CDCResponse: [{ QueryResponse: [{ RefundReceipt: [{ Id: "9001" }] }] }] },
+ { CDCResponse: [{ QueryResponse: [{ Invoice: [{ Id: "15" }], startPosition: 2, maxResults: 1 }] }] },
+ { CDCResponse: [{ QueryResponse: [{ Invoice: [{ Id: "15" }], totalCount: 2 }] }] },
+ { CDCResponse: [{ QueryResponse: [{ Invoice: [{ Id: "15" }], maxResults: 2 }] }] },
+ { CDCResponse: [{ QueryResponse: [{ Invoice: [{ Id: "15" }], nextPage: "unknown" }] }] },
+ { CDCResponse: [] }, { CDCResponse: [{ QueryResponse: [] }] },
+ { CDCResponse: [{ QueryResponse: [{ Payment: [{ Line: [] }] }] }] },
+])("holds faulted/partial invoice-payment windows before updating their checkpoint: %j", value => expect(() => quickBooksCdcInvoiceChanges(value)).toThrow());
