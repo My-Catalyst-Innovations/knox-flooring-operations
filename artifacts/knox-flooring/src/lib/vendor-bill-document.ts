@@ -33,15 +33,31 @@ const footer = /^(?:subtotal|sub total|merchandise total|sales tax|tax|freight|s
 const pageNumber = /^page\s+\d+(?:\s+(?:of\s+)?\d+)?$/i;
 const currency = /^\$?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,6})?|\.\d{1,6})$/;
 
-function textRows(words: InvoiceWord[]) {
+function textRows(words: InvoiceWord[], ocr: boolean) {
   const lines: InvoiceWord[][] = [];
+  const separators: InvoiceWord[] = [];
   for (const word of words.filter(({ text }) => text.trim()).sort((a, b) => a.centerY - b.centerY || a.left - b.left)) {
+    // OCR can give description dashes very short boxes. They must not become
+    // row anchors and split the adjacent unit away from the other item fields.
+    if (ocr && /^[-\u2010-\u2015]+$/.test(word.text.trim())) {
+      separators.push(word);
+      continue;
+    }
     const line = lines.at(-1);
     if (line && Math.abs(line[0].centerY - word.centerY) <= Math.max(2, Math.min(line[0].height, word.height) * 0.45))
       line.push(word);
     else lines.push([word]);
   }
-  return lines.map((line) => line.sort((a, b) => a.left - b.left));
+  const unmatched: InvoiceWord[][] = [];
+  for (const separator of separators) {
+    const aligned = lines.filter(([anchor]) =>
+      Math.abs(anchor.centerY - separator.centerY) <= Math.max(2, anchor.height * 0.45));
+    if (aligned.length === 1) aligned[0].push(separator);
+    else unmatched.push([separator]);
+  }
+  // Keep unmatched punctuation visible to validation rather than discard it.
+  return [...lines, ...unmatched].sort((a, b) => a[0].centerY - b[0].centerY)
+    .map((line) => line.sort((a, b) => a.left - b.left));
 }
 
 function headerColumns(words: InvoiceWord[]): Column[] | null {
@@ -114,7 +130,7 @@ function importedRow(words: InvoiceWord[], columns: Column[], page: InvoicePage,
 }
 
 function extractPage(page: InvoicePage): ExtractedLine[] {
-  const rows = textRows(page.words);
+  const rows = textRows(page.words, page.ocr);
   const headerIndex = rows.findIndex((row) => headerColumns(row) !== null);
   if (headerIndex < 0) throw new Error(`Page ${page.page} does not have a readable table with supplier SKU, unit, quantity and unit cost. Use CSV or manual entry.`);
   const columns = headerColumns(rows[headerIndex])!;

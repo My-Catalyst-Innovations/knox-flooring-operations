@@ -69,6 +69,23 @@ describe("supplier invoice document extraction", () => {
     expect(result.sources).toEqual([{ page: 1, row: 2, endRow: 3 }]);
   });
 
+  it("does not let short OCR dashes split the unit from its item row", () => {
+    const source = wrappedPage([], { ocr: true });
+    const words = source.words.map((item) =>
+      item.text === "Box" ? { ...item, centerY: 72.5, height: 17 } : item);
+    words.push({ ...word("-", 312, 72.5), height: 2 }, word("Oak", 98, 84));
+
+    const result = previewBillDocument([{ ...source, words }]);
+    expect(result.preview.rows.map(({ line }) => line.unit)).toEqual(["Box"]);
+    expect(result.preview.totalCents).toBe(9985n);
+    expect(result.sources).toEqual([{ page: 1, row: 2, endRow: 3 }]);
+
+    const misplaced = { ...word("-", 560, 72.5), height: 2 };
+    expect(() => previewBillDocument([{ ...source, words: [...words, misplaced] }])).toThrow("unreadable line amount");
+    const unmatched = { ...word("-", 312, 120), height: 2 };
+    expect(() => previewBillDocument([{ ...source, words: [...words, unmatched] }])).toThrow("does not align");
+  });
+
   it.each([
     ["missing-code item", [word("Next product", 98, 84), word("2", 330, 84), word("Box", 390, 84), word("10", 450, 84)]],
     ["financial annotation", [word("USD 10", 98, 84)]],
@@ -99,7 +116,8 @@ describe("actual high-quality scanned supplier invoice", () => {
       { supplierSku: "080470", unit: "sqft", quantity: "25", unitCost: "1.60" },
     ]);
     expect(result.preview.totalCents).toBe(19950n);
-    expect(result.sources).toEqual([{ page: 1, row: 8, endRow: 9 }, { page: 1, row: 10, endRow: 11 }]);
+    // Aligned dashes count within their visual source row.
+    expect(result.sources).toEqual([{ page: 1, row: 7, endRow: 8 }, { page: 1, row: 9, endRow: 10 }]);
   });
   it("still rejects a one-cent extension mismatch, a financial continuation and an unknown charge", () => {
     expect(() => previewBillDocument([scan("one-cent")])).toThrow("printed line amount");
