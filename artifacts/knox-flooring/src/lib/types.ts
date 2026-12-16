@@ -274,6 +274,7 @@ export type ProductUnit = 'sqft' | 'box' | 'lineal ft' | 'each' | 'piece';
 export type ProductInventoryType = 'Inventory' | 'Special Order' | 'Service';
 
 export interface Product {
+  revision?: number;
   coveragePerUnit?: number | null;
   coverageUnit?: string | null;
   orderMultiple?: number | null;
@@ -283,6 +284,7 @@ export interface Product {
   name: string;
   category: ProductCategory;
   sku: string;
+  barcode?: string | null;
   supplier: string;
   color: string;
   unit: ProductUnit;

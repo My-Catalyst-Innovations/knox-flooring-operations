@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Router } from "express";
 import { asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import {
   db,
   inventoryMovementsTable,
+  inventoryReservationsTable,
   jobsTable,
   productsTable,
   purchaseOrdersTable,
@@ -18,6 +20,12 @@ import {
 import { requireRole } from "../middlewares/auth";
 import { domainRoute, id, parse, revision } from "../lib/domain-http";
 import { assertRevision, DomainError } from "../lib/operations-rules";
+import { productsMatchingBarcode } from "../lib/product-barcode";
+import {
+  assignPurchaseReceiptStock,
+  receiptAssignmentPrefix,
+  type ReceiptDestination,
+} from "../lib/purchase-receipt-destination";
 import { acquisitionCostSlice, inventoryUnitCostPattern, normalizeInventoryUnitCost, placeStockCosts } from "../lib/inventory-costing";
 import {
   ensureOpeningMovement,
@@ -80,13 +88,34 @@ const orderEdit = z.union([
     ),
 ]);
 const receiptQuantity = z.union([z.literal(0), quantity]);
+const labelCode = z.string().trim().min(1).max(512);
+const receiptDestination = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("stock") }).strict(),
+  z.object({ kind: z.literal("reserve"), jobId: identifier }).strict(),
+  z.object({ kind: z.literal("issue"), jobId: identifier }).strict(),
+]);
+
+function receiptLocationKey(line: {
+  lineId: string;
+  binId: string | null;
+  destination?: ReceiptDestination;
+}) {
+  const destination = line.destination;
+  return JSON.stringify([
+    line.lineId,
+    line.binId,
+    ...(destination && destination.kind !== "stock" ? [destination.kind, destination.jobId] : []),
+  ]);
+}
 const receivedLine = z.object({
   lineId: identifier,
   quantity: receiptQuantity,
-  binId: identifier.nullable(),
+  binId: identifier.nullable().default(null),
   unitCost: cost.transform(normalizeInventoryUnitCost).optional(),
   damagedQuantity: receiptQuantity.default(0),
   damageNote: z.string().trim().max(240).optional(),
+  destination: receiptDestination.optional(),
+  labelCode: labelCode.optional(),
 }).superRefine((line, ctx) => {
   if (line.quantity === 0 && line.damagedQuantity === 0)
     ctx.addIssue({ code: "custom", path: ["quantity"], message: "Enter stock received or rejected as damaged." });
@@ -94,6 +123,8 @@ const receivedLine = z.object({
     ctx.addIssue({ code: "custom", path: ["damageNote"], message: "Enter a damaged quantity for this note." });
   if (line.quantity === 0 && (line.binId !== null || line.unitCost !== undefined))
     ctx.addIssue({ code: "custom", path: ["quantity"], message: "A bin and unit cost apply only to accepted stock." });
+  if (line.quantity === 0 && line.destination && line.destination.kind !== "stock")
+    ctx.addIssue({ code: "custom", path: ["destination"], message: "Only accepted stock can be assigned to a job." });
 });
 const receiptInput = z.object({
   revision,
@@ -162,6 +193,7 @@ function presentLine(
 async function presentReceipts(reader: Reader, receipts: Receipt[]) {
   if (!receipts.length) return [];
   const line = purchaseReceiptLinesTable;
+  const issue = alias(inventoryMovementsTable, "receipt_issue");
   const joined = await reader
     .select({
       receiptId: line.receiptId,
@@ -174,12 +206,19 @@ async function presentReceipts(reader: Reader, receipts: Receipt[]) {
       productId: purchaseOrderLinesTable.productId,
       binId: inventoryMovementsTable.binId,
       unitCost: inventoryMovementsTable.acquisitionUnitCost,
+      issueJobId: issue.jobId,
+      reserveJobId: inventoryReservationsTable.jobId,
     })
     .from(line)
     .innerJoin(purchaseOrderLinesTable, eq(purchaseOrderLinesTable.id, line.lineId))
     .leftJoin(
       inventoryMovementsTable,
       eq(inventoryMovementsTable.id, line.movementId),
+    )
+    .leftJoin(issue, eq(issue.idempotencyKey, sql`${receiptAssignmentPrefix.issue} || ${line.movementId}`))
+    .leftJoin(
+      inventoryReservationsTable,
+      eq(inventoryReservationsTable.idempotencyKey, sql`${receiptAssignmentPrefix.reserve} || ${line.movementId}`),
     )
     .where(
       inArray(
@@ -191,15 +230,24 @@ async function presentReceipts(reader: Reader, receipts: Receipt[]) {
   const byReceipt = new Map<
     string,
     Array<
-      Omit<(typeof joined)[number], "receiptId" | "quantity" | "damagedQuantity"> & {
+      Omit<(typeof joined)[number], "receiptId" | "quantity" | "damagedQuantity" | "issueJobId" | "reserveJobId"> & {
         quantity: number;
         damagedQuantity: number;
+        destination?: ReceiptDestination;
       }
     >
   >();
-  for (const { receiptId, quantity, damagedQuantity, ...row } of joined) {
+  for (const { receiptId, quantity, damagedQuantity, issueJobId, reserveJobId, ...row } of joined) {
     const group = byReceipt.get(receiptId) ?? [];
-    group.push({ ...row, quantity: Number(quantity), damagedQuantity: Number(damagedQuantity) });
+    const destination: ReceiptDestination | undefined = issueJobId
+      ? { kind: "issue", jobId: issueJobId }
+      : reserveJobId ? { kind: "reserve", jobId: reserveJobId } : undefined;
+    group.push({
+      ...row,
+      quantity: Number(quantity),
+      damagedQuantity: Number(damagedQuantity),
+      ...(destination ? { destination } : {}),
+    });
     byReceipt.set(receiptId, group);
   }
   return receipts.map(
@@ -400,29 +448,74 @@ router.get(
   }),
 );
 
+function requireReceivingOrder(order: Order | undefined): asserts order is Order {
+  if (!order) throw new DomainError(404, "Purchase order not found.");
+  if (order.status !== "Ordered" && order.status !== "Partially received")
+    throw new DomainError(409, "Mark the purchase order as ordered before receiving stock.");
+}
+
+async function scannedProduct(reader: Pick<typeof db, "execute">, code: string) {
+  const matches = await productsMatchingBarcode(reader, code);
+  if (!matches.length)
+    throw new DomainError(404, "This barcode has no catalog match.");
+  if (matches.length > 1)
+    throw new DomainError(409, "This barcode identifies more than one product. Select the PO line manually or correct the catalog mapping.");
+  return matches[0];
+}
+
+router.post(
+  `${path}/:id/receive/scan`,
+  domainRoute(async (req, res) => {
+    const { code } = parse(z.object({ code: labelCode }).strict(), req.body);
+    const scanned = await db.transaction(async (tx) => {
+      const [order] = await tx.select().from(purchaseOrdersTable).where(eq(purchaseOrdersTable.id, id(req)));
+      requireReceivingOrder(order);
+      const productId = await scannedProduct(tx, code);
+      const matches = (await orderLines(tx, [order.id])).filter(({ line, received }) =>
+        line.productId === productId && micros(line.quantity) > micros(received));
+      if (matches.length !== 1)
+        throw new DomainError(409, matches.length
+          ? "This barcode matches more than one outstanding purchase order line."
+          : "This barcode does not match an outstanding line on this purchase order.");
+      const { line, received } = matches[0];
+      const [product] = await tx.select({ inventoryType: productsTable.inventoryType, unit: productsTable.unit })
+        .from(productsTable).where(eq(productsTable.id, productId));
+      if (!product || product.inventoryType !== "Inventory" || product.unit !== line.unit)
+        throw new DomainError(409, "This product or its stock unit changed. Reconcile the purchase order before receiving it.");
+      return {
+        lineId: line.id, productId, productName: line.productName, sku: line.sku, unit: line.unit,
+        remainingQuantity: (micros(line.quantity) - micros(received)) / 1e6,
+      };
+    }, { isolationLevel: "repeatable read", accessMode: "read only" });
+    res.json(scanned);
+  }),
+);
+
 router.post(
   `${path}/:id/receive`,
   domainRoute(async (req, res) => {
     const { reference = "", ...input } = parse(receiptInput, req.body);
-    const locationKey = (line: { lineId: string; binId: string | null }) =>
-      JSON.stringify([line.lineId, line.binId]);
-    const locations = input.lines.map(locationKey);
+    const sorted = input.lines.map(line => ({ ...line, binId: line.binId ?? null }))
+      .sort((a, b) => receiptLocationKey(a) < receiptLocationKey(b) ? -1 : 1);
+    const locations = sorted.map(receiptLocationKey);
     if (new Set(locations).size !== locations.length)
       throw new DomainError(
         400,
-        "Combine counts for the same purchase order line and bin.",
+        "Combine counts for the same purchase order line, bin and destination.",
       );
-    // Omit empty damage fields so undamaged receipts keep their original request hashes.
+    // Keep the original hash for warehouse-only requests and process
+    // equivalent reordered splits in the same sequence.
     const hash = fingerprint([
       reference,
-      [...input.lines]
-        .sort((a, b) => locationKey(a) < locationKey(b) ? -1 : 1)
-        .map(({ damagedQuantity, damageNote, ...line }) => damagedQuantity ? {
-          ...line, damagedQuantity, ...(damageNote ? { damageNote } : {}),
-        } : line),
+      sorted.map(({ damagedQuantity, damageNote, destination, ...line }) => ({
+        ...line,
+        ...(destination && destination.kind !== "stock" ? { destination } : {}),
+        ...(damagedQuantity ? { damagedQuantity, ...(damageNote ? { damageNote } : {}) } : {}),
+      })),
     ]);
     const actor = req.auth!.userId;
     const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"purchase-receipt-request:" + input.idempotencyKey}))`);
       const [order] = await tx
         .select()
         .from(purchaseOrdersTable)
@@ -445,11 +538,7 @@ router.post(
         };
       }
       assertRevision(order.revision, input.revision);
-      if (order.status !== "Ordered" && order.status !== "Partially received")
-        throw new DomainError(
-          409,
-          "Mark the purchase order as ordered before receiving stock.",
-        );
+      requireReceivingOrder(order);
       const openLines = await orderLines(tx, [order.id]);
       const byLine = new Map(
         openLines.map(({ line, received }) => [
@@ -483,7 +572,7 @@ router.post(
         string,
         { quantity: number; unit: string }
       >();
-      const receiptLines = input.lines.map((entry) => {
+      const receiptLines = sorted.map((entry) => {
         const item = byLine.get(entry.lineId);
         if (!item)
           throw new DomainError(
@@ -531,6 +620,13 @@ router.post(
           "A stocked product or its unit has changed. Reconcile the purchase order before receiving it.",
         );
       }
+      for (const line of receiptLines) {
+        if (line.labelCode && await scannedProduct(tx, line.labelCode) !== line.productId)
+          throw new DomainError(409, "The scanned barcode no longer matches this purchase order line.");
+      }
+      const jobIds = [...new Set(receiptLines.flatMap(({ destination }) =>
+        destination && destination.kind !== "stock" ? [destination.jobId] : []))].sort();
+      for (const jobId of jobIds) await verifyOrderJob(tx, jobId);
       for (const product of products)
         await ensureOpeningMovement(tx, product, now);
       const [receipt] = await tx
@@ -545,14 +641,18 @@ router.post(
           receivedAt: now,
         })
         .returning();
-      const movements: Array<typeof inventoryMovementsTable.$inferInsert> = [];
-      for (const line of receiptLines) {
+      const directAssignments: Parameters<typeof assignPurchaseReceiptStock>[1] = [];
+      // Stock and reserved receipts can reconcile a prior bin balance before
+      // immediate issues are priced from their own receipt layers.
+      const orderedReceipts = receiptLines.filter(line => line.destination?.kind !== "issue")
+        .concat(receiptLines.filter(line => line.destination?.kind === "issue"));
+      for (const line of orderedReceipts) {
         if (line.movementId === null) continue;
         const location = { productId: line.productId, warehouseId: order.warehouseId, binId: line.binId };
         const costAllocations = await placeStockCosts(tx, location, line.movementId, line.quantity, [
           acquisitionCostSlice(line.movementId, line.quantity, line.unitCost, now, "purchase_order"),
         ]);
-        movements.push({
+        await tx.insert(inventoryMovementsTable).values({
           id: line.movementId,
           ...location,
           quantity: line.quantity,
@@ -564,8 +664,17 @@ router.post(
           idempotencyKey: `purchase-receipt:${line.movementId}`,
           createdAt: now,
         });
+        if (line.destination && line.destination.kind !== "stock") {
+          directAssignments.push({
+            location, receiptMovementId: line.movementId, quantity: line.quantity, costAllocations,
+            destination: line.destination,
+          });
+        }
       }
-      if (movements.length) await tx.insert(inventoryMovementsTable).values(movements);
+      const issuedByProduct = await assignPurchaseReceiptStock(tx, directAssignments, {
+        products: new Map(products.map(product => [product.id, product])),
+        actor, now, orderNumber: formatOrderNumber(order.number),
+      });
       await tx.insert(purchaseReceiptLinesTable).values(
         receiptLines.map((line) => ({
           id: randomUUID(),
@@ -581,12 +690,12 @@ router.post(
         await updateStockTotal(
           tx,
           product,
-          stockByProduct.get(product.id)!.quantity / 1e6,
+          (stockByProduct.get(product.id)!.quantity - micros(issuedByProduct.get(product.id) ?? 0)) / 1e6,
           now,
         );
       const status = [...byLine.values()].every((item) => item.remaining === 0)
         ? "Received"
-        : movements.length ? "Partially received" : order.status;
+        : stockByProduct.size ? "Partially received" : order.status;
       const [saved] = await tx
         .update(purchaseOrdersTable)
         .set({ status, revision: order.revision + 1, updatedAt: now })

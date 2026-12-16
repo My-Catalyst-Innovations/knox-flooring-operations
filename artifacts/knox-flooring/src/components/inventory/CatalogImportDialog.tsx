@@ -181,7 +181,8 @@ function CatalogImportForm({ setBusy }: { setBusy(busy: boolean): void }) {
           className="text-xs text-muted-foreground"
         >
           Paste the header and product rows from a CSV, or copy the file text.
-          Keep leading zeros in SKU values. For a catalog-only import, leave
+          Include the optional barcode column to add a printed product code.
+          Keep leading zeros in SKUs and barcodes. For a catalog-only import, leave
           warehouse blank and use zero opening stock. The same{" "}
           {catalogImportMaxRows.toLocaleString()}-row limit applies.
         </p>
@@ -243,6 +244,7 @@ function CatalogImportForm({ setBusy }: { setBusy(busy: boolean): void }) {
                       <span className="font-medium">{row.sku || "—"}</span>
                       <br />
                       {row.name}
+                      {row.barcode && <p className="text-xs text-muted-foreground">Barcode {row.barcode}</p>}
                     </td>
                     <td className="px-3 py-2">
                       {row.warehouse || "—"}

@@ -4563,6 +4563,10 @@ components:
           $ref: "#/components/schemas/ProductCategory"
         sku:
           type: string
+        barcode:
+          type: string
+          nullable: true
+          description: Optional product barcode, stored as text independently of the internal SKU.
         supplier:
           type: string
         color:
@@ -4626,6 +4630,10 @@ components:
           $ref: "#/components/schemas/ProductCategory"
         sku:
           type: string
+        barcode:
+          type: string
+          nullable: true
+          description: Optional product barcode, stored as text independently of the internal SKU.
         supplier:
           type: string
         color:
@@ -4678,6 +4686,10 @@ components:
           $ref: "#/components/schemas/ProductCategory"
         sku:
           type: string
+        barcode:
+          type: string
+          nullable: true
+          description: Optional product barcode, stored as text independently of the internal SKU.
         supplier:
           type: string
         color:

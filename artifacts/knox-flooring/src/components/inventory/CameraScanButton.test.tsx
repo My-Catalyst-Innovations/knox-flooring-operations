@@ -10,15 +10,24 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
-it("opens a local video camera only after a click and returns one decoded label", async () => {
+it("opens the camera on request and keeps the decoded barcode pending explicit confirmation", async () => {
   const scan = vi.fn();
   render(<CameraScanButton onScan={scan} />);
   expect(fixture.decode).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Scan with camera" }));
   await waitFor(() => expect(fixture.decode).toHaveBeenCalledOnce());
-  expect(fixture.decode.mock.calls[0][0]).toEqual({ audio: false, video: { facingMode: { ideal: "environment" } } });
+  expect(fixture.decode.mock.calls[0][0]).toMatchObject({ audio: false, video: { facingMode: { ideal: "environment" } } });
   const decoded = fixture.decode.mock.calls[0][2];
-  act(() => { decoded({ getText: () => "000001" }, undefined, { stop: fixture.stop }); decoded({ getText: () => "DUPLICATE" }, undefined, { stop: fixture.stop }); });
+  act(() => {
+    for (let reading = 0; reading < 3; reading++) {
+      decoded({ getText: () => "000001" }, undefined, { stop: fixture.stop });
+    }
+    decoded({ getText: () => "DUPLICATE" }, undefined, { stop: fixture.stop });
+  });
+  const use = await screen.findByRole("button", { name: "Use barcode" });
+  expect(scan).not.toHaveBeenCalled();
+  expect(screen.getByText("000001")).toBeVisible();
+  fireEvent.click(use);
   expect(scan).toHaveBeenCalledExactlyOnceWith("000001");
   expect(fixture.stop).toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -58,5 +67,33 @@ it("does not submit invalid or oversized barcode content", async () => {
   expect(screen.getByRole("alert")).toBeVisible();
   expect(scan).not.toHaveBeenCalled();
   act(() => decoded({ getText: () => "TOO-LONG-BARCODE" }, undefined, { stop: fixture.stop }));
+  expect(scan).not.toHaveBeenCalled();
+});
+
+it("shows positioning feedback and waits when the detected barcode falls outside the guide", async () => {
+  const scan = vi.fn();
+  render(<CameraScanButton onScan={scan} />);
+  fireEvent.click(screen.getByRole("button", { name: "Scan with camera" }));
+  await waitFor(() => expect(fixture.decode).toHaveBeenCalledOnce());
+
+  const video = screen.getByLabelText("Barcode camera preview");
+  Object.defineProperties(video, {
+    videoWidth: { value: 1280 },
+    videoHeight: { value: 720 },
+    clientWidth: { value: 640 },
+    clientHeight: { value: 360 },
+  });
+  const decode = fixture.decode.mock.calls[0][2];
+  const scanAt = (y: number) => decode({
+    getText: () => "0051222611",
+    getResultPoints: () => [320, 960].map(x => ({ getX: () => x, getY: () => y })),
+  }, undefined, { stop: fixture.stop });
+
+  act(() => { scanAt(50); scanAt(50); scanAt(50); });
+  expect(screen.getByText(/Barcode spotted outside the guide/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Use barcode" })).not.toBeInTheDocument();
+
+  act(() => { scanAt(360); scanAt(360); scanAt(360); });
+  expect(await screen.findByRole("button", { name: "Use barcode" })).toBeVisible();
   expect(scan).not.toHaveBeenCalled();
 });

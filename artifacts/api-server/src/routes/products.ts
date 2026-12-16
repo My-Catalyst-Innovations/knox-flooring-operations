@@ -1,11 +1,11 @@
 import { domainRoute, parse } from "../lib/domain-http";
 import { DomainError, assertRevision } from "../lib/operations-rules";
 import { requireRole } from "../middlewares/auth";
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { catalogImportMaxBytes } from "@workspace/domain";
+import { catalogImportMaxBytes, productBarcodeError } from "@workspace/domain";
 import { db, productsTable, inventoryMovementsTable, inventoryReservationsTable, jobMaterialsTable, materialUsageTable, quickbooksSyncJobsTable, warehousesTable, type ProductInsert } from "@workspace/db";
 import {
   ListProductsResponse,
@@ -27,22 +27,44 @@ const confirmImportRequest = importRequest.extend({ previewKey: z.string().regex
 const catalogLockQuery = sql`select pg_advisory_xact_lock(hashtext(${catalogSkuLock}))`;
 type CatalogReader = Pick<typeof db, "select">;
 
-async function readCatalogSkus(reader: CatalogReader) {
-  return reader.select({ id: productsTable.id, sku: productsTable.sku }).from(productsTable);
+async function readCatalogIdentifiers(reader: CatalogReader) {
+  return reader.select({ id: productsTable.id, sku: productsTable.sku, barcode: productsTable.barcode }).from(productsTable);
 }
 
 async function readImportPlan(reader: CatalogReader, csv: string) {
   const [products, warehouses] = await Promise.all([
-    readCatalogSkus(reader),
+    readCatalogIdentifiers(reader),
     reader.select({ id: warehousesTable.id, name: warehousesTable.name }).from(warehousesTable),
   ]);
   return planCatalogImport(csv, products, warehouses);
 }
 
 async function assertSkuAvailable(reader: CatalogReader, sku: string) {
-  if ((await readCatalogSkus(reader)).some((product) => catalogKey(product.sku) === catalogKey(sku))) {
+  if ((await readCatalogIdentifiers(reader)).some((product) => catalogKey(product.sku) === catalogKey(sku))) {
     throw new DomainError(409, "This internal SKU is already assigned to a product.");
   }
+}
+
+function normalizeBarcode(barcode: string | null | undefined): string | null | undefined {
+  if (barcode == null) return barcode;
+  const error = productBarcodeError(barcode);
+  if (error) throw new DomainError(400, error);
+  return barcode.trim() || null;
+}
+
+function productWriteRoute(fn: (req: Request, res: Response) => Promise<unknown>) {
+  return domainRoute(async (req, res) => {
+    try {
+      await fn(req, res);
+    } catch (error) {
+      const details = error as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+      const databaseError = details?.cause ?? details;
+      if (databaseError?.code === "23505" && databaseError.constraint === "products_barcode_unique") {
+        throw new DomainError(409, "This barcode is already assigned to another product.");
+      }
+      throw error;
+    }
+  });
 }
 
 function validatePackMetadata(data: { coveragePerUnit?: number | null; orderMultiple?: number | null; minimumOrderQty?: number | null; reorderPoint?: number | null }) {
@@ -60,7 +82,7 @@ router.post("/products/catalog-import/preview", requireRole("owner", "operations
   res.json((await readImportPlan(db, csv)).preview);
 }));
 
-router.post("/products/catalog-import", requireRole("owner", "operations"), domainRoute(async (req, res) => {
+router.post("/products/catalog-import", requireRole("owner", "operations"), productWriteRoute(async (req, res) => {
   const { csv, previewKey } = parse(confirmImportRequest, req.body);
   const created = await db.transaction(async (tx) => {
     await tx.execute(catalogLockQuery);
@@ -103,7 +125,7 @@ router.post("/products/catalog-import", requireRole("owner", "operations"), doma
   res.status(created ? 201 : 200).json({ created });
 }));
 
-router.post("/products", requireRole("owner", "operations"), domainRoute(async (req, res) => {
+router.post("/products", requireRole("owner", "operations"), productWriteRoute(async (req, res) => {
   const parsed = CreateProductBody.safeParse(req.body);
   if (!parsed.success) {
     req.log.warn({ diagnostic: "request_validation_failed" }, "Invalid product body");
@@ -115,6 +137,7 @@ router.post("/products", requireRole("owner", "operations"), domainRoute(async (
   const values: ProductInsert = {
     ...parsed.data,
     sku: parsed.data.sku?.trim(),
+    barcode: normalizeBarcode(parsed.data.barcode),
     id: randomUUID(),
     createdAt: now,
     updatedAt: now,
@@ -137,7 +160,7 @@ router.post("/products", requireRole("owner", "operations"), domainRoute(async (
   res.status(201).json(UpdateProductResponse.parse(stripNulls(product)));
 }));
 
-router.patch("/products/:id", requireRole("owner", "operations"), domainRoute(async (req, res) => {
+router.patch("/products/:id", requireRole("owner", "operations"), productWriteRoute(async (req, res) => {
   const params = UpdateProductParams.safeParse(req.params);
   if (!params.success) {
     res.status(400).json({ error: params.error.message });
@@ -151,6 +174,7 @@ router.patch("/products/:id", requireRole("owner", "operations"), domainRoute(as
   }
 
   validatePackMetadata(parsed.data);
+  const barcode = normalizeBarcode(parsed.data.barcode);
   const product = await db.transaction(async tx => {
     const sku = parsed.data.sku?.trim();
     if (sku !== undefined) await tx.execute(catalogLockQuery);
@@ -186,7 +210,7 @@ router.patch("/products/:id", requireRole("owner", "operations"), domainRoute(as
       const linked = await tx.select({ id: jobMaterialsTable.id }).from(jobMaterialsTable).where(eq(jobMaterialsTable.productId, current.id)).limit(1);
       if (history.length || reserved.length || linked.length || current.quantityOnHand !== 0) throw new DomainError(409, "This product is linked to stock or job requirements. Create a new product to change its unit or inventory type.");
     }
-    const [row] = await tx.update(productsTable).set({ ...parsed.data, sku, quantityOnHand: undefined, revision: current.revision + 1, updatedAt: new Date().toISOString() }).where(eq(productsTable.id, current.id)).returning();
+    const [row] = await tx.update(productsTable).set({ ...parsed.data, sku, barcode, quantityOnHand: undefined, revision: current.revision + 1, updatedAt: new Date().toISOString() }).where(eq(productsTable.id, current.id)).returning();
     return row;
   });
   await queueQuickBooksReview("item", product.id, "update", stripNulls(product), ["An approved QuickBooks income account is required"]);

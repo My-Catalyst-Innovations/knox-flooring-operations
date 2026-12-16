@@ -1026,6 +1026,8 @@ export interface Product {
   name: string;
   category: ProductCategory;
   sku: string;
+  /** Optional product barcode, stored as text independently of the internal SKU. */
+  barcode?: string | null;
   supplier: string;
   color: string;
   unit: ProductUnit;
@@ -1058,6 +1060,8 @@ export interface ProductInput {
   name: string;
   category: ProductCategory;
   sku?: string;
+  /** Optional product barcode, stored as text independently of the internal SKU. */
+  barcode?: string | null;
   supplier?: string;
   color?: string;
   unit: ProductUnit;
@@ -1086,6 +1090,8 @@ export interface ProductUpdate {
   name?: string;
   category?: ProductCategory;
   sku?: string;
+  /** Optional product barcode, stored as text independently of the internal SKU. */
+  barcode?: string | null;
   supplier?: string;
   color?: string;
   unit?: ProductUnit;

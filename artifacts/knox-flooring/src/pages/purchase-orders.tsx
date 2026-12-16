@@ -261,7 +261,7 @@ export default function PurchaseOrders() {
           </form>
         </DialogContent>
       </Dialog>}
-      {receiving && <PurchaseOrderReceiving order={receiving} warehouse={warehouseName(warehouses, receiving.warehouseId)} bins={bins} binsUnavailable={warehouseBins.isError} onClose={() => setReceiving(undefined)} onReceived={({ order }) => {
+      {receiving && <PurchaseOrderReceiving key={`${receiving.id}:${receiving.revision}`} order={receiving} jobs={jobs} warehouse={warehouseName(warehouses, receiving.warehouseId)} bins={bins} binsUnavailable={warehouseBins.isError} onClose={() => setReceiving(undefined)} onReceived={({ order }) => {
         setReceiving(undefined);
         announce(`Receipt recorded for ${order.orderNumber}.`);
         void refresh();

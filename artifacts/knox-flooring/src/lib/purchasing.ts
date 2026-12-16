@@ -52,6 +52,19 @@ export function pendingJobDelivery(order: PurchaseOrder) {
   return `${line.sku || line.productName}: ${received} of ${ordered} ${line.unit} received. ${remaining} outstanding, ${eta}.`;
 }
 
+export type PurchaseReceiptDestination =
+  | { kind: "stock" }
+  | { kind: "reserve" | "issue"; jobId: string };
+
+export interface PurchaseReceiptScanMatch {
+  lineId: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  unit: string;
+  remainingQuantity: number;
+}
+
 export interface PurchaseReceipt {
   id: string;
   reference: string | null;
