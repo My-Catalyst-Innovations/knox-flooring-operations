@@ -121,6 +121,7 @@ function extractPage(page: InvoicePage): ExtractedLine[] {
   const result: ExtractedLine[] = [];
   let ending = false;
   let priorContentY: number | undefined;
+  let priorContentHeight = 0;
   let continuationRows = 0;
   for (const [index, words] of rows.entries()) {
     if (index <= headerIndex) continue;
@@ -134,13 +135,19 @@ function extractPage(page: InvoicePage): ExtractedLine[] {
       const cells = groupCells(words, columns);
       const description = cells?.get("description");
       const gap = words[0].centerY - priorContentY;
+      const contentHeight = Math.max(...words.map((word) => word.height));
       // Only a nearby line wholly within an explicit description column may
       // continue an item. Missing or uncertain financial/code cells never pass.
-      if (description?.length && cells?.size === 1 && gap > 0 && gap <= Math.max(...words.map((word) => word.height)) * 2 &&
+      // OCR bounds visible glyphs, not a fixed font line box: a continuation
+      // without ascenders/descenders can be shorter than the item above it.
+      // Use both adjacent rows for spacing without accepting extra cells or
+      // changing any literal code, decimal, amount or confidence validation.
+      if (description?.length && cells?.size === 1 && gap > 0 && gap <= Math.max(priorContentHeight, contentHeight) * 2 &&
           description.some((word) => /\p{L}/u.test(word.text)) &&
           !description.some((word) => /\$|\b(?:USD|EUR|GBP)\b/i.test(word.text) || (page.ocr && (word.confidence ?? 0) < 80))) {
         result.at(-1)!.endRow = index + 1;
         priorContentY = words[0].centerY;
+        priorContentHeight = contentHeight;
         continuationRows++;
         continue;
       }
@@ -148,6 +155,7 @@ function extractPage(page: InvoicePage): ExtractedLine[] {
     if (!item || ending) throw new Error(`Page ${page.page}, row ${index + 1} does not align with the bill table. Use CSV or manual entry.`);
     result.push(item);
     priorContentY = words[0].centerY;
+    priorContentHeight = Math.max(...words.map((word) => word.height));
     continuationRows = 0;
     if (result.length > billLineLimit) throw new Error(`Import at most ${billLineLimit} item lines per bill.`);
   }

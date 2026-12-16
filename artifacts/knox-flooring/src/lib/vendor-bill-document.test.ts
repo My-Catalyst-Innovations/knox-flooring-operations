@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import scanWords from "./fixtures/controlled-supplier-scan-words.json";
 import { previewBillDocument, type InvoicePage, type InvoiceWord } from "./vendor-bill-document";
 
 function word(text: string, left: number, centerY: number, confidence = 99): InvoiceWord {
@@ -84,5 +85,31 @@ describe("supplier invoice document extraction", () => {
     const source = wrappedPage().words;
     expect(() => previewBillDocument([wrappedPage([], { words: source.map((item) => item.text === "Each USD" ? { ...item, text: "Each EUR" } : item) })])).toThrow("readable table");
     expect(() => previewBillDocument([wrappedPage([], { words: [...source, word("Oak", 98, 174)] })])).toThrow("does not align");
+  });
+});
+
+
+describe("actual high-quality scanned supplier invoice", () => {
+  const scan = (variant: string): InvoicePage => ({ page: 1, ocr: true, words: scanWords.variants.find((value) => value.variant === variant)!.words });
+  it("retains literal leading-zero codes and cents across normal variable-height wrapped description rows", () => {
+    const result = previewBillDocument([scan("clear")]);
+    expect(result.usedOcr).toBe(true);
+    expect(result.preview.rows.map(({ line }) => line)).toEqual([
+      { supplierSku: "080081", unit: "sqft", quantity: "110", unitCost: "1.45" },
+      { supplierSku: "080470", unit: "sqft", quantity: "25", unitCost: "1.60" },
+    ]);
+    expect(result.preview.totalCents).toBe(19950n);
+    expect(result.sources).toEqual([{ page: 1, row: 8, endRow: 9 }, { page: 1, row: 10, endRow: 11 }]);
+  });
+  it("still rejects a one-cent extension mismatch, a financial continuation and an unknown charge", () => {
+    expect(() => previewBillDocument([scan("one-cent")])).toThrow("printed line amount");
+    expect(() => previewBillDocument([scan("ambiguous-wrap")])).toThrow("does not align");
+    expect(() => previewBillDocument([scan("unknown-charge")])).toThrow("does not align");
+  });
+  it("never repairs literal OCR characters or waives confidence to make a scanned bill fit", () => {
+    const source = scan("clear");
+    expect(() => previewBillDocument([{ ...source, words: source.words.map((w) => w.text === "080081" ? { ...w, confidence: 79.9 } : w) }])).toThrow("uncertain scanned text");
+    expect(() => previewBillDocument([{ ...source, words: source.words.map((w) => w.text === "1.45" ? { ...w, text: "I.45" } : w) }])).toThrow("does not align");
+    expect(() => previewBillDocument([{ ...source, words: source.words.map((w) => w.text === "suitable" ? { ...w, confidence: 79.9 } : w) }])).toThrow("does not align");
   });
 });

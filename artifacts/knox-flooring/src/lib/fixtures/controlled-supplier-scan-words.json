@@ -1,0 +1,2274 @@
+{
+  "provenance": "Actual bundled Tesseract7 eng4.0.0_best_int output from internally authored 300dpi image-only PDF; not Josh original scan. Captured from exact3fa33e7 normal UI; values are literal OCR output, not corrected.",
+  "sourcePdfSha256": "07979ee126ccac13ceff5902b84d3fe87f6f1b8b255e7036c5d3fbdb9f0e175b",
+  "variants": [
+    {
+      "variant": "clear",
+      "words": [
+        {
+          "text": "FICTIONAL",
+          "left": 139,
+          "right": 421,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.330605
+        },
+        {
+          "text": "FLOORING",
+          "left": 442,
+          "right": 719,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.250862
+        },
+        {
+          "text": "SUPPLY",
+          "left": 739,
+          "right": 953,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.405106
+        },
+        {
+          "text": "Supplier",
+          "left": 136,
+          "right": 256,
+          "centerY": 203.5,
+          "height": 31,
+          "confidence": 96.596077
+        },
+        {
+          "text": "invoice",
+          "left": 267,
+          "right": 366,
+          "centerY": 201,
+          "height": 24,
+          "confidence": 93.277191
+        },
+        {
+          "text": "-",
+          "left": 378,
+          "right": 387,
+          "centerY": 203.5,
+          "height": 3,
+          "confidence": 91.963234
+        },
+        {
+          "text": "controlled",
+          "left": 398,
+          "right": 538,
+          "centerY": 201,
+          "height": 24,
+          "confidence": 96.491714
+        },
+        {
+          "text": "training",
+          "left": 550,
+          "right": 656,
+          "centerY": 204,
+          "height": 30,
+          "confidence": 96.963539
+        },
+        {
+          "text": "fixture",
+          "left": 667,
+          "right": 755,
+          "centerY": 200.5,
+          "height": 25,
+          "confidence": 96.815102
+        },
+        {
+          "text": "Invoice:",
+          "left": 138,
+          "right": 245,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 93.243828
+        },
+        {
+          "text": "QA-SCAN-000001",
+          "left": 259,
+          "right": 523,
+          "centerY": 267.5,
+          "height": 25,
+          "confidence": 88.537323
+        },
+        {
+          "text": "Date:",
+          "left": 977,
+          "right": 1050,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 95.624023
+        },
+        {
+          "text": "2026-12-07",
+          "left": 1064,
+          "right": 1230,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 95.951447
+        },
+        {
+          "text": "Bill",
+          "left": 137,
+          "right": 176,
+          "centerY": 326.5,
+          "height": 23,
+          "confidence": 96.595917
+        },
+        {
+          "text": "to:",
+          "left": 189,
+          "right": 222,
+          "centerY": 327.5,
+          "height": 23,
+          "confidence": 95.662163
+        },
+        {
+          "text": "Fictional",
+          "left": 237,
+          "right": 354,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 95.662163
+        },
+        {
+          "text": "Warehouse",
+          "left": 366,
+          "right": 533,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 96.700249
+        },
+        {
+          "text": "Test",
+          "left": 544,
+          "right": 607,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 96.457817
+        },
+        {
+          "text": "Company",
+          "left": 619,
+          "right": 758,
+          "centerY": 329.5,
+          "height": 31,
+          "confidence": 94.803802
+        },
+        {
+          "text": "No",
+          "left": 137,
+          "right": 176,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 94.983521
+        },
+        {
+          "text": "actual",
+          "left": 187,
+          "right": 271,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 94.983521
+        },
+        {
+          "text": "order,",
+          "left": 284,
+          "right": 366,
+          "centerY": 389,
+          "height": 28,
+          "confidence": 96.03582
+        },
+        {
+          "text": "customer,",
+          "left": 380,
+          "right": 520,
+          "centerY": 389.5,
+          "height": 27,
+          "confidence": 95.927956
+        },
+        {
+          "text": "balance",
+          "left": 535,
+          "right": 647,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 96.428444
+        },
+        {
+          "text": "or",
+          "left": 658,
+          "right": 687,
+          "centerY": 390,
+          "height": 18,
+          "confidence": 96.418976
+        },
+        {
+          "text": "shipment",
+          "left": 697,
+          "right": 830,
+          "centerY": 390,
+          "height": 30,
+          "confidence": 96.418976
+        },
+        {
+          "text": "SKU",
+          "left": 136,
+          "right": 202,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 95.931114
+        },
+        {
+          "text": "Description",
+          "left": 359,
+          "right": 536,
+          "centerY": 534.5,
+          "height": 39,
+          "confidence": 95.559998
+        },
+        {
+          "text": "Unit",
+          "left": 977,
+          "right": 1038,
+          "centerY": 535,
+          "height": 40,
+          "confidence": 96.165222
+        },
+        {
+          "text": "Qty",
+          "left": 1120,
+          "right": 1173,
+          "centerY": 534.5,
+          "height": 31,
+          "confidence": 96.942253
+        },
+        {
+          "text": "Unit",
+          "left": 1262,
+          "right": 1323,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 96.50396
+        },
+        {
+          "text": "cost",
+          "left": 1334,
+          "right": 1400,
+          "centerY": 531.5,
+          "height": 23,
+          "confidence": 96.242065
+        },
+        {
+          "text": "Amount",
+          "left": 1518,
+          "right": 1642,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 96.808807
+        },
+        {
+          "text": "080081",
+          "left": 136,
+          "right": 248,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.869133
+        },
+        {
+          "text": "Natural",
+          "left": 359,
+          "right": 470,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.279793
+        },
+        {
+          "text": "oak",
+          "left": 484,
+          "right": 540,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.442047
+        },
+        {
+          "text": "flooring",
+          "left": 551,
+          "right": 666,
+          "centerY": 632,
+          "height": 34,
+          "confidence": 96.753326
+        },
+        {
+          "text": "sqft",
+          "left": 976,
+          "right": 1032,
+          "centerY": 632,
+          "height": 42,
+          "confidence": 95.470695
+        },
+        {
+          "text": "110",
+          "left": 1123,
+          "right": 1177,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.150352
+        },
+        {
+          "text": "1.45",
+          "left": 1264,
+          "right": 1328,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.155037
+        },
+        {
+          "text": "159.50",
+          "left": 1522,
+          "right": 1626,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 97.00071
+        },
+        {
+          "text": "durable",
+          "left": 358,
+          "right": 475,
+          "centerY": 683,
+          "height": 26,
+          "confidence": 96.290489
+        },
+        {
+          "text": "finish",
+          "left": 487,
+          "right": 568,
+          "centerY": 682.5,
+          "height": 27,
+          "confidence": 96.252098
+        },
+        {
+          "text": "for",
+          "left": 581,
+          "right": 623,
+          "centerY": 682.5,
+          "height": 27,
+          "confidence": 96.891121
+        },
+        {
+          "text": "busy",
+          "left": 635,
+          "right": 708,
+          "centerY": 686.5,
+          "height": 33,
+          "confidence": 96.170296
+        },
+        {
+          "text": "rooms",
+          "left": 721,
+          "right": 817,
+          "centerY": 686,
+          "height": 20,
+          "confidence": 95.42263
+        },
+        {
+          "text": "080470",
+          "left": 136,
+          "right": 253,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.822784
+        },
+        {
+          "text": "Quiet",
+          "left": 358,
+          "right": 442,
+          "centerY": 785.5,
+          "height": 27,
+          "confidence": 95.337669
+        },
+        {
+          "text": "comfort",
+          "left": 454,
+          "right": 573,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.367783
+        },
+        {
+          "text": "underlay",
+          "left": 585,
+          "right": 720,
+          "centerY": 788.5,
+          "height": 33,
+          "confidence": 96.301186
+        },
+        {
+          "text": "sqft",
+          "left": 976,
+          "right": 1032,
+          "centerY": 789,
+          "height": 42,
+          "confidence": 95.675972
+        },
+        {
+          "text": "25",
+          "left": 1120,
+          "right": 1157,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 95.111023
+        },
+        {
+          "text": "1.60",
+          "left": 1264,
+          "right": 1328,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.280304
+        },
+        {
+          "text": "40.00",
+          "left": 1518,
+          "right": 1606,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.966537
+        },
+        {
+          "text": "suitable",
+          "left": 358,
+          "right": 479,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 96.367004
+        },
+        {
+          "text": "for",
+          "left": 491,
+          "right": 533,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 96.898651
+        },
+        {
+          "text": "residential",
+          "left": 545,
+          "right": 705,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 95.94735
+        },
+        {
+          "text": "use",
+          "left": 719,
+          "right": 773,
+          "centerY": 842.5,
+          "height": 19,
+          "confidence": 95.94735
+        },
+        {
+          "text": "Merchandise",
+          "left": 978,
+          "right": 1179,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 96.221916
+        },
+        {
+          "text": "total",
+          "left": 1192,
+          "right": 1256,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 95.105278
+        },
+        {
+          "text": "199.50",
+          "left": 1522,
+          "right": 1626,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 96.607437
+        },
+        {
+          "text": "Freight",
+          "left": 978,
+          "right": 1086,
+          "centerY": 1046.5,
+          "height": 33,
+          "confidence": 95.725189
+        },
+        {
+          "text": "15.00",
+          "left": 1522,
+          "right": 1606,
+          "centerY": 1043,
+          "height": 26,
+          "confidence": 96.88575
+        },
+        {
+          "text": "Invoice",
+          "left": 977,
+          "right": 1097,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.707977
+        },
+        {
+          "text": "total",
+          "left": 1109,
+          "right": 1182,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.790665
+        },
+        {
+          "text": "214.50",
+          "left": 1519,
+          "right": 1626,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.55146
+        },
+        {
+          "text": "Page",
+          "left": 137,
+          "right": 203,
+          "centerY": 2215,
+          "height": 28,
+          "confidence": 96.603737
+        },
+        {
+          "text": "1",
+          "left": 216,
+          "right": 224,
+          "centerY": 2212,
+          "height": 22,
+          "confidence": 92.543327
+        },
+        {
+          "text": "of",
+          "left": 239,
+          "right": 283,
+          "centerY": 2212,
+          "height": 22,
+          "confidence": 92.543327
+        },
+        {
+          "text": "1",
+          "left": 274,
+          "right": 286,
+          "centerY": 2215,
+          "height": 36,
+          "confidence": 96.610741
+        }
+      ]
+    },
+    {
+      "variant": "one-cent",
+      "words": [
+        {
+          "text": "FICTIONAL",
+          "left": 139,
+          "right": 421,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.330605
+        },
+        {
+          "text": "FLOORING",
+          "left": 442,
+          "right": 719,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.250862
+        },
+        {
+          "text": "SUPPLY",
+          "left": 739,
+          "right": 953,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.405106
+        },
+        {
+          "text": "Supplier",
+          "left": 136,
+          "right": 256,
+          "centerY": 203.5,
+          "height": 31,
+          "confidence": 96.596077
+        },
+        {
+          "text": "invoice",
+          "left": 267,
+          "right": 366,
+          "centerY": 201,
+          "height": 24,
+          "confidence": 93.277191
+        },
+        {
+          "text": "-",
+          "left": 378,
+          "right": 387,
+          "centerY": 203.5,
+          "height": 3,
+          "confidence": 91.963234
+        },
+        {
+          "text": "controlled",
+          "left": 398,
+          "right": 538,
+          "centerY": 201,
+          "height": 24,
+          "confidence": 96.491714
+        },
+        {
+          "text": "training",
+          "left": 550,
+          "right": 656,
+          "centerY": 204,
+          "height": 30,
+          "confidence": 96.963539
+        },
+        {
+          "text": "fixture",
+          "left": 667,
+          "right": 755,
+          "centerY": 200.5,
+          "height": 25,
+          "confidence": 96.815102
+        },
+        {
+          "text": "Invoice:",
+          "left": 138,
+          "right": 245,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 93.243828
+        },
+        {
+          "text": "QA-SCAN-000001",
+          "left": 259,
+          "right": 523,
+          "centerY": 267.5,
+          "height": 25,
+          "confidence": 88.537323
+        },
+        {
+          "text": "Date:",
+          "left": 977,
+          "right": 1050,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 95.624023
+        },
+        {
+          "text": "2026-12-07",
+          "left": 1064,
+          "right": 1230,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 95.951447
+        },
+        {
+          "text": "Bill",
+          "left": 137,
+          "right": 176,
+          "centerY": 326.5,
+          "height": 23,
+          "confidence": 96.595917
+        },
+        {
+          "text": "to:",
+          "left": 189,
+          "right": 222,
+          "centerY": 327.5,
+          "height": 23,
+          "confidence": 95.662163
+        },
+        {
+          "text": "Fictional",
+          "left": 237,
+          "right": 354,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 95.662163
+        },
+        {
+          "text": "Warehouse",
+          "left": 366,
+          "right": 533,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 96.700249
+        },
+        {
+          "text": "Test",
+          "left": 544,
+          "right": 607,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 96.457817
+        },
+        {
+          "text": "Company",
+          "left": 619,
+          "right": 758,
+          "centerY": 329.5,
+          "height": 31,
+          "confidence": 94.803802
+        },
+        {
+          "text": "No",
+          "left": 137,
+          "right": 176,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 94.983521
+        },
+        {
+          "text": "actual",
+          "left": 187,
+          "right": 271,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 94.983521
+        },
+        {
+          "text": "order,",
+          "left": 284,
+          "right": 366,
+          "centerY": 389,
+          "height": 28,
+          "confidence": 96.03582
+        },
+        {
+          "text": "customer,",
+          "left": 380,
+          "right": 520,
+          "centerY": 389.5,
+          "height": 27,
+          "confidence": 95.927956
+        },
+        {
+          "text": "balance",
+          "left": 535,
+          "right": 647,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 96.428444
+        },
+        {
+          "text": "or",
+          "left": 658,
+          "right": 687,
+          "centerY": 390,
+          "height": 18,
+          "confidence": 96.418976
+        },
+        {
+          "text": "shipment",
+          "left": 697,
+          "right": 830,
+          "centerY": 390,
+          "height": 30,
+          "confidence": 96.418976
+        },
+        {
+          "text": "SKU",
+          "left": 136,
+          "right": 202,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 95.931114
+        },
+        {
+          "text": "Description",
+          "left": 359,
+          "right": 536,
+          "centerY": 534.5,
+          "height": 39,
+          "confidence": 95.559998
+        },
+        {
+          "text": "Unit",
+          "left": 977,
+          "right": 1038,
+          "centerY": 535,
+          "height": 40,
+          "confidence": 96.165222
+        },
+        {
+          "text": "Qty",
+          "left": 1120,
+          "right": 1173,
+          "centerY": 534.5,
+          "height": 31,
+          "confidence": 96.942253
+        },
+        {
+          "text": "Unit",
+          "left": 1262,
+          "right": 1323,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 96.50396
+        },
+        {
+          "text": "cost",
+          "left": 1334,
+          "right": 1400,
+          "centerY": 531.5,
+          "height": 23,
+          "confidence": 96.242065
+        },
+        {
+          "text": "Amount",
+          "left": 1518,
+          "right": 1642,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 96.808807
+        },
+        {
+          "text": "080081",
+          "left": 136,
+          "right": 248,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.869133
+        },
+        {
+          "text": "Natural",
+          "left": 359,
+          "right": 470,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.279793
+        },
+        {
+          "text": "oak",
+          "left": 484,
+          "right": 540,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.442047
+        },
+        {
+          "text": "flooring",
+          "left": 551,
+          "right": 666,
+          "centerY": 632,
+          "height": 34,
+          "confidence": 96.753326
+        },
+        {
+          "text": "sqft",
+          "left": 976,
+          "right": 1032,
+          "centerY": 632,
+          "height": 42,
+          "confidence": 95.470695
+        },
+        {
+          "text": "110",
+          "left": 1123,
+          "right": 1177,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.150352
+        },
+        {
+          "text": "1.45",
+          "left": 1264,
+          "right": 1328,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.155037
+        },
+        {
+          "text": "159.51",
+          "left": 1522,
+          "right": 1621,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.076912
+        },
+        {
+          "text": "durable",
+          "left": 358,
+          "right": 475,
+          "centerY": 683,
+          "height": 26,
+          "confidence": 96.290489
+        },
+        {
+          "text": "finish",
+          "left": 487,
+          "right": 568,
+          "centerY": 682.5,
+          "height": 27,
+          "confidence": 96.252098
+        },
+        {
+          "text": "for",
+          "left": 581,
+          "right": 623,
+          "centerY": 682.5,
+          "height": 27,
+          "confidence": 96.891121
+        },
+        {
+          "text": "busy",
+          "left": 635,
+          "right": 708,
+          "centerY": 686.5,
+          "height": 33,
+          "confidence": 96.170296
+        },
+        {
+          "text": "rooms",
+          "left": 721,
+          "right": 817,
+          "centerY": 686,
+          "height": 20,
+          "confidence": 95.42263
+        },
+        {
+          "text": "080470",
+          "left": 136,
+          "right": 253,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.822784
+        },
+        {
+          "text": "Quiet",
+          "left": 358,
+          "right": 442,
+          "centerY": 785.5,
+          "height": 27,
+          "confidence": 95.337669
+        },
+        {
+          "text": "comfort",
+          "left": 454,
+          "right": 573,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.367783
+        },
+        {
+          "text": "underlay",
+          "left": 585,
+          "right": 720,
+          "centerY": 788.5,
+          "height": 33,
+          "confidence": 96.301186
+        },
+        {
+          "text": "sqft",
+          "left": 976,
+          "right": 1032,
+          "centerY": 789,
+          "height": 42,
+          "confidence": 95.675972
+        },
+        {
+          "text": "25",
+          "left": 1120,
+          "right": 1157,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 95.111023
+        },
+        {
+          "text": "1.60",
+          "left": 1264,
+          "right": 1328,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.280304
+        },
+        {
+          "text": "40.00",
+          "left": 1518,
+          "right": 1606,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.966537
+        },
+        {
+          "text": "suitable",
+          "left": 358,
+          "right": 479,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 96.367004
+        },
+        {
+          "text": "for",
+          "left": 491,
+          "right": 533,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 96.898651
+        },
+        {
+          "text": "residential",
+          "left": 545,
+          "right": 705,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 95.94735
+        },
+        {
+          "text": "use",
+          "left": 719,
+          "right": 773,
+          "centerY": 842.5,
+          "height": 19,
+          "confidence": 95.94735
+        },
+        {
+          "text": "Merchandise",
+          "left": 978,
+          "right": 1179,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 96.221916
+        },
+        {
+          "text": "total",
+          "left": 1192,
+          "right": 1256,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 95.105278
+        },
+        {
+          "text": "199.50",
+          "left": 1522,
+          "right": 1626,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 96.607437
+        },
+        {
+          "text": "Freight",
+          "left": 978,
+          "right": 1086,
+          "centerY": 1046.5,
+          "height": 33,
+          "confidence": 95.725189
+        },
+        {
+          "text": "15.00",
+          "left": 1522,
+          "right": 1606,
+          "centerY": 1043,
+          "height": 26,
+          "confidence": 96.88575
+        },
+        {
+          "text": "Invoice",
+          "left": 977,
+          "right": 1097,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.707977
+        },
+        {
+          "text": "total",
+          "left": 1109,
+          "right": 1182,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.790665
+        },
+        {
+          "text": "214.50",
+          "left": 1519,
+          "right": 1626,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.55146
+        },
+        {
+          "text": "Page",
+          "left": 137,
+          "right": 203,
+          "centerY": 2215,
+          "height": 28,
+          "confidence": 96.603737
+        },
+        {
+          "text": "1",
+          "left": 216,
+          "right": 224,
+          "centerY": 2212,
+          "height": 22,
+          "confidence": 92.543327
+        },
+        {
+          "text": "of",
+          "left": 239,
+          "right": 283,
+          "centerY": 2212,
+          "height": 22,
+          "confidence": 92.543327
+        },
+        {
+          "text": "1",
+          "left": 274,
+          "right": 286,
+          "centerY": 2215,
+          "height": 36,
+          "confidence": 96.610741
+        }
+      ]
+    },
+    {
+      "variant": "ambiguous-wrap",
+      "words": [
+        {
+          "text": "FICTIONAL",
+          "left": 139,
+          "right": 421,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.330605
+        },
+        {
+          "text": "FLOORING",
+          "left": 442,
+          "right": 719,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.250862
+        },
+        {
+          "text": "SUPPLY",
+          "left": 739,
+          "right": 953,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.405106
+        },
+        {
+          "text": "Supplier",
+          "left": 136,
+          "right": 256,
+          "centerY": 203.5,
+          "height": 31,
+          "confidence": 96.596077
+        },
+        {
+          "text": "invoice",
+          "left": 267,
+          "right": 366,
+          "centerY": 201,
+          "height": 24,
+          "confidence": 93.277191
+        },
+        {
+          "text": "-",
+          "left": 378,
+          "right": 387,
+          "centerY": 203.5,
+          "height": 3,
+          "confidence": 91.963234
+        },
+        {
+          "text": "controlled",
+          "left": 398,
+          "right": 538,
+          "centerY": 201,
+          "height": 24,
+          "confidence": 96.491714
+        },
+        {
+          "text": "training",
+          "left": 550,
+          "right": 656,
+          "centerY": 204,
+          "height": 30,
+          "confidence": 96.963539
+        },
+        {
+          "text": "fixture",
+          "left": 667,
+          "right": 755,
+          "centerY": 200.5,
+          "height": 25,
+          "confidence": 96.815102
+        },
+        {
+          "text": "Invoice:",
+          "left": 138,
+          "right": 245,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 93.243828
+        },
+        {
+          "text": "QA-SCAN-000001",
+          "left": 259,
+          "right": 523,
+          "centerY": 267.5,
+          "height": 25,
+          "confidence": 88.537323
+        },
+        {
+          "text": "Date:",
+          "left": 977,
+          "right": 1050,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 95.624023
+        },
+        {
+          "text": "2026-12-07",
+          "left": 1064,
+          "right": 1230,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 95.951447
+        },
+        {
+          "text": "Bill",
+          "left": 137,
+          "right": 176,
+          "centerY": 326.5,
+          "height": 23,
+          "confidence": 96.595917
+        },
+        {
+          "text": "to:",
+          "left": 189,
+          "right": 222,
+          "centerY": 327.5,
+          "height": 23,
+          "confidence": 95.662163
+        },
+        {
+          "text": "Fictional",
+          "left": 237,
+          "right": 354,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 95.662163
+        },
+        {
+          "text": "Warehouse",
+          "left": 366,
+          "right": 533,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 96.700249
+        },
+        {
+          "text": "Test",
+          "left": 544,
+          "right": 607,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 96.457817
+        },
+        {
+          "text": "Company",
+          "left": 619,
+          "right": 758,
+          "centerY": 329.5,
+          "height": 31,
+          "confidence": 94.803802
+        },
+        {
+          "text": "No",
+          "left": 137,
+          "right": 176,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 94.983521
+        },
+        {
+          "text": "actual",
+          "left": 187,
+          "right": 271,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 94.983521
+        },
+        {
+          "text": "order,",
+          "left": 284,
+          "right": 366,
+          "centerY": 389,
+          "height": 28,
+          "confidence": 96.03582
+        },
+        {
+          "text": "customer,",
+          "left": 380,
+          "right": 520,
+          "centerY": 389.5,
+          "height": 27,
+          "confidence": 95.927956
+        },
+        {
+          "text": "balance",
+          "left": 535,
+          "right": 647,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 96.428444
+        },
+        {
+          "text": "or",
+          "left": 658,
+          "right": 687,
+          "centerY": 390,
+          "height": 18,
+          "confidence": 96.418976
+        },
+        {
+          "text": "shipment",
+          "left": 697,
+          "right": 830,
+          "centerY": 390,
+          "height": 30,
+          "confidence": 96.418976
+        },
+        {
+          "text": "SKU",
+          "left": 136,
+          "right": 202,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 95.931114
+        },
+        {
+          "text": "Description",
+          "left": 359,
+          "right": 536,
+          "centerY": 534.5,
+          "height": 39,
+          "confidence": 95.559998
+        },
+        {
+          "text": "Unit",
+          "left": 977,
+          "right": 1038,
+          "centerY": 535,
+          "height": 40,
+          "confidence": 96.165222
+        },
+        {
+          "text": "Qty",
+          "left": 1120,
+          "right": 1173,
+          "centerY": 534.5,
+          "height": 31,
+          "confidence": 96.942253
+        },
+        {
+          "text": "Unit",
+          "left": 1262,
+          "right": 1323,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 96.50396
+        },
+        {
+          "text": "cost",
+          "left": 1334,
+          "right": 1400,
+          "centerY": 531.5,
+          "height": 23,
+          "confidence": 96.242065
+        },
+        {
+          "text": "Amount",
+          "left": 1518,
+          "right": 1642,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 96.808807
+        },
+        {
+          "text": "080081",
+          "left": 136,
+          "right": 248,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.869133
+        },
+        {
+          "text": "Natural",
+          "left": 359,
+          "right": 470,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.279793
+        },
+        {
+          "text": "oak",
+          "left": 484,
+          "right": 540,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.442047
+        },
+        {
+          "text": "flooring",
+          "left": 551,
+          "right": 666,
+          "centerY": 632,
+          "height": 34,
+          "confidence": 96.753326
+        },
+        {
+          "text": "sqft",
+          "left": 976,
+          "right": 1032,
+          "centerY": 632,
+          "height": 42,
+          "confidence": 95.470695
+        },
+        {
+          "text": "110",
+          "left": 1123,
+          "right": 1177,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.150352
+        },
+        {
+          "text": "1.45",
+          "left": 1264,
+          "right": 1328,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.155037
+        },
+        {
+          "text": "159.50",
+          "left": 1522,
+          "right": 1626,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 97.00071
+        },
+        {
+          "text": "durable",
+          "left": 358,
+          "right": 475,
+          "centerY": 683,
+          "height": 26,
+          "confidence": 96.290489
+        },
+        {
+          "text": "finish",
+          "left": 487,
+          "right": 568,
+          "centerY": 682.5,
+          "height": 27,
+          "confidence": 96.252098
+        },
+        {
+          "text": "for",
+          "left": 581,
+          "right": 623,
+          "centerY": 682.5,
+          "height": 27,
+          "confidence": 96.891121
+        },
+        {
+          "text": "busy",
+          "left": 635,
+          "right": 708,
+          "centerY": 686.5,
+          "height": 33,
+          "confidence": 96.170296
+        },
+        {
+          "text": "rooms",
+          "left": 721,
+          "right": 817,
+          "centerY": 686,
+          "height": 20,
+          "confidence": 95.42263
+        },
+        {
+          "text": "2",
+          "left": 1120,
+          "right": 1137,
+          "centerY": 683,
+          "height": 26,
+          "confidence": 96.981995
+        },
+        {
+          "text": "080470",
+          "left": 136,
+          "right": 253,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.822784
+        },
+        {
+          "text": "Quiet",
+          "left": 358,
+          "right": 442,
+          "centerY": 785.5,
+          "height": 27,
+          "confidence": 95.337669
+        },
+        {
+          "text": "comfort",
+          "left": 454,
+          "right": 573,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.367783
+        },
+        {
+          "text": "underlay",
+          "left": 585,
+          "right": 720,
+          "centerY": 788.5,
+          "height": 33,
+          "confidence": 96.301186
+        },
+        {
+          "text": "sqft",
+          "left": 976,
+          "right": 1032,
+          "centerY": 789,
+          "height": 42,
+          "confidence": 95.675972
+        },
+        {
+          "text": "25",
+          "left": 1120,
+          "right": 1157,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 95.111023
+        },
+        {
+          "text": "1.60",
+          "left": 1264,
+          "right": 1328,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.280304
+        },
+        {
+          "text": "40.00",
+          "left": 1518,
+          "right": 1606,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.966537
+        },
+        {
+          "text": "suitable",
+          "left": 358,
+          "right": 479,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 96.367004
+        },
+        {
+          "text": "for",
+          "left": 491,
+          "right": 533,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 96.898651
+        },
+        {
+          "text": "residential",
+          "left": 545,
+          "right": 705,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 95.94735
+        },
+        {
+          "text": "use",
+          "left": 719,
+          "right": 773,
+          "centerY": 842.5,
+          "height": 19,
+          "confidence": 95.94735
+        },
+        {
+          "text": "Merchandise",
+          "left": 978,
+          "right": 1179,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 96.221916
+        },
+        {
+          "text": "total",
+          "left": 1192,
+          "right": 1256,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 95.105278
+        },
+        {
+          "text": "199.50",
+          "left": 1522,
+          "right": 1626,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 96.607437
+        },
+        {
+          "text": "Freight",
+          "left": 978,
+          "right": 1086,
+          "centerY": 1046.5,
+          "height": 33,
+          "confidence": 95.725189
+        },
+        {
+          "text": "15.00",
+          "left": 1522,
+          "right": 1606,
+          "centerY": 1043,
+          "height": 26,
+          "confidence": 96.88575
+        },
+        {
+          "text": "Invoice",
+          "left": 977,
+          "right": 1097,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.707977
+        },
+        {
+          "text": "total",
+          "left": 1109,
+          "right": 1182,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.790665
+        },
+        {
+          "text": "214.50",
+          "left": 1519,
+          "right": 1626,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.55146
+        },
+        {
+          "text": "Page",
+          "left": 137,
+          "right": 203,
+          "centerY": 2215,
+          "height": 28,
+          "confidence": 96.603737
+        },
+        {
+          "text": "1",
+          "left": 216,
+          "right": 224,
+          "centerY": 2212,
+          "height": 22,
+          "confidence": 92.543327
+        },
+        {
+          "text": "of",
+          "left": 239,
+          "right": 283,
+          "centerY": 2212,
+          "height": 22,
+          "confidence": 92.543327
+        },
+        {
+          "text": "1",
+          "left": 274,
+          "right": 286,
+          "centerY": 2215,
+          "height": 36,
+          "confidence": 96.610741
+        }
+      ]
+    },
+    {
+      "variant": "unknown-charge",
+      "words": [
+        {
+          "text": "FICTIONAL",
+          "left": 139,
+          "right": 421,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.330605
+        },
+        {
+          "text": "FLOORING",
+          "left": 442,
+          "right": 719,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.250862
+        },
+        {
+          "text": "SUPPLY",
+          "left": 739,
+          "right": 953,
+          "centerY": 121,
+          "height": 40,
+          "confidence": 96.405106
+        },
+        {
+          "text": "Supplier",
+          "left": 136,
+          "right": 256,
+          "centerY": 203.5,
+          "height": 31,
+          "confidence": 96.596077
+        },
+        {
+          "text": "invoice",
+          "left": 267,
+          "right": 366,
+          "centerY": 201,
+          "height": 24,
+          "confidence": 93.277191
+        },
+        {
+          "text": "-",
+          "left": 378,
+          "right": 387,
+          "centerY": 203.5,
+          "height": 3,
+          "confidence": 91.963234
+        },
+        {
+          "text": "controlled",
+          "left": 398,
+          "right": 538,
+          "centerY": 201,
+          "height": 24,
+          "confidence": 96.491714
+        },
+        {
+          "text": "training",
+          "left": 550,
+          "right": 656,
+          "centerY": 204,
+          "height": 30,
+          "confidence": 96.963539
+        },
+        {
+          "text": "fixture",
+          "left": 667,
+          "right": 755,
+          "centerY": 200.5,
+          "height": 25,
+          "confidence": 96.815102
+        },
+        {
+          "text": "Invoice:",
+          "left": 138,
+          "right": 245,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 93.243828
+        },
+        {
+          "text": "QA-SCAN-000001",
+          "left": 259,
+          "right": 523,
+          "centerY": 267.5,
+          "height": 25,
+          "confidence": 88.537323
+        },
+        {
+          "text": "Date:",
+          "left": 977,
+          "right": 1050,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 95.624023
+        },
+        {
+          "text": "2026-12-07",
+          "left": 1064,
+          "right": 1230,
+          "centerY": 267,
+          "height": 24,
+          "confidence": 95.951447
+        },
+        {
+          "text": "Bill",
+          "left": 137,
+          "right": 176,
+          "centerY": 326.5,
+          "height": 23,
+          "confidence": 96.595917
+        },
+        {
+          "text": "to:",
+          "left": 189,
+          "right": 222,
+          "centerY": 327.5,
+          "height": 23,
+          "confidence": 95.662163
+        },
+        {
+          "text": "Fictional",
+          "left": 237,
+          "right": 354,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 95.662163
+        },
+        {
+          "text": "Warehouse",
+          "left": 366,
+          "right": 533,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 96.700249
+        },
+        {
+          "text": "Test",
+          "left": 544,
+          "right": 607,
+          "centerY": 327,
+          "height": 24,
+          "confidence": 96.457817
+        },
+        {
+          "text": "Company",
+          "left": 619,
+          "right": 758,
+          "centerY": 329.5,
+          "height": 31,
+          "confidence": 94.803802
+        },
+        {
+          "text": "No",
+          "left": 137,
+          "right": 176,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 94.983521
+        },
+        {
+          "text": "actual",
+          "left": 187,
+          "right": 271,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 94.983521
+        },
+        {
+          "text": "order,",
+          "left": 284,
+          "right": 366,
+          "centerY": 389,
+          "height": 28,
+          "confidence": 96.03582
+        },
+        {
+          "text": "customer,",
+          "left": 380,
+          "right": 520,
+          "centerY": 389.5,
+          "height": 27,
+          "confidence": 95.927956
+        },
+        {
+          "text": "balance",
+          "left": 535,
+          "right": 647,
+          "centerY": 387,
+          "height": 24,
+          "confidence": 96.428444
+        },
+        {
+          "text": "or",
+          "left": 658,
+          "right": 687,
+          "centerY": 390,
+          "height": 18,
+          "confidence": 96.418976
+        },
+        {
+          "text": "shipment",
+          "left": 697,
+          "right": 830,
+          "centerY": 390,
+          "height": 30,
+          "confidence": 96.418976
+        },
+        {
+          "text": "SKU",
+          "left": 136,
+          "right": 202,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 95.931114
+        },
+        {
+          "text": "Description",
+          "left": 359,
+          "right": 536,
+          "centerY": 534.5,
+          "height": 39,
+          "confidence": 95.559998
+        },
+        {
+          "text": "Unit",
+          "left": 977,
+          "right": 1038,
+          "centerY": 535,
+          "height": 40,
+          "confidence": 96.165222
+        },
+        {
+          "text": "Qty",
+          "left": 1120,
+          "right": 1173,
+          "centerY": 534.5,
+          "height": 31,
+          "confidence": 96.942253
+        },
+        {
+          "text": "Unit",
+          "left": 1262,
+          "right": 1323,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 96.50396
+        },
+        {
+          "text": "cost",
+          "left": 1334,
+          "right": 1400,
+          "centerY": 531.5,
+          "height": 23,
+          "confidence": 96.242065
+        },
+        {
+          "text": "Amount",
+          "left": 1518,
+          "right": 1642,
+          "centerY": 531,
+          "height": 24,
+          "confidence": 96.808807
+        },
+        {
+          "text": "080081",
+          "left": 136,
+          "right": 248,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.869133
+        },
+        {
+          "text": "Natural",
+          "left": 359,
+          "right": 470,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.279793
+        },
+        {
+          "text": "oak",
+          "left": 484,
+          "right": 540,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.442047
+        },
+        {
+          "text": "flooring",
+          "left": 551,
+          "right": 666,
+          "centerY": 632,
+          "height": 34,
+          "confidence": 96.753326
+        },
+        {
+          "text": "sqft",
+          "left": 976,
+          "right": 1032,
+          "centerY": 632,
+          "height": 42,
+          "confidence": 95.470695
+        },
+        {
+          "text": "110",
+          "left": 1123,
+          "right": 1177,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.150352
+        },
+        {
+          "text": "1.45",
+          "left": 1264,
+          "right": 1328,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 96.155037
+        },
+        {
+          "text": "159.50",
+          "left": 1522,
+          "right": 1626,
+          "centerY": 629,
+          "height": 26,
+          "confidence": 97.00071
+        },
+        {
+          "text": "durable",
+          "left": 358,
+          "right": 475,
+          "centerY": 683,
+          "height": 26,
+          "confidence": 96.290489
+        },
+        {
+          "text": "finish",
+          "left": 487,
+          "right": 568,
+          "centerY": 682.5,
+          "height": 27,
+          "confidence": 96.252098
+        },
+        {
+          "text": "for",
+          "left": 581,
+          "right": 623,
+          "centerY": 682.5,
+          "height": 27,
+          "confidence": 96.891121
+        },
+        {
+          "text": "busy",
+          "left": 635,
+          "right": 708,
+          "centerY": 686.5,
+          "height": 33,
+          "confidence": 96.170296
+        },
+        {
+          "text": "rooms",
+          "left": 721,
+          "right": 817,
+          "centerY": 686,
+          "height": 20,
+          "confidence": 95.42263
+        },
+        {
+          "text": "080470",
+          "left": 136,
+          "right": 253,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.822784
+        },
+        {
+          "text": "Quiet",
+          "left": 358,
+          "right": 442,
+          "centerY": 785.5,
+          "height": 27,
+          "confidence": 95.337669
+        },
+        {
+          "text": "comfort",
+          "left": 454,
+          "right": 573,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.367783
+        },
+        {
+          "text": "underlay",
+          "left": 585,
+          "right": 720,
+          "centerY": 788.5,
+          "height": 33,
+          "confidence": 96.301186
+        },
+        {
+          "text": "sqft",
+          "left": 976,
+          "right": 1032,
+          "centerY": 789,
+          "height": 42,
+          "confidence": 95.675972
+        },
+        {
+          "text": "25",
+          "left": 1120,
+          "right": 1157,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 95.111023
+        },
+        {
+          "text": "1.60",
+          "left": 1264,
+          "right": 1328,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.280304
+        },
+        {
+          "text": "40.00",
+          "left": 1518,
+          "right": 1606,
+          "centerY": 785,
+          "height": 26,
+          "confidence": 96.966537
+        },
+        {
+          "text": "suitable",
+          "left": 358,
+          "right": 479,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 96.367004
+        },
+        {
+          "text": "for",
+          "left": 491,
+          "right": 533,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 96.898651
+        },
+        {
+          "text": "residential",
+          "left": 545,
+          "right": 705,
+          "centerY": 839,
+          "height": 26,
+          "confidence": 95.94735
+        },
+        {
+          "text": "use",
+          "left": 719,
+          "right": 773,
+          "centerY": 842.5,
+          "height": 19,
+          "confidence": 95.94735
+        },
+        {
+          "text": "Merchandise",
+          "left": 978,
+          "right": 1179,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 96.221916
+        },
+        {
+          "text": "total",
+          "left": 1192,
+          "right": 1256,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 95.105278
+        },
+        {
+          "text": "199.50",
+          "left": 1522,
+          "right": 1626,
+          "centerY": 971,
+          "height": 26,
+          "confidence": 96.607437
+        },
+        {
+          "text": "Handling",
+          "left": 978,
+          "right": 1114,
+          "centerY": 1046.5,
+          "height": 33,
+          "confidence": 96.431572
+        },
+        {
+          "text": "15.00",
+          "left": 1522,
+          "right": 1606,
+          "centerY": 1043,
+          "height": 26,
+          "confidence": 96.88575
+        },
+        {
+          "text": "Invoice",
+          "left": 977,
+          "right": 1097,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.707977
+        },
+        {
+          "text": "total",
+          "left": 1109,
+          "right": 1182,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.790665
+        },
+        {
+          "text": "214.50",
+          "left": 1519,
+          "right": 1626,
+          "centerY": 1115,
+          "height": 26,
+          "confidence": 96.55146
+        },
+        {
+          "text": "Page",
+          "left": 137,
+          "right": 203,
+          "centerY": 2215,
+          "height": 28,
+          "confidence": 96.603737
+        },
+        {
+          "text": "1",
+          "left": 216,
+          "right": 224,
+          "centerY": 2212,
+          "height": 22,
+          "confidence": 92.543327
+        },
+        {
+          "text": "of",
+          "left": 239,
+          "right": 283,
+          "centerY": 2212,
+          "height": 22,
+          "confidence": 92.543327
+        },
+        {
+          "text": "1",
+          "left": 274,
+          "right": 286,
+          "centerY": 2215,
+          "height": 36,
+          "confidence": 96.610741
+        }
+      ]
+    }
+  ]
+}
