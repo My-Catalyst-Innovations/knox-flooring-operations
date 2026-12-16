@@ -19,11 +19,12 @@ function uploadDocument(onApply = vi.fn()) {
 describe("supplier PDF intake review", () => {
   it("requires an explicit line check before sending a scanned preview to the existing bill form", async () => {
     const preview = previewBillIntake("supplier_sku,unit,quantity,unit_cost\n00073,Box,2,49.925");
-    mocks.read.mockResolvedValue({ preview, usedOcr: true, sources: [{ page: 2, row: 4 }] });
+    mocks.read.mockResolvedValue({ preview, usedOcr: true, sources: [{ page: 2, row: 4, endRow: 5, descriptionNeedsReview: true }] });
     const apply = uploadDocument();
     const button = await screen.findByRole("button", { name: "Use 1 line" });
     expect(button).toBeDisabled();
-    expect(screen.getByText("Page 2, row 4")).toBeInTheDocument();
+    expect(screen.getByText("Page 2, row 4-5")).toBeInTheDocument();
+    expect(screen.getByText("Unclear scanned description. Compare with the original invoice.")).toBeInTheDocument();
     expect(apply).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("checkbox", { name: /checked each scanned line/ }));
     fireEvent.click(button);

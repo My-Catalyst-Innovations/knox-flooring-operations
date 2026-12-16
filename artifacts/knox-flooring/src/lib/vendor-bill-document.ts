@@ -11,7 +11,8 @@ export type InvoiceWord = {
 export type InvoicePage = { page: number; words: InvoiceWord[]; ocr: boolean };
 type Field = keyof VendorBillLine | "amount" | "description" | "lineNumber";
 type Column = InvoiceWord & { field: Field };
-type ExtractedLine = { line: VendorBillLine; page: number; row: number; endRow?: number; sourceAmount?: string };
+type SourceLocation = { page: number; row: number; endRow?: number; descriptionNeedsReview?: true };
+type ExtractedLine = SourceLocation & { line: VendorBillLine; sourceAmount?: string };
 
 const headings: Record<string, Field> = {
   "supplier sku": "supplierSku", "vendor sku": "supplierSku", sku: "supplierSku", "part number": "supplierSku",
@@ -152,6 +153,9 @@ function extractPage(page: InvoicePage): ExtractedLine[] {
       const description = cells?.get("description");
       const gap = words[0].centerY - priorContentY;
       const contentHeight = Math.max(...words.map((word) => word.height));
+      const unclearDescription = page.ocr && description?.some((word) => (word.confidence ?? 0) < 80);
+      const plainDescription = description?.every(({ text }) => /^[\p{L}\p{M}]+(?:['’-][\p{L}\p{M}]+)*$/u.test(text) &&
+        !/^(?:tax|freight|shipping|discount|total|amount|qty|quantity|usd|eur|gbp)$/i.test(text));
       // Only a nearby line wholly within an explicit description column may
       // continue an item. Missing or uncertain financial/code cells never pass.
       // OCR bounds visible glyphs, not a fixed font line box: a continuation
@@ -160,8 +164,11 @@ function extractPage(page: InvoicePage): ExtractedLine[] {
       // changing any literal code, decimal, amount or confidence validation.
       if (description?.length && cells?.size === 1 && gap > 0 && gap <= Math.max(priorContentHeight, contentHeight) * 2 &&
           description.some((word) => /\p{L}/u.test(word.text)) &&
-          !description.some((word) => /\$|\b(?:USD|EUR|GBP)\b/i.test(word.text) || (page.ocr && (word.confidence ?? 0) < 80))) {
-        result.at(-1)!.endRow = index + 1;
+          !description.some((word) => /\$|\b(?:USD|EUR|GBP)\b/i.test(word.text)) &&
+          (!unclearDescription || plainDescription)) {
+        const previous = result.at(-1)!;
+        previous.endRow = index + 1;
+        if (unclearDescription) previous.descriptionNeedsReview = true;
         priorContentY = words[0].centerY;
         priorContentHeight = contentHeight;
         continuationRows++;
@@ -198,7 +205,9 @@ export function previewBillDocument(pages: InvoicePage[]) {
   }
   return {
     preview,
-    sources: lines.map(({ page, row, endRow }) => ({ page, row, ...(endRow === undefined ? {} : { endRow }) })),
+    sources: lines.map(({ page, row, endRow, descriptionNeedsReview }) => ({
+      page, row, ...(endRow === undefined ? {} : { endRow }), ...(descriptionNeedsReview ? { descriptionNeedsReview } : {}),
+    })),
     usedOcr: pages.some(({ ocr }) => ocr),
   };
 }

@@ -97,8 +97,16 @@ describe("supplier invoice document extraction", () => {
     expect(() => previewBillDocument([wrappedPage(extra)])).toThrow("does not align");
   });
 
-  it("refuses uncertain scanned continuations, unknown currency headers and item text after totals", () => {
-    expect(() => previewBillDocument([wrappedPage([word("Oak", 98, 84, 60)], { ocr: true })])).toThrow("does not align");
+  it("marks a nearby unclear description for review and refuses ambiguous bill fields", () => {
+    const result = previewBillDocument([wrappedPage([word("Ivory", 98, 84, 72.74)], { ocr: true })]);
+    expect(result.sources).toEqual([{ page: 1, row: 2, endRow: 3, descriptionNeedsReview: true }]);
+    expect(result.preview.rows[0].line.supplierSku).toBe("MOCK-KFC-0001");
+    expect(result.preview.totalCents).toBe(9985n);
+    expect(() => previewBillDocument([wrappedPage([word("Price 12", 98, 84, 72.74)], { ocr: true })])).toThrow("does not align");
+    expect(() => previewBillDocument([wrappedPage([word("Freight pending", 98, 84, 72.74)], { ocr: true })])).toThrow("does not align");
+  });
+
+  it("refuses unknown currency headers and item text after totals", () => {
     const source = wrappedPage().words;
     expect(() => previewBillDocument([wrappedPage([], { words: source.map((item) => item.text === "Each USD" ? { ...item, text: "Each EUR" } : item) })])).toThrow("readable table");
     expect(() => previewBillDocument([wrappedPage([], { words: [...source, word("Oak", 98, 174)] })])).toThrow("does not align");
@@ -128,6 +136,7 @@ describe("actual high-quality scanned supplier invoice", () => {
     const source = scan("clear");
     expect(() => previewBillDocument([{ ...source, words: source.words.map((w) => w.text === "080081" ? { ...w, confidence: 79.9 } : w) }])).toThrow("uncertain scanned text");
     expect(() => previewBillDocument([{ ...source, words: source.words.map((w) => w.text === "1.45" ? { ...w, text: "I.45" } : w) }])).toThrow("does not align");
-    expect(() => previewBillDocument([{ ...source, words: source.words.map((w) => w.text === "suitable" ? { ...w, confidence: 79.9 } : w) }])).toThrow("does not align");
+    const unclear = previewBillDocument([{ ...source, words: source.words.map((w) => w.text === "suitable" ? { ...w, confidence: 79.9 } : w) }]);
+    expect(unclear.sources.some((location) => location.descriptionNeedsReview)).toBe(true);
   });
 });
