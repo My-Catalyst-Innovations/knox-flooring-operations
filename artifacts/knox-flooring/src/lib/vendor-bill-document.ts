@@ -11,7 +11,8 @@ export type InvoiceWord = {
 export type InvoicePage = { page: number; words: InvoiceWord[]; ocr: boolean };
 type Field = keyof VendorBillLine | "amount" | "description" | "lineNumber";
 type Column = InvoiceWord & { field: Field };
-type ExtractedLine = { line: VendorBillLine; page: number; row: number; endRow?: number; sourceAmount?: string };
+type SourceLocation = { page: number; row: number; endRow?: number; descriptionNeedsReview?: true };
+type ExtractedLine = SourceLocation & { line: VendorBillLine; sourceAmount?: string };
 
 const headings: Record<string, Field> = {
   "supplier sku": "supplierSku", "vendor sku": "supplierSku", sku: "supplierSku", "part number": "supplierSku",
@@ -33,15 +34,31 @@ const footer = /^(?:subtotal|sub total|merchandise total|sales tax|tax|freight|s
 const pageNumber = /^page\s+\d+(?:\s+(?:of\s+)?\d+)?$/i;
 const currency = /^\$?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,6})?|\.\d{1,6})$/;
 
-function textRows(words: InvoiceWord[]) {
+function textRows(words: InvoiceWord[], ocr: boolean) {
   const lines: InvoiceWord[][] = [];
+  const separators: InvoiceWord[] = [];
   for (const word of words.filter(({ text }) => text.trim()).sort((a, b) => a.centerY - b.centerY || a.left - b.left)) {
+    // OCR can give description dashes very short boxes. They must not become
+    // row anchors and split the adjacent unit away from the other item fields.
+    if (ocr && /^[-\u2010-\u2015]+$/.test(word.text.trim())) {
+      separators.push(word);
+      continue;
+    }
     const line = lines.at(-1);
     if (line && Math.abs(line[0].centerY - word.centerY) <= Math.max(2, Math.min(line[0].height, word.height) * 0.45))
       line.push(word);
     else lines.push([word]);
   }
-  return lines.map((line) => line.sort((a, b) => a.left - b.left));
+  const unmatched: InvoiceWord[][] = [];
+  for (const separator of separators) {
+    const aligned = lines.filter(([anchor]) =>
+      Math.abs(anchor.centerY - separator.centerY) <= Math.max(2, anchor.height * 0.45));
+    if (aligned.length === 1) aligned[0].push(separator);
+    else unmatched.push([separator]);
+  }
+  // Keep unmatched punctuation visible to validation rather than discard it.
+  return [...lines, ...unmatched].sort((a, b) => a[0].centerY - b[0].centerY)
+    .map((line) => line.sort((a, b) => a.left - b.left));
 }
 
 function headerColumns(words: InvoiceWord[]): Column[] | null {
@@ -114,13 +131,14 @@ function importedRow(words: InvoiceWord[], columns: Column[], page: InvoicePage,
 }
 
 function extractPage(page: InvoicePage): ExtractedLine[] {
-  const rows = textRows(page.words);
+  const rows = textRows(page.words, page.ocr);
   const headerIndex = rows.findIndex((row) => headerColumns(row) !== null);
   if (headerIndex < 0) throw new Error(`Page ${page.page} does not have a readable table with supplier SKU, unit, quantity and unit cost. Use CSV or manual entry.`);
   const columns = headerColumns(rows[headerIndex])!;
   const result: ExtractedLine[] = [];
   let ending = false;
   let priorContentY: number | undefined;
+  let priorContentHeight = 0;
   let continuationRows = 0;
   for (const [index, words] of rows.entries()) {
     if (index <= headerIndex) continue;
@@ -134,13 +152,25 @@ function extractPage(page: InvoicePage): ExtractedLine[] {
       const cells = groupCells(words, columns);
       const description = cells?.get("description");
       const gap = words[0].centerY - priorContentY;
+      const contentHeight = Math.max(...words.map((word) => word.height));
+      const unclearDescription = page.ocr && description?.some((word) => (word.confidence ?? 0) < 80);
+      const plainDescription = description?.every(({ text }) => /^[\p{L}\p{M}]+(?:['’-][\p{L}\p{M}]+)*$/u.test(text) &&
+        !/^(?:tax|freight|shipping|discount|total|amount|qty|quantity|usd|eur|gbp)$/i.test(text));
       // Only a nearby line wholly within an explicit description column may
       // continue an item. Missing or uncertain financial/code cells never pass.
-      if (description?.length && cells?.size === 1 && gap > 0 && gap <= Math.max(...words.map((word) => word.height)) * 2 &&
+      // OCR bounds visible glyphs, not a fixed font line box: a continuation
+      // without ascenders/descenders can be shorter than the item above it.
+      // Use both adjacent rows for spacing without accepting extra cells or
+      // changing any literal code, decimal, amount or confidence validation.
+      if (description?.length && cells?.size === 1 && gap > 0 && gap <= Math.max(priorContentHeight, contentHeight) * 2 &&
           description.some((word) => /\p{L}/u.test(word.text)) &&
-          !description.some((word) => /\$|\b(?:USD|EUR|GBP)\b/i.test(word.text) || (page.ocr && (word.confidence ?? 0) < 80))) {
-        result.at(-1)!.endRow = index + 1;
+          !description.some((word) => /\$|\b(?:USD|EUR|GBP)\b/i.test(word.text)) &&
+          (!unclearDescription || plainDescription)) {
+        const previous = result.at(-1)!;
+        previous.endRow = index + 1;
+        if (unclearDescription) previous.descriptionNeedsReview = true;
         priorContentY = words[0].centerY;
+        priorContentHeight = contentHeight;
         continuationRows++;
         continue;
       }
@@ -148,6 +178,7 @@ function extractPage(page: InvoicePage): ExtractedLine[] {
     if (!item || ending) throw new Error(`Page ${page.page}, row ${index + 1} does not align with the bill table. Use CSV or manual entry.`);
     result.push(item);
     priorContentY = words[0].centerY;
+    priorContentHeight = Math.max(...words.map((word) => word.height));
     continuationRows = 0;
     if (result.length > billLineLimit) throw new Error(`Import at most ${billLineLimit} item lines per bill.`);
   }
@@ -174,7 +205,9 @@ export function previewBillDocument(pages: InvoicePage[]) {
   }
   return {
     preview,
-    sources: lines.map(({ page, row, endRow }) => ({ page, row, ...(endRow === undefined ? {} : { endRow }) })),
+    sources: lines.map(({ page, row, endRow, descriptionNeedsReview }) => ({
+      page, row, ...(endRow === undefined ? {} : { endRow }), ...(descriptionNeedsReview ? { descriptionNeedsReview } : {}),
+    })),
     usedOcr: pages.some(({ ocr }) => ocr),
   };
 }

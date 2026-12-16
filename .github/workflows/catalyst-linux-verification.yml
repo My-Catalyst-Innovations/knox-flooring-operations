@@ -2,7 +2,7 @@ name: Catalyst Works Linux verification
 
 on:
   push:
-    branches: [codex/catalyst-works, codex/knoxville-supplier-preview, codex/warehouse-release-20261123, codex/works-live-completion-20261123, codex/works-accounting-completion-20261123, codex/works-sms-delivery-gates-20261123, codex/works-client-onboarding-20261123, codex/works-operational-guides-20261123, codex/works-customer-migration-20261123, codex/works-installer-access-20261123, codex/works-invoice-code-mapping-20261123, codex/works-client-readiness-20261123, codex/works-legacy-history-20261123, codex/works-sms-consent-20261123, codex/works-history-sms-20261123, codex/works-purchasing-readiness-20261123, codex/works-final-readiness-20261123, codex/works-receipt-bill-coverage-20261123, codex/receipt-hotfix-20261211, codex/qbo-customer-identity-20261211, codex/financial-privacy-only-20261215, codex/estimator-fallback-only-20261216]
+    branches: [codex/catalyst-works, codex/knoxville-supplier-preview, codex/warehouse-release-20261123, codex/works-live-completion-20261123, codex/works-accounting-completion-20261123, codex/works-sms-delivery-gates-20261123, codex/works-client-onboarding-20261123, codex/works-operational-guides-20261123, codex/works-customer-migration-20261123, codex/works-installer-access-20261123, codex/works-invoice-code-mapping-20261123, codex/works-client-readiness-20261123, codex/works-legacy-history-20261123, codex/works-sms-consent-20261123, codex/works-history-sms-20261123, codex/works-purchasing-readiness-20261123, codex/works-final-readiness-20261123, codex/works-receipt-bill-coverage-20261123, codex/receipt-hotfix-20261211, codex/qbo-customer-identity-20261211, codex/financial-privacy-only-20261215, codex/estimator-fallback-only-20261216, codex/supplier-invoice-scan-only-20261216]
   workflow_dispatch:
 
 permissions:
@@ -14,12 +14,13 @@ concurrency:
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/codex/catalyst-works' || github.ref == 'refs/heads/codex/knoxville-supplier-preview' || github.ref == 'refs/heads/codex/warehouse-release-20261123' || github.ref == 'refs/heads/codex/works-live-completion-20261123' || github.ref == 'refs/heads/codex/works-accounting-completion-20261123' || github.ref == 'refs/heads/codex/works-sms-delivery-gates-20261123' || github.ref == 'refs/heads/codex/works-client-onboarding-20261123' || github.ref == 'refs/heads/codex/works-operational-guides-20261123' || github.ref == 'refs/heads/codex/works-customer-migration-20261123' || github.ref == 'refs/heads/codex/works-installer-access-20261123' || github.ref == 'refs/heads/codex/works-invoice-code-mapping-20261123' || github.ref == 'refs/heads/codex/works-client-readiness-20261123' || github.ref == 'refs/heads/codex/works-legacy-history-20261123' || github.ref == 'refs/heads/codex/works-sms-consent-20261123' || github.ref == 'refs/heads/codex/works-history-sms-20261123' || github.ref == 'refs/heads/codex/works-purchasing-readiness-20261123' || github.ref == 'refs/heads/codex/works-final-readiness-20261123' || github.ref == 'refs/heads/codex/works-receipt-bill-coverage-20261123' || github.ref == 'refs/heads/codex/receipt-hotfix-20261211' || github.ref == 'refs/heads/codex/qbo-customer-identity-20261211' || github.ref == 'refs/heads/codex/financial-privacy-only-20261215' || github.ref == 'refs/heads/codex/estimator-fallback-only-20261216'
+    if: github.ref == 'refs/heads/codex/catalyst-works' || github.ref == 'refs/heads/codex/knoxville-supplier-preview' || github.ref == 'refs/heads/codex/warehouse-release-20261123' || github.ref == 'refs/heads/codex/works-live-completion-20261123' || github.ref == 'refs/heads/codex/works-accounting-completion-20261123' || github.ref == 'refs/heads/codex/works-sms-delivery-gates-20261123' || github.ref == 'refs/heads/codex/works-client-onboarding-20261123' || github.ref == 'refs/heads/codex/works-operational-guides-20261123' || github.ref == 'refs/heads/codex/works-customer-migration-20261123' || github.ref == 'refs/heads/codex/works-installer-access-20261123' || github.ref == 'refs/heads/codex/works-invoice-code-mapping-20261123' || github.ref == 'refs/heads/codex/works-client-readiness-20261123' || github.ref == 'refs/heads/codex/works-legacy-history-20261123' || github.ref == 'refs/heads/codex/works-sms-consent-20261123' || github.ref == 'refs/heads/codex/works-history-sms-20261123' || github.ref == 'refs/heads/codex/works-purchasing-readiness-20261123' || github.ref == 'refs/heads/codex/works-final-readiness-20261123' || github.ref == 'refs/heads/codex/works-receipt-bill-coverage-20261123' || github.ref == 'refs/heads/codex/receipt-hotfix-20261211' || github.ref == 'refs/heads/codex/qbo-customer-identity-20261211' || github.ref == 'refs/heads/codex/financial-privacy-only-20261215' || github.ref == 'refs/heads/codex/estimator-fallback-only-20261216' || github.ref == 'refs/heads/codex/supplier-invoice-scan-only-20261216'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:17
+        # Docker's official mirror at the digest verified by the preceding release.
+        image: public.ecr.aws/docker/library/postgres@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: catalyst_ci
           POSTGRES_PASSWORD: synthetic-ci-database-password
@@ -34,6 +35,7 @@ jobs:
       # All credentials in this job are disposable fixtures. No repository secrets,
       # production connection, integration tokens, or deployment permissions are used.
       TEST_DATABASE_URL: postgres://catalyst_ci:synthetic-ci-database-password@127.0.0.1:5432/catalyst_test
+      CI_NODE_IMAGE: public.ecr.aws/docker/library/node@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
       BACKGROUND_WORKERS_ENABLED: 'false'
       DEMO_MODE: 'true'
       DEMO_ACCESS_ENABLED: 'false'
@@ -85,17 +87,22 @@ jobs:
         run: node --test artifacts/catalyst-platform/test/platform-postgres.test.mjs
       - name: Make PostgreSQL 17 backup clients available
         shell: bash
+        env:
+          PG_SERVICE_ID: ${{ job.services.postgres.id }}
         run: |
+          CI_POSTGRES_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$PG_SERVICE_ID")"
+          [[ "$CI_POSTGRES_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
           mkdir -p "$RUNNER_TEMP/pg17-bin"
           for tool in pg_dump pg_restore; do
-            cat > "$RUNNER_TEMP/pg17-bin/$tool" <<'WRAPPER'
-          #!/usr/bin/env bash
-          set -euo pipefail
+            {
+              printf '#!/usr/bin/env bash\nset -euo pipefail\npostgres_image=%s\n' "$CI_POSTGRES_IMAGE_ID"
+              cat <<'WRAPPER'
           tool="$(basename "$0")"
-          exec docker run --rm --network host --user "$(id -u):$(id -g)" \
+          exec docker run --rm --pull=never --network host --user "$(id -u):$(id -g)" \
             -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGSSLMODE \
-            -v /tmp:/tmp postgres:17 "$tool" "$@"
+            -v /tmp:/tmp "$postgres_image" "$tool" "$@"
           WRAPPER
+            } > "$RUNNER_TEMP/pg17-bin/$tool"
             chmod +x "$RUNNER_TEMP/pg17-bin/$tool"
           done
           printf 'PG_BIN=%s/pg17-bin\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -105,7 +112,9 @@ jobs:
           TMPDIR: /tmp
         run: pnpm --filter @workspace/db test:release
       - name: Build the release container
-        run: docker build --tag catalyst-works-ci:release .
+        run: |
+          docker buildx build --load --build-context "node:24-bookworm-slim=docker-image://${CI_NODE_IMAGE}" \
+            --tag catalyst-works-ci:release .
       - name: Verify the release container against the empty synthetic database
         env:
           DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
@@ -136,7 +145,9 @@ jobs:
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Recovery source archive SHA-256: \`${result.sha256}\`\n\nVerified UI: \`${result.pinnedUiCommit}\`\n\nSchema: \`${result.schemaVersion}\`\n\n`);
           NODE
       - name: Build the compatible recovery container
-        run: docker build --tag catalyst-works-ci:recovery "$RECOVERY_SOURCE"
+        run: |
+          docker buildx build --load --build-context "node:24-bookworm-slim=docker-image://${CI_NODE_IMAGE}" \
+            --tag catalyst-works-ci:recovery "$RECOVERY_SOURCE"
       - name: Verify recovery authentication, reads, and enforced write protection
         env:
           DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
