@@ -91,18 +91,18 @@ jobs:
           PG_SERVICE_ID: ${{ job.services.postgres.id }}
         run: |
           CI_POSTGRES_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$PG_SERVICE_ID")"
-          export CI_POSTGRES_IMAGE_ID
-          printf 'CI_POSTGRES_IMAGE_ID=%s\n' "$CI_POSTGRES_IMAGE_ID" >> "$GITHUB_ENV"
+          [[ "$CI_POSTGRES_IMAGE_ID" =~ ^sha256:[a-f0-9]{64}$ ]]
           mkdir -p "$RUNNER_TEMP/pg17-bin"
           for tool in pg_dump pg_restore; do
-            cat > "$RUNNER_TEMP/pg17-bin/$tool" <<'WRAPPER'
-          #!/usr/bin/env bash
-          set -euo pipefail
+            {
+              printf '#!/usr/bin/env bash\nset -euo pipefail\npostgres_image=%s\n' "$CI_POSTGRES_IMAGE_ID"
+              cat <<'WRAPPER'
           tool="$(basename "$0")"
           exec docker run --rm --pull=never --network host --user "$(id -u):$(id -g)" \
             -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGSSLMODE \
-            -v /tmp:/tmp "$CI_POSTGRES_IMAGE_ID" "$tool" "$@"
+            -v /tmp:/tmp "$postgres_image" "$tool" "$@"
           WRAPPER
+            } > "$RUNNER_TEMP/pg17-bin/$tool"
             chmod +x "$RUNNER_TEMP/pg17-bin/$tool"
           done
           printf 'PG_BIN=%s/pg17-bin\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
