@@ -33,8 +33,8 @@ export function installationBookingHref({ id, startAt }: Pick<Booking, "id" | "s
   return `/calendar?${query}`;
 }
 
-export function operation<T>(path: string, method = "GET", data?: unknown): Promise<T> {
-  return customFetch<T>(`/api${path}`, { method, responseType: "json", ...(data === undefined ? {} : { body: JSON.stringify(data), headers: { "Content-Type": "application/json" } }) });
+export function operation<T>(path: string, method = "GET", data?: unknown, signal?: AbortSignal): Promise<T> {
+  return customFetch<T>(`/api${path}`, { method, responseType: "json", ...(signal ? { signal } : {}), ...(data === undefined ? {} : { body: JSON.stringify(data), headers: { "Content-Type": "application/json" } }) });
 }
 export function useOperation<T>(path: string, roles?: string[]) {
   const { user } = useAuth();

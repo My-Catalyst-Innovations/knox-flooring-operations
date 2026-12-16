@@ -1,8 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PhysicalPieces from "./physical-pieces";
+import { BarcodeFormat } from "@zxing/library";
 
-const mocks = vi.hoisted(() => ({ operation: vi.fn(), refresh: vi.fn(), issued: false, bound: true, role: "owner" }));
+const mocks = vi.hoisted(() => ({ operation: vi.fn(), refresh: vi.fn(), decode: vi.fn(), issued: false, bound: true, role: "owner" }));
+vi.mock("@zxing/browser", () => ({ BrowserMultiFormatReader: class { decodeFromConstraints = mocks.decode; } }));
 const piece = {
   id: "piece-1", label: "CARPET-CUT-1", sku: "CARPET-1", productId: "product-1", productName: "Carpet",
   parentLabel: "ROLL-1", warehouseId: "warehouse-1", binId: "bin-1", widthInches: 120,
@@ -35,7 +37,7 @@ vi.mock("@/lib/operations", async (original) => ({
         : path === "/inventory/bins"
           ? [{ id: "bin-1", warehouseId: "warehouse-1", code: "A-1" }, { id: "bin-2", warehouseId: "warehouse-2", code: "B-1" }]
           : stockData;
-    return { data, isLoading: false, isError: false };
+    return { data, allowed: ["owner", "operations"].includes(mocks.role), isLoading: false, isError: false };
   },
 }));
 
@@ -45,6 +47,8 @@ beforeEach(() => {
   mocks.bound = true; mocks.role = "owner";
   mocks.operation.mockReset().mockResolvedValue({});
   mocks.refresh.mockReset().mockResolvedValue(undefined);
+  mocks.decode.mockReset().mockResolvedValue({ stop: vi.fn() });
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
 });
 afterEach(cleanup);
 
@@ -138,4 +142,77 @@ describe("labeled stock jobs", () => {
       open.mockRestore();
     }
   });
+});
+
+
+async function readPieceOnCamera(code: string, format = BarcodeFormat.CODE_128) {
+  fireEvent.click(screen.getByRole("button", { name: "Scan with camera" }));
+  await waitFor(() => expect(mocks.decode).toHaveBeenCalled());
+  act(() => { for (let i = 0; i < 3; i++) mocks.decode.mock.calls.at(-1)![2]({ getText: () => code, getBarcodeFormat: () => format }, undefined, { stop: vi.fn() }); });
+}
+
+it.each([
+  ['9286081668433', BarcodeFormat.EAN_13],
+  ['P"!"B:$Q-UAT-20261126-CUT !1', BarcodeFormat.CODE_128],
+  ['BIN:shelf-7', BarcodeFormat.CODE_128],
+])("does not replace the piece search or close the camera for the wrong reading %s", async (code, format) => {
+  render(<PhysicalPieces />);
+  await readPieceOnCamera(code, format);
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.getByRole("dialog", { name: "Scan a piece label" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Open piece" })).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Search or scan a piece label")).toHaveValue("");
+  expect(mocks.operation).not.toHaveBeenCalled();
+});
+
+it("verifies one exact unfiltered piece and preserves the search until the user opens its match", async () => {
+  window.history.replaceState({}, "", "/inventory/physical-pieces?warehouseId=warehouse-2&status=issued&productId=other");
+  mocks.operation.mockResolvedValue({ pieces: [piece], hasMore: false });
+  render(<PhysicalPieces />);
+  await readPieceOnCamera("PIECE:CARPET-CUT-1");
+  expect(await screen.findByText("Ready to use: CARPET-CUT-1")).toBeVisible();
+  expect(screen.getByText("Carpet · 25 sq ft · Main warehouse")).toBeVisible();
+  expect(mocks.operation).toHaveBeenCalledExactlyOnceWith(
+    "/inventory/physical-pieces?q=PIECE%3ACARPET-CUT-1&status=all", "GET", undefined, expect.any(AbortSignal),
+  );
+  expect(new URLSearchParams(window.location.search).get("warehouseId")).toBe("warehouse-2");
+  fireEvent.click(screen.getByRole("button", { name: "Open piece" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Search or scan a piece label")).toHaveValue("PIECE:CARPET-CUT-1");
+  const query = new URLSearchParams(window.location.search);
+  expect(query.get("q")).toBe("PIECE:CARPET-CUT-1");
+  for (const key of ["warehouseId", "status", "productId"]) expect(query.has(key)).toBe(false);
+  expect(screen.getByText(/scanning did not change stock/)).toBeVisible();
+  expect(mocks.operation.mock.calls.every(([, method]) => method === "GET")).toBe(true);
+});
+
+it.each([
+  { pieces: [], hasMore: false },
+  { pieces: [piece, { ...piece, id: "duplicate" }], hasMore: false },
+  { pieces: [piece], hasMore: true },
+  { pieces: [{ ...piece, label: "DIFFERENT-PIECE" }], hasMore: false },
+])("keeps unmatched, ambiguous or incomplete camera results out of search", async (result) => {
+  mocks.operation.mockResolvedValue(result);
+  render(<PhysicalPieces />);
+  await readPieceOnCamera("PIECE:CARPET-CUT-1");
+  expect(await screen.findByRole("alert")).toHaveTextContent("No single labeled piece matches");
+  expect(screen.getByLabelText("Search or scan a piece label")).toHaveValue("");
+  expect(screen.getByRole("dialog", { name: "Scan a piece label" })).toBeVisible();
+  expect(mocks.operation.mock.calls.every(([, method]) => method === "GET")).toBe(true);
+});
+
+it("does not expose a match when the authorized inventory lookup fails", async () => {
+  mocks.operation.mockRejectedValue(new Error("Forbidden private details"));
+  render(<PhysicalPieces />);
+  await readPieceOnCamera("PIECE:CARPET-CUT-1");
+  expect(await screen.findByRole("alert")).toHaveTextContent("could not be checked");
+  expect(screen.queryByText("Forbidden private details")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Open piece" })).not.toBeInTheDocument();
+});
+
+it("does not offer piece camera lookup outside the inventory role", () => {
+  mocks.role = "sales";
+  render(<PhysicalPieces />);
+  expect(screen.getByRole("button", { name: "Scan with camera" })).toBeDisabled();
+  expect(mocks.operation).not.toHaveBeenCalled();
 });
