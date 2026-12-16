@@ -1,15 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BinStock, PurchaseOrder, PurchaseReceipt, WarehouseBin } from "@/lib/purchasing";
 import type { Product } from "@/lib/types";
 import PurchaseOrders from "./purchase-orders";
 import WarehouseBins from "./warehouse-bins";
 
-const { customFetch } = vi.hoisted(() => ({ customFetch: vi.fn() }));
+const { customFetch, decode, stop, store } = vi.hoisted(() => ({
+  customFetch: vi.fn(), decode: vi.fn(), stop: vi.fn(),
+  store: { jobs: [] as Array<{ id: string; jobNumber: string; customerName: string; status: string }> },
+}));
 vi.mock("@workspace/api-client-react", () => ({ customFetch }));
+vi.mock("@zxing/browser", () => ({ BrowserMultiFormatReader: class {
+  decodeFromConstraints = decode;
+} }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { id: "staff", role: "operations" } }) }));
-vi.mock("@/hooks/use-store", () => ({ useStore: () => ({ products: [product], queryState: { products: {} } }) }));
+vi.mock("@/hooks/use-store", () => ({ useStore: () => ({ jobs: store.jobs, products: [product], queryState: { products: {} } }) }));
 
 const product: Product = {
   id: "oak", name: "Sample Oak", sku: "KF-0008", category: "Hardwood", supplier: "Example Supply", color: "", unit: "box",
@@ -22,6 +28,7 @@ const bins = [
   { id: "b1", warehouseId: "south", code: "B-01" },
 ];
 const purchasePath = "/api/inventory/purchase-orders";
+const originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
 const change = (name: string | RegExp, value: string, scope: Pick<typeof screen, "getByLabelText"> = screen) => fireEvent.change(scope.getByLabelText(name), { target: { value } });
 
 function mount(element: React.ReactNode, path: string) {
@@ -33,6 +40,9 @@ function mount(element: React.ReactNode, path: string) {
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  store.jobs = [];
+  if (originalMediaDevices) Object.defineProperty(navigator, "mediaDevices", originalMediaDevices);
+  else Reflect.deleteProperty(navigator, "mediaDevices");
   window.history.replaceState({}, "", "/");
 });
 
@@ -185,6 +195,112 @@ it("records an entirely damaged delivery and shows why the order remains open", 
   expect(JSON.parse(submit?.[1].body).lines).toEqual([
     { lineId: "line-2", quantity: 0, binId: null, damagedQuantity: 5, damageNote: "Cartons crushed" },
   ]);
+});
+
+function mockScannedOrder() {
+  const order: PurchaseOrder = {
+    id: "po-scan", orderNumber: "PO-1003", supplier: "Example Supply", warehouseId: "north", notes: null,
+    status: "Ordered", revision: 3, createdAt: "2026-11-20", updatedAt: "2026-11-20",
+    lines: [
+      { id: "line-vinyl", productId: "vinyl", productName: "Sample Vinyl", sku: "KF-0009", unit: "box", quantity: 12, receivedQuantity: 0, unitCost: "14" },
+      { id: "line-oak", productId: product.id, productName: product.name, sku: product.sku, unit: product.unit, quantity: 10, receivedQuantity: 2, unitCost: "20" },
+    ],
+  };
+  const receive = vi.fn();
+  const match = vi.fn();
+  customFetch.mockImplementation(async (path: string, init: { method: string; body?: string }) => {
+    if (path === "/api/inventory/warehouses") return warehouses;
+    if (path === "/api/inventory/bins") return bins;
+    if (path === purchasePath) return [order];
+    if (path === `${purchasePath}/${order.id}/receipts`) return [];
+    if (path === `${purchasePath}/${order.id}/receive/scan`) return match(JSON.parse(init.body!), init);
+    if (path === `${purchasePath}/${order.id}/receive`) return receive(JSON.parse(init.body!));
+    throw new Error(`Unexpected request ${init.method} ${path}`);
+  });
+  return { order, match, receive };
+}
+
+async function scanReceiptBarcode(order: PurchaseOrder, code: string) {
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
+  decode.mockResolvedValue({ stop });
+  mount(<PurchaseOrders />, `/inventory/purchase-orders?order=${order.id}`);
+  const receive = await screen.findByRole("button", { name: "Receive shipment" });
+  await waitFor(() => expect(receive).toBeEnabled());
+  fireEvent.click(receive);
+  fireEvent.click(screen.getByRole("button", { name: "Scan product barcode" }));
+  await waitFor(() => expect(decode).toHaveBeenCalled());
+  const read = decode.mock.calls.at(-1)![2];
+  act(() => {
+    for (let count = 0; count < 3; count++) read({ getText: () => code }, undefined, { stop });
+  });
+  return within(await screen.findByRole("dialog", { name: "Scan a product on this order" }));
+}
+
+it("confirms the scanned order line without filling a quantity and retries its exact selected assignments", async () => {
+  const { order, match, receive } = mockScannedOrder();
+  store.jobs = [
+    { id: "reserve-job", jobNumber: "JOB-1", customerName: "Reserve Site", status: "Scheduled" },
+    { id: "issue-job", jobNumber: "JOB-2", customerName: "Issue Site", status: "In Progress" },
+    { id: "closed-job", jobNumber: "JOB-3", customerName: "Closed Site", status: "Completed" },
+  ];
+  match.mockResolvedValue({ lineId: "line-oak", productId: product.id, productName: product.name, sku: product.sku, unit: "box", remainingQuantity: 8 });
+  receive.mockRejectedValueOnce(new Error("Connection interrupted. Try again.")).mockResolvedValueOnce({ order, receipt: { id: "scan-receipt", lines: [] } });
+  const scanner = await scanReceiptBarcode(order, "0001234567890");
+  expect(await scanner.findByText("Ready to use: Sample Oak")).toBeVisible();
+  expect(scanner.getByText(/KF-0008 · 8 box remaining/)).toBeVisible();
+  expect(match).toHaveBeenCalledExactlyOnceWith({ code: "0001234567890" }, expect.objectContaining({ method: "POST", signal: expect.any(AbortSignal) }));
+  expect(receive).not.toHaveBeenCalled();
+  fireEvent.click(scanner.getByRole("button", { name: "Use matched line" }));
+
+  const dialog = within(await screen.findByRole("dialog", { name: "Receive PO-1003" }));
+  const oak = within(dialog.getByRole("group", { name: "Sample Oak · KF-0008" }));
+  const quantity = oak.getByLabelText("Received quantity 1");
+  expect(oak.getByText(/Barcode matched Sample Oak/)).toBeVisible();
+  await waitFor(() => expect(quantity).toHaveFocus());
+  expect(quantity).toHaveValue(null);
+  expect(dialog.getByRole("button", { name: "Record receipt" })).toBeDisabled();
+  expect(receive).not.toHaveBeenCalled();
+
+  change("Received quantity 1", "2", oak);
+  change("Destination bin 1", "a1", oak);
+  change("Receive into 1", "reserve", oak);
+  expect(oak.queryByRole("option", { name: /Closed Site/ })).not.toBeInTheDocument();
+  fireEvent.click(dialog.getByRole("button", { name: "Record receipt" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("Choose an active job");
+  expect(receive).not.toHaveBeenCalled();
+  change("Destination job 1", "reserve-job", oak);
+  fireEvent.click(oak.getByRole("button", { name: "Split quantity" }));
+  change("Received quantity 2", "1", oak);
+  change("Destination bin 2", "a1", oak);
+  change("Receive into 2", "issue", oak);
+  change("Destination job 2", "issue-job", oak);
+  change("Actual unit cost 2", "21.125001", oak);
+  expect(oak.getByText(/will also issue this quantity/)).toBeVisible();
+  fireEvent.click(dialog.getByRole("button", { name: "Record receipt" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("Connection interrupted");
+  fireEvent.click(dialog.getByRole("button", { name: "Record receipt" }));
+  expect(await screen.findByText("Receipt recorded for PO-1003.")).toBeVisible();
+
+  const [first, second] = receive.mock.calls.map(([body]) => body);
+  expect(second).toEqual(first);
+  expect(first).toEqual({ revision: 3, reference: "", idempotencyKey: expect.any(String), lines: [
+    { lineId: "line-oak", quantity: 2, binId: "a1", destination: { kind: "reserve", jobId: "reserve-job" }, labelCode: "0001234567890" },
+    { lineId: "line-oak", quantity: 1, binId: "a1", unitCost: "21.125001", destination: { kind: "issue", jobId: "issue-job" }, labelCode: "0001234567890" },
+  ] });
+});
+
+it("leaves receiving manual and unchanged when a barcode has no matching order line", async () => {
+  const { order, match, receive } = mockScannedOrder();
+  match.mockRejectedValue(new Error("No matching purchase order line"));
+  const scanner = await scanReceiptBarcode(order, "OTHER-PO-BARCODE");
+  expect(await scanner.findByRole("alert")).toHaveTextContent(/could not be matched.*manually/);
+  expect(scanner.queryByRole("button", { name: "Use matched line" })).not.toBeInTheDocument();
+  expect(receive).not.toHaveBeenCalled();
+  fireEvent.click(scanner.getByRole("button", { name: "Cancel scan" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Receive PO-1003" }));
+  expect(dialog.queryByText(/Barcode matched/)).not.toBeInTheDocument();
+  expect(dialog.getAllByLabelText("Received quantity 1").map(input => (input as HTMLInputElement).value)).toEqual(["", ""]);
+  expect(dialog.getByRole("button", { name: "Record receipt" })).toBeDisabled();
 });
 
 it("opens a bin by warehouse, creates a new bin, and transfers on-hand stock into it", async () => {

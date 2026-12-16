@@ -1,4 +1,5 @@
-import { pgTable, text, real, doublePrecision, boolean, integer } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { pgTable, text, real, doublePrecision, boolean, integer, check, uniqueIndex } from "drizzle-orm/pg-core";
 
 export const productsTable = pgTable("products", {
   id: text("id").primaryKey(),
@@ -11,6 +12,7 @@ export const productsTable = pgTable("products", {
   name: text("name").notNull(),
   category: text("category").notNull(),
   sku: text("sku").notNull().default(""),
+  barcode: text("barcode"),
   supplier: text("supplier").notNull().default(""),
   color: text("color").notNull().default(""),
   unit: text("unit").notNull(),
@@ -23,7 +25,10 @@ export const productsTable = pgTable("products", {
   imageUrl: text("image_url"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
-});
+}, (table) => [
+  uniqueIndex("products_barcode_unique").on(sql`lower(${table.barcode})`).where(sql`${table.barcode} IS NOT NULL`),
+  check("products_barcode_valid", sql`${table.barcode} = btrim(${table.barcode}) AND length(${table.barcode}) BETWEEN 1 AND 512`),
+]);
 
 export type ProductRow = typeof productsTable.$inferSelect;
 export type ProductInsert = typeof productsTable.$inferInsert;

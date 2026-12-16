@@ -3,6 +3,7 @@ import { CreateProductBody } from "@workspace/api-zod";
 import {
   catalogImportHeaders,
   catalogImportMaxRows,
+  productBarcodeError,
   readCsv,
   type CatalogImportPreview,
   type CatalogImportRow,
@@ -19,6 +20,7 @@ interface OpeningBalance {
 interface ImportProduct {
   details: {
     sku: string;
+    barcode: string | null;
     name: string;
     category: string;
     unit: string;
@@ -37,16 +39,19 @@ function decimal(value: string) {
 
 export function planCatalogImport(
   csv: string,
-  existingProducts: readonly { sku: string; id: string }[],
+  existingProducts: readonly { sku: string; id: string; barcode?: string | null }[],
   warehouses: readonly { name: string; id: string }[],
 ): { preview: CatalogImportPreview; products: ImportProduct[] } {
   const productsBySku = new Map<string, ImportProduct>();
-  const recordedSkus = new Map<string, string[]>();
+  const recordedSkus = new Map<string, (typeof existingProducts)[number][]>();
+  const recordedBarcodes = new Set<string>();
+  const pendingBarcodes = new Map<string, string>();
   for (const product of existingProducts) {
     const key = catalogKey(product.sku);
     const existing = recordedSkus.get(key) ?? [];
-    existing.push(product.id);
+    existing.push(product);
     recordedSkus.set(key, existing);
+    if (product.barcode) recordedBarcodes.add(catalogKey(product.barcode));
   }
   const warehouseIds = new Map(
     warehouses.map(({ name, id }) => [catalogKey(name), id]),
@@ -96,6 +101,8 @@ export function planCatalogImport(
     const get = (name: string) => fields[columns.get(name) ?? -1] ?? "";
     const internalSku = get("internal_sku");
     const sourceItemId = get("source_item_id");
+    const barcode = get("barcode");
+    const barcodeKey = catalogKey(barcode);
     const sku =
       internalSku ||
       (sourceItemId.length > 0 && sourceItemId.length <= 200
@@ -110,6 +117,7 @@ export function planCatalogImport(
     const row: CatalogImportRow = {
       line,
       sku,
+      ...(barcode ? { barcode } : {}),
       name,
       warehouse,
       onHand,
@@ -129,6 +137,11 @@ export function planCatalogImport(
       );
       continue;
     }
+    const barcodeError = productBarcodeError(barcode);
+    if (barcodeError) {
+      reject(barcodeError);
+      continue;
+    }
     if (existing && existing.length > 1) {
       reject(
         "Multiple catalog records share this internal SKU. Resolve the duplicate in Inventory.",
@@ -136,9 +149,18 @@ export function planCatalogImport(
       continue;
     }
     if (existing) {
-      matchedSkus.set(key, existing[0]);
+      if (barcodeKey && barcodeKey !== catalogKey(existing[0].barcode ?? "")) {
+        reject("Update the barcode on the existing product or leave the CSV barcode blank.");
+        continue;
+      }
+      matchedSkus.set(key, existing[0].id);
       row.status = "existing";
       row.message = "Existing product and stock will be kept as saved.";
+      continue;
+    }
+    if (barcodeKey && (recordedBarcodes.has(barcodeKey) ||
+      (pendingBarcodes.has(barcodeKey) && pendingBarcodes.get(barcodeKey) !== key))) {
+      reject("This barcode is already assigned to another product.");
       continue;
     }
     const coverage = get("coverage_per_unit")
@@ -187,6 +209,7 @@ export function planCatalogImport(
     }
     const details = {
       sku,
+      barcode: barcode || null,
       name,
       unit: product.data.unit,
       category: product.data.category,
@@ -212,6 +235,7 @@ export function planCatalogImport(
     const entry = prior ?? { details, balances: [] };
     if (warehouseId) entry.balances.push({ warehouseId, quantity: onHand });
     productsBySku.set(key, entry);
+    if (barcodeKey) pendingBarcodes.set(barcodeKey, key);
     if (!internalSku)
       row.message = "Internal SKU assigned from the source item ID.";
   }

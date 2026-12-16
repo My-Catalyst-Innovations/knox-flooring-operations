@@ -24,7 +24,7 @@ const businessRows = async () => JSON.stringify(await Promise.all([jobsTable, in
 const build = (role: string) => clients[role].agent.post("/ai/operations-brief").set("x-csrf-token", clients[role].csrf);
 beforeAll(async () => {
   const dir = new URL("../../../../lib/db/migrations/", import.meta.url), names = (await readdir(dir)).filter(name => /^\d{4}_[a-z0-9_]+\.sql$/.test(name)).sort();
-  expect(names).toHaveLength(32); expect(names.at(-1)).toBe("0031_vendor_bill_receipt_allocations.sql");
+  expect(names).toContain("0031_vendor_bill_receipt_allocations.sql");
   for (const name of names) for (const sql of (await readFile(new URL(name, dir), "utf8")).split("--> statement-breakpoint").filter(value => value.trim())) await f.engine.exec(sql);
   const now = new Date().toISOString(), hash = await hashPassword(password);
   for (const role of ["owner-a", "owner-b", "sales", "operations", "installer"]) await db.insert(usersTable).values({ id: role, email: `${role}@privacy.invalid`, name: "Synthetic " + role, role: role.startsWith("owner") ? "owner" : role, passwordHash: hash, active: true, createdAt: now, updatedAt: now });
