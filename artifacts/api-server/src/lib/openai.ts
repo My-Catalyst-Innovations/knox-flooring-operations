@@ -12,10 +12,22 @@ type StructuredResponseOptions = {
   maxOutputTokens?: number;
 };
 
-type OpenAIUsage = {
+export type OpenAIUsage = {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
+};
+
+export class InvalidStructuredResponseError extends Error {
+  constructor(readonly usage: OpenAIUsage, readonly model: string) {
+    super("OpenAI returned unusable advice. Review the rule-based guidance or try again.");
+    this.name = "InvalidStructuredResponseError";
+  }
+}
+
+const tokenCount = (value: unknown) => {
+  const count = Number(value ?? 0);
+  return Number.isSafeInteger(count) && count >= 0 ? count : 0;
 };
 
 export const hasOpenAI = () => Boolean(workspaceEnvironment().OPENAI_API_KEY);
@@ -77,17 +89,21 @@ export async function createStructuredResponse<T>(options: StructuredResponseOpt
     }),
   });
   const payload: any = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const detail = payload?.error?.message ? `: ${payload.error.message}` : "";
-    throw new Error(`OpenAI returned ${response.status}${detail}`);
-  }
-  return {
-    value: JSON.parse(outputText(payload)) as T,
-    model: String(payload.model ?? model),
-    usage: {
-      inputTokens: Number(payload.usage?.input_tokens ?? 0),
-      outputTokens: Number(payload.usage?.output_tokens ?? 0),
-      cachedInputTokens: Number(payload.usage?.input_tokens_details?.cached_tokens ?? 0),
-    },
+  if (!response.ok) throw new Error(`OpenAI returned ${response.status}`);
+  const responseModel = typeof payload?.model === "string" && payload.model.trim() ? payload.model : model;
+  const usage: OpenAIUsage = {
+    inputTokens: tokenCount(payload?.usage?.input_tokens),
+    outputTokens: tokenCount(payload?.usage?.output_tokens),
+    cachedInputTokens: tokenCount(payload?.usage?.input_tokens_details?.cached_tokens),
   };
+  try {
+    if (payload?.status && payload.status !== "completed") throw new Error("Incomplete response");
+    // Consumers validate and ground this parsed value in their own routes
+    // before they can mark advice Live or audit success.
+    const value = JSON.parse(outputText(payload)) as T;
+    return { value, model: responseModel, usage };
+  } catch {
+    // Retain billed usage while keeping rejected content/diagnostics private.
+    throw new InvalidStructuredResponseError(usage, responseModel);
+  }
 }
