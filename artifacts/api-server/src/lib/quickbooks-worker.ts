@@ -384,18 +384,64 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
   } else throw new Error(`Unsupported export entity: ${job.entityType}`);
 }
 
-export async function processQuickBooksQueue() {
+export async function processQuickBooksQueue(reviewedInvoiceQueueId?: string) {
   if ((await getConnection())?.status !== "connected") return;
+  const queue = quickbooksSyncJobsTable;
   const now = new Date().toISOString();
-  // A killed worker may have submitted remotely but not saved its mapping. Keep
-  // its immutable attempt and require reconciliation before any further write.
-  await db.update(quickbooksSyncJobsTable).set({ status: "failed", lastError: "An earlier export was interrupted. Retry to reconcile its original QuickBooks record; an unconfirmed create will not be resubmitted.", updatedAt: now })
-    .where(and(inArray(quickbooksSyncJobsTable.entityType, ["customer", "estimate"]), eq(quickbooksSyncJobsTable.status, "processing"), lte(quickbooksSyncJobsTable.startedAt, new Date(Date.now() - 120_000).toISOString())));
-  const rows = await db.select().from(quickbooksSyncJobsTable).where(and(inArray(quickbooksSyncJobsTable.status, ["approved", "retry"]), lte(quickbooksSyncJobsTable.nextAttemptAt, now))).orderBy(asc(quickbooksSyncJobsTable.createdAt)).limit(10);
+  const isGlobalRun = reviewedInvoiceQueueId === undefined;
+  if (isGlobalRun) {
+    // An interrupted create may already exist at the provider. Hold it for reconciliation.
+    await db.update(queue).set({
+      status: "failed",
+      lastError: "An earlier export was interrupted. Retry to reconcile its original QuickBooks record; an unconfirmed create will not be resubmitted.",
+      updatedAt: now,
+    }).where(and(
+      inArray(queue.entityType, ["customer", "estimate"]),
+      eq(queue.status, "processing"),
+      lte(queue.startedAt, new Date(Date.now() - 120_000).toISOString()),
+    ));
+  }
+  const eligible = and(
+    inArray(queue.status, ["approved", "retry"]),
+    lte(queue.nextAttemptAt, now),
+    isGlobalRun ? undefined : and(
+      eq(queue.id, reviewedInvoiceQueueId),
+      eq(queue.entityType, "invoice"),
+      sql`${queue.payload} ? ${reviewedInvoiceRecord}`,
+    ),
+  );
+  const rows = await db.select().from(queue).where(eligible).orderBy(asc(queue.createdAt)).limit(isGlobalRun ? 10 : 1);
   for (const row of rows) {
-    const started = await db.update(quickbooksSyncJobsTable).set({ status: "processing", startedAt: now, attempts: row.attempts + 1, updatedAt: now }).where(and(eq(quickbooksSyncJobsTable.id, row.id), inArray(quickbooksSyncJobsTable.status, ["approved", "retry"]))).returning(); if (!started.length) continue;
-    try { await exportJob(row); const done = new Date().toISOString(); await db.update(quickbooksSyncJobsTable).set({ status: "completed", completedAt: done, lastError: null, updatedAt: done }).where(eq(quickbooksSyncJobsTable.id, row.id)); await audit("quickbooks.sync_completed", { entityType: row.entityType, entityId: row.localId }); }
-    catch (error) { const message = error instanceof Error ? error.message : String(error); const retryable = error instanceof GenericExportReviewRequired ? false : error instanceof QuickBooksRequestError ? error.status === 429 || error.status >= 500 : /429|timeout|temporar|network|fetch/i.test(message); const status = error instanceof GenericExportReviewRequired && error.approvalRequired ? "pending_approval" : retryable && row.attempts < 5 ? "retry" : "failed"; const delay = Math.min(60, 2 ** (row.attempts + 1)) * 60_000; await db.update(quickbooksSyncJobsTable).set({ status, lastError: message, nextAttemptAt: new Date(Date.now() + delay).toISOString(), updatedAt: new Date().toISOString() }).where(eq(quickbooksSyncJobsTable.id, row.id)); logger.error(safeDiagnostic("qbo_sync_failed", error), "QuickBooks sync failed"); }
+    const [started] = await db.update(queue).set({
+      status: "processing", startedAt: now, attempts: row.attempts + 1, updatedAt: now,
+    }).where(and(
+      eligible,
+      eq(queue.id, row.id),
+      eq(queue.status, row.status),
+      eq(queue.attempts, row.attempts),
+      eq(queue.updatedAt, row.updatedAt),
+    )).returning();
+    if (!started) continue;
+    try {
+      await exportJob(started);
+      const done = new Date().toISOString();
+      await db.update(queue).set({
+        status: "completed", completedAt: done, lastError: null, updatedAt: done,
+      }).where(eq(queue.id, started.id));
+      await audit("quickbooks.sync_completed", { entityType: started.entityType, entityId: started.localId });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const retryable = error instanceof GenericExportReviewRequired ? false
+        : error instanceof QuickBooksRequestError ? error.status === 429 || error.status >= 500
+          : /429|timeout|temporar|network|fetch/i.test(message);
+      const status = error instanceof GenericExportReviewRequired && error.approvalRequired ? "pending_approval"
+        : retryable && started.attempts <= 5 ? "retry" : "failed";
+      const delay = Math.min(60, 2 ** started.attempts) * 60_000;
+      await db.update(queue).set({
+        status, lastError: message, nextAttemptAt: new Date(Date.now() + delay).toISOString(), updatedAt: new Date().toISOString(),
+      }).where(eq(queue.id, started.id));
+      logger.error(safeDiagnostic("qbo_sync_failed", error), "QuickBooks sync failed");
+    }
   }
 }
 

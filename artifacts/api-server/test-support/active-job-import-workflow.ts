@@ -1212,7 +1212,6 @@ try {
       ],
     );
     for (const [entity, localId, remoteId] of [
-      ["customer", jobId, "100"],
       ["invoice-service", JSON.stringify(["sandbox", realm, "Labor"]), "200"],
     ])
       await pool.query(
@@ -1274,6 +1273,12 @@ try {
       return json({
         Customer: { Id: "100", Active: true, DisplayName: "Synthetic customer", CurrencyRef: { value: "USD" }, Taxable: true },
       });
+    }
+    if (url.pathname.endsWith("/customer/101")) {
+      return json({ Customer: { Id: "101", Active: false, DisplayName: "Inactive customer" } });
+    }
+    if (url.pathname.endsWith("/customer/102")) {
+      return json({ Customer: { Id: "102", Active: true, DisplayName: "Other synthetic customer" } });
     }
     if (url.pathname.endsWith("/item/200")) {
       return json({ Item: { Id: "200", Active: true, Type: "Service" } });
@@ -1365,6 +1370,32 @@ try {
   assert.equal(syntheticProviderReads, 0);
   assert.equal(simulatedInvoicePosts, 0);
 
+  const customerLinkPath = `/quickbooks/entity-mappings/customer/${jobId}`;
+  const manualCustomer = {
+    decision: "link", manualCustomerLink: true, connectionId, quickbooksId: "100",
+    expectedCustomerId: customerId, expectedCustomerName: job.customerName, expectedQuickBooksName: "Synthetic customer",
+  };
+  await call(sales, "PUT", customerLinkPath, manualCustomer, 403);
+  await call(owner, "PUT", customerLinkPath, { ...manualCustomer, quickbooksId: "invalid" }, 400);
+  await call(owner, "PUT", customerLinkPath, { ...manualCustomer, connectionId: randomUUID() }, 409);
+  await call(owner, "PUT", customerLinkPath, { ...manualCustomer, expectedCustomerId: randomUUID() }, 409);
+  await call(owner, "PUT", customerLinkPath, { ...manualCustomer, expectedCustomerName: "Wrong Works customer" }, 409);
+  assert.equal(syntheticProviderReads, 0);
+  await call(owner, "PUT", customerLinkPath, { ...manualCustomer, expectedQuickBooksName: "Changed customer" }, 409);
+  await call(owner, "PUT", customerLinkPath, { ...manualCustomer, quickbooksId: "101", expectedQuickBooksName: "Inactive customer" }, 409);
+  const linkedCustomer = await call(owner, "PUT", customerLinkPath, manualCustomer);
+  assert.equal(linkedCustomer.quickbooksId, "100");
+  assert.equal(linkedCustomer.realmId, realm);
+  assert.equal(linkedCustomer.environment, "sandbox");
+  assert.equal((await call(owner, "PUT", customerLinkPath, manualCustomer)).id, linkedCustomer.id);
+  await call(owner, "PUT", customerLinkPath, { ...manualCustomer, quickbooksId: "102", expectedQuickBooksName: "Other synthetic customer" }, 409);
+  const customerLinks = (await call(owner, "GET", "/quickbooks/mappings")).entities
+    .filter((row: { entityType: string; localId: string }) => row.entityType === "customer" && row.localId === jobId);
+  assert.deepEqual(customerLinks, [linkedCustomer]);
+  assert.deepEqual(await queueFor(connectedInvoice.id), queued);
+  assert.equal(simulatedInvoicePosts, 0);
+  checks.push("explicit active customer link verifies both identities and company; rejects stale, inactive, unauthorized and conflicting choices without exporting");
+
   const accountingChoice = { taxableLineIds: [] };
   const reviewPath = (id: string) => `/quickbooks/queue/${id}/accounting`;
   const previewAccounting = async (id: string) =>
@@ -1384,12 +1415,21 @@ try {
   assert.equal(preview.attempt.document.Line[0].SalesItemLineDetail.TaxCodeRef.value, "NON");
   assert.ok(!Object.hasOwn(preview.attempt.document, "TxnTaxDetail"));
   assert.equal(preview.evidence.migrationCutover.grossCents, 1000);
+  const unrelatedQueueId = randomUUID();
+  const unrelatedBefore = await context(0, async () => (await pool.query(
+    "INSERT INTO quickbooks_sync_jobs(id, idempotency_key, entity_type, local_id, action, status, next_attempt_at, created_at, updated_at) VALUES($1,$2,'item',$3,'create','approved','2026-01-01','2026-01-01','2026-01-01') RETURNING *",
+    [unrelatedQueueId, `unrelated:${unrelatedQueueId}`, randomUUID()],
+  )).rows[0]);
   const approved = await approveAccounting(queued.id, preview.fingerprint);
   assert.equal(approved.id, queued.id);
   assert.deepEqual(approved.payload.quickBooksAccountingReview, {
     request: accountingChoice, fingerprint: preview.fingerprint,
   });
   await waitQueue(queued.id, "completed");
+  const unrelatedAfter = await context(0, async () => (await pool.query(
+    "SELECT * FROM quickbooks_sync_jobs WHERE id=$1", [unrelatedQueueId],
+  )).rows[0]);
+  assert.deepEqual(unrelatedAfter, unrelatedBefore);
   assert.equal(simulatedInvoicePosts, 1);
   assert.equal(remoteInvoices[0].TotalAmt, 10);
   assert.equal(remoteInvoices[0].Balance, 10);
@@ -1405,7 +1445,7 @@ try {
     quickbooks_id: remoteInvoices[0].Id, realm_id: realm, environment: "sandbox", status: "linked", sync_token: "0",
   }]);
   checks.push(
-    "actual owner review freezes company/cutover/zero-tax terms; generic approval is refused and actual worker verifies one exact unpaid invoice under its durable submission claim",
+    "actual owner review freezes company/cutover/zero-tax terms; exact worker verifies one unpaid invoice under its durable claim and leaves an older due item untouched",
   );
 
   const driftInvoice = await call(
