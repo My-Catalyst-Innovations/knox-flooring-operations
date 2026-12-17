@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from './captureSmsDraftBody';
 export * from './closeInventoryReservationBody';
 export * from './closeInventoryReservationBodyStatus';
 export * from './commissionBasis';

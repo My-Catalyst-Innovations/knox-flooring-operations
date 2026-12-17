@@ -1,7 +1,7 @@
 import { workspaceEnvironment, workspaceScopeKey } from "@workspace/db/workspace";
 import { createHash } from "node:crypto";
 import type { Request, RequestHandler } from "express";
-import type { TutorialNarrationResult, TutorialNarrationStatus } from "./tutorial-narration";
+import { narrationFailureMetadata, narrationFailureMessage, type TutorialNarrationResult, type TutorialNarrationStatus, type NarrationFailureMetadata } from "./tutorial-narration";
 
 export type CachedTrainingAudio = {
   scriptHash: string;
@@ -21,6 +21,7 @@ type AudioDependencies = {
   readCache: (hash: string) => Promise<CachedTrainingAudio | undefined>;
   writeCache: (audio: CachedTrainingAudio) => Promise<void>;
   auditGenerated: (req: Request, stepId: string, details: Record<string, unknown>) => Promise<void>;
+  auditFailed?: (req: Request, stepId: string, details: NarrationFailureMetadata) => Promise<void>;
   env?: () => NodeJS.ProcessEnv;
 };
 
@@ -112,7 +113,12 @@ export function createTrainingAudioHandler(dependencies: AudioDependencies): Req
             latencyMs: Date.now() - started, ...fallback,
           });
           return { ...generated, ...fallback };
-        })();
+        })().catch(async (error: unknown) => {
+          const details = narrationFailureMetadata(error);
+          try { await dependencies.auditFailed?.(req, stepId, details); }
+          catch { req.log?.warn({ stepId }, "Training narration failure audit unavailable"); }
+          throw error;
+        });
         inFlight.set(flightKey, pending);
         // Register both settlements without creating an unhandled rejected promise.
         void pending.then(() => inFlight.delete(flightKey), () => inFlight.delete(flightKey));
@@ -123,11 +129,10 @@ export function createTrainingAudioHandler(dependencies: AudioDependencies): Req
       res.setHeader("X-Narration-Voice", audio.voice);
       if (audio.fallbackReason) res.setHeader("X-Narration-Fallback-Reason", audio.fallbackReason);
       res.type(audio.contentType).send(audio.audio);
-    } catch {
-      // Provider failures can contain sensitive request details. Only fixed public
-      // metadata is logged here; the generator supplies safe fallback diagnostics.
-      req.log?.warn({ stepId }, "Training narration generation failed");
-      res.status(503).json({ error: "Voice narration is temporarily unavailable. Continue with the visible captions and try Replay shortly." });
+    } catch (error) {
+      const details = narrationFailureMetadata(error);
+      req.log?.warn({ stepId, ...details }, "Training narration generation failed");
+      res.status(503).json({ error: narrationFailureMessage(details.code), code: details.code });
     }
   };
 }

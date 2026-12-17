@@ -265,6 +265,24 @@ it("captures demo messages once, even with externally enabled delivery settings"
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("saves a portal text draft once without dispatch even when SMS delivery is live", async () => {
+  signalWire();
+  const message = {
+    to,
+    body: "Follow your project at https://works.fixture.invalid/p/fictional-job",
+    idempotencyKey: "portal-draft-fixture",
+  };
+  const endpoint = "/communications/sms/capture";
+  const first = await request(app).post(endpoint).send(message).expect(201);
+  const repeated = await request(app).post(endpoint).send(message).expect(200);
+  expect(first.body).toMatchObject({ status: "captured", body: message.body, toAddress: to });
+  expect(repeated.body).toEqual(first.body);
+  expect(state.capture).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: message.body, status: "captured", externalDelivery: false }),
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("submits one send per idempotency key and rejects a changed message using that key", async () => {
   fetch.mockResolvedValue(Response.json({ id: "mocked-message" }));
   const first = await request(app)

@@ -49,6 +49,7 @@ import { RoomsScopeEditor } from "@/components/jobs/RoomsScopeEditor";
 import { MaterialsNeeded } from "@/components/jobs/MaterialsNeeded";
 import { MeasurementsPanel } from "@/components/measurements/measurements-panel";
 import { JobActuals } from "@/components/jobs/JobActuals";
+import { JobScopeRevisions } from "@/components/jobs/JobScopeRevisions";
 import { JobMigrationCutover } from "@/components/jobs/JobMigrationCutover";
 import { JobUpdates } from "@/components/jobs/JobUpdates";
 import { JobInstallationAction } from "@/components/jobs/JobInstallationAction";
@@ -105,7 +106,7 @@ export default function JobDetail() {
 
   const linkedProposal =
     [...proposals]
-      .filter((p) => p.convertedJobId === job.id || p.jobId === job.id)
+      .filter((p) => (p.convertedJobId === job.id || p.jobId === job.id) && !(p.estimateSnapshot && (Object.hasOwn(p.estimateSnapshot,"scopeRevision") || ("controlledAdditionalScope" in p.estimateSnapshot && p.estimateSnapshot.controlledAdditionalScope===true))))
       .sort((a, b) => {
         const aConv = a.convertedJobId === job.id ? 1 : 0;
         const bConv = b.convertedJobId === job.id ? 1 : 0;
@@ -200,9 +201,9 @@ export default function JobDetail() {
         </div>
       </div>
 
-      <JobUpdates key={job.id} jobId={job.id} />
+      <JobUpdates key={`updates-${job.id}`} jobId={job.id} />
       <JobFiles key={`files-${job.id}`} jobId={job.id} />
-      <JobReadiness key={job.id} job={job} />
+      <JobReadiness key={`readiness-${job.id}`} job={job} />
       <Card className="border-primary/30 bg-primary/5">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-4 space-y-0">
           <CardTitle className="flex items-center gap-2">
@@ -347,7 +348,7 @@ export default function JobDetail() {
                     {estimatedSchedule}
                   </div>
                 </div>
-                <JobCompletionCommitment key={job.id} job={job} />
+                <JobCompletionCommitment key={`completion-date-${job.id}`} job={job} />
               </div>
 
               {job.notes && (
@@ -364,7 +365,8 @@ export default function JobDetail() {
             </CardContent>
           </Card>
 
-          {user?.role !== "installer" && <JobMigrationCutover key={job.id} job={job} />}
+          <JobScopeRevisions key={`additional-scope-${job.id}`} job={job} />
+          {user?.role !== "installer" && <JobMigrationCutover key={`cutover-${job.id}`} job={job} />}
           {user?.role !== "installer" && !job.migrationCutover && (
             <>
               {" "}
@@ -667,7 +669,7 @@ export default function JobDetail() {
               </Card>
             </>
           )}
-          <RoomsScopeEditor key={job.id} job={job} updateJob={updateJob} />
+          <RoomsScopeEditor key={`rooms-${job.id}`} job={job} updateJob={updateJob} />
 
           {user?.role !== "installer" && (
             <Card>
@@ -684,10 +686,10 @@ export default function JobDetail() {
           )}
 
           <MaterialsNeeded jobId={job.id} />
-          <JobMaterialReceipt key={job.id} job={job} />
-          <JobCallbacks key={job.id} job={job} />
+          <JobMaterialReceipt key={`material-receipt-${job.id}`} job={job} />
+          <JobCallbacks key={`callbacks-${job.id}`} job={job} />
 
-          <JobActuals key={job.id} job={job} updateJob={updateJob} />
+          <JobActuals key={`actuals-${job.id}`} job={job} updateJob={updateJob} />
 
           <StagePhotos jobId={job.id} currentStage={job.status} />
         </div>
@@ -786,11 +788,12 @@ export default function JobDetail() {
 
       {canTextPortal && (
         <SmsComposeDialog
-          key={job.id}
+          key={`portal-text-${job.id}`}
           open={smsPortalJobId === job.id}
           onOpenChange={(open) => { if (!open) setSmsPortalJobId(null); }}
           toNumber={job.phone}
           customerName={job.customerName}
+          captureDraft
           defaultBody={`Hi ${job.customerName}, you can follow your flooring project here.\n\n${shareUrl}`}
         />
       )}

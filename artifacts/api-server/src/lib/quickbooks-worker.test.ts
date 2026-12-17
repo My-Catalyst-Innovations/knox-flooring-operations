@@ -4,6 +4,7 @@ const state = vi.hoisted(() => ({
   selected: [] as Record<string, unknown>[],
   claimed: [] as Record<string, unknown>[],
   selection: vi.fn(),
+  interruptionSelection: vi.fn(),
   update: vi.fn(),
   invoiceLookup: vi.fn(),
   providerRequest: vi.fn(),
@@ -23,6 +24,10 @@ vi.mock("@workspace/db", async () => {
             const query = dialect.sqlToQuery(condition);
             if (table === schema.quickbooksSyncJobsTable) {
               return {
+                then: (resolve: (rows: unknown[]) => unknown) => {
+                  state.interruptionSelection(query);
+                  return Promise.resolve([]).then(resolve);
+                },
                 orderBy: () => ({
                   limit: async (limit: number) => {
                     state.selection(query, limit);
@@ -94,6 +99,7 @@ it("looks up and claims only the selected reviewed invoice and processes the cla
     }),
     1,
   );
+  expect(state.interruptionSelection).not.toHaveBeenCalled();
   expect(state.update.mock.calls.map(([values]) => values.status)).toEqual(["processing", "failed"]);
   expect(state.update.mock.calls[0][1].params).toContain(target.id);
   expect(state.update.mock.calls[1][1].params).toEqual([target.id]);
@@ -126,6 +132,10 @@ it("retains interruption recovery and due batch selection for the scheduled run"
     expect.objectContaining({ status: "failed" }),
     expect.objectContaining({ params: expect.arrayContaining(["customer", "estimate", "processing"]) }),
   );
+  expect(state.interruptionSelection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    sql: expect.stringContaining('"started_at" <='),
+    params: expect.arrayContaining(["invoice", "processing"]),
+  }));
   expect(state.selection).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       sql: expect.not.stringContaining('"payload" ?'),

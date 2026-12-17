@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import healthRouter from "./health";
 import jobsRouter from "./jobs";
+import jobScopeRevisionsRouter from "./job-scope-revisions";
 import photosRouter from "./photos";
 import leadsRouter from "./leads";
 import jobMaterialsRouter from "./job-materials";
@@ -98,6 +99,7 @@ router.use(supplierCatalogRouter);
 router.use(estimateDraftsRouter);
 router.use(jobOperationsRouter);
 router.use(jobAccountingRouter);
+router.use(jobScopeRevisionsRouter);
 router.use(jobsRouter);
 router.use(photosRouter);
 router.use(leadsRouter);

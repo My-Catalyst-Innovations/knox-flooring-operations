@@ -21,6 +21,9 @@ import { assertRevision, DomainError } from "./operations-rules";
 import { acceptedQuoteInvoice } from "./quote-lines";
 import { assertCutoverInvoiceCreate, consumeCutoverInvoice } from "./job-cutover-invoices";
 
+import {readScopeRevision} from "./scope-revision-rules";
+import {convertControlledScope} from "./scope-revisions";
+
 export async function nextDocumentNumber(
   tx: Transaction,
   kind: "job" | "invoice",
@@ -224,7 +227,7 @@ export async function convertLead(
   await queueReview(tx, "project", job.id, job);
   return job;
 }
-export async function convertProposal(tx: Transaction, proposalId: string, cutoverOptions: {expectedCutoverRevision?:number;actorUserId?:string} = {}) {
+export async function convertProposal(tx: Transaction, proposalId: string, cutoverOptions: {expectedCutoverRevision?:number;actorUserId?:string;scopeOwnerAuthorized?:boolean} = {}) {
   const [seen] = await tx.select().from(proposalsTable).where(eq(proposalsTable.id,proposalId));
   if (!seen) throw new DomainError(404,"Proposal not found");
   // Job -> proposal -> invoice/request is also the order used by direct billing.
@@ -236,6 +239,8 @@ export async function convertProposal(tx: Transaction, proposalId: string, cutov
     .where(eq(proposalsTable.id, proposalId))
     .for("update");
   if (!proposal) throw new DomainError(404, "Proposal not found");
+  const additional=readScopeRevision(proposal.estimateSnapshot);
+  if(additional)return convertControlledScope(tx,proposal,additional,{actorId:cutoverOptions.actorUserId??"",ownerAuthorized:cutoverOptions.scopeOwnerAuthorized===true,nextInvoiceNumber:()=>nextDocumentNumber(tx,"invoice"),queueInvoice:(id,payload)=>queueReview(tx,"invoice",id,payload)});
   if (proposal.convertedJobId || proposal.convertedInvoiceId) {
     const [job] = proposal.convertedJobId
       ? await tx

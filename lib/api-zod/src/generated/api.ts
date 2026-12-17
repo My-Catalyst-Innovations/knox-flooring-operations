@@ -1385,6 +1385,39 @@ export const SendSmsResponse = zod.object({
 
 
 /**
+ * @summary Save an SMS draft to Demo Outbox without delivery
+ */
+export const CaptureSmsDraftBody = zod.object({
+  "idempotencyKey": zod.string().optional().describe('Reuse for retries of one immutable message. Required for external delivery.'),
+  "to": zod.string(),
+  "body": zod.string(),
+  "leadId": zod.string().optional(),
+  "customerKey": zod.string().optional(),
+  "customerName": zod.string().optional()
+}).and(zod.object({
+
+}).passthrough())
+
+export const CaptureSmsDraftResponse = zod.object({
+  "id": zod.string(),
+  "leadId": zod.string().nullish(),
+  "customerKey": zod.string().nullish(),
+  "customerName": zod.string().optional(),
+  "channel": zod.enum(['email', 'sms']),
+  "direction": zod.enum(['outbound', 'inbound']),
+  "toAddress": zod.string(),
+  "fromAddress": zod.string(),
+  "subject": zod.string(),
+  "body": zod.string(),
+  "status": zod.enum(['captured', 'queued', 'sent', 'delivered', 'failed', 'unknown', 'received']),
+  "providerMessageId": zod.string().nullish(),
+  "emailProvider": zod.enum(['resend', 'outlook']).nullish(),
+  "errorMessage": zod.string().nullish(),
+  "createdAt": zod.string()
+})
+
+
+/**
  * @summary Determine whether company email senders are available
  */
 export const GetEmailDeliveryStatusResponse = zod.object({

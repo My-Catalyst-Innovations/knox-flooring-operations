@@ -8,6 +8,7 @@ import { useAuth } from "@/contexts/auth";
 import { useQueryControls, useUrlState } from "@/hooks/use-url-state";
 import { operation, useOperation } from "@/lib/operations";
 import type { GuideJob, WorkGuide, WorkGuideStep } from "@/lib/work-guides";
+import { InstallerFieldwork } from "@/components/installer/InstallerFieldwork";
 
 const roles = ["owner", "operations", "installer"];
 const selectClass =
@@ -156,11 +157,12 @@ export default function WorkGuides() {
   );
   const detailPath = `/work-guides/jobs/${encodeURIComponent(jobId)}${orderId && !installer ? `?order=${encodeURIComponent(orderId)}` : ""}`;
   const detail = useOperation<WorkGuide>(detailPath, jobId ? roles : []);
-  const data = detail.isError ? undefined : detail.data;
+  const unavailable = detail.isError || Boolean(detail.data && detail.data.job?.id !== jobId);
+  const data = unavailable ? undefined : detail.data;
   if (!user || !roles.includes(user.role))
     return (
       <main className="mx-auto max-w-2xl p-6">
-        <h1 className="text-2xl font-semibold">Work guides</h1>
+        <h1 className="text-2xl font-semibold">{installer ? "My work" : "Work guides"}</h1>
         <p className="mt-3">
           Work guides are available to owner, operations and installer roles.
         </p>
@@ -190,10 +192,9 @@ export default function WorkGuides() {
         </nav>
       )}
       <header className="space-y-2">
-        <h1 className="text-2xl font-semibold">Work guides</h1>
+        <h1 className="text-2xl font-semibold">{installer ? "My work" : "Work guides"}</h1>
         <p>
-          Follow real warehouse and installation work, with progress checked
-          against saved records.
+          {installer ? "Choose your assigned job, review the scope, record your work and send a completion handoff to the office." : "Follow real warehouse and installation work, with progress checked against saved records."}
         </p>
         <p className="text-sm text-muted-foreground">
           Opening or refreshing a guide creates no business records. Existing
@@ -273,7 +274,7 @@ export default function WorkGuides() {
       {jobId && detail.isLoading && (
         <p role="status">Checking saved outcomes…</p>
       )}
-      {jobId && detail.isError && (
+      {jobId && unavailable && (
         <p role="alert">
           This job could not be loaded or is no longer accessible.{" "}
           <button className="underline" onClick={() => void detail.refetch()}>
@@ -347,6 +348,7 @@ export default function WorkGuides() {
               )}
             </section>
           )}
+          {installer && <InstallerFieldwork key={`field-${data.job.id}`} guide={data} onSaved={() => void detail.refetch()} />}
           <OutcomeSteps
             title="Installation and closeout"
             steps={data.installation}

@@ -40,6 +40,8 @@ vi.mock("@/lib/operations", () => ({
   useOperation: (path: string, roles?: string[]) => {
     mocks.calls.push(path);
     const allowed = !roles || roles.includes(mocks.role);
+    if (path.endsWith("/task-progress")) return {allowed,data:allowed ? (mocks.data?.tasks ?? []).map((task:any)=>({...task,taskVersion:"a".repeat(64)})) : undefined,refetch:mocks.refetch,isError:false,isLoading:false};
+    if (/^\/jobs\/[^/]+\/(labor|photos|material-observations|completion-requests|task-progress)$/.test(path)) return { allowed, data: allowed ? [] : undefined, refetch: mocks.refetch, isError: false, isLoading: false };
     if (path.startsWith("/work-guides/jobs?") || path === "/work-guides/jobs")
       return {
         allowed,
@@ -127,7 +129,7 @@ it("opens only scoped real-work APIs and cannot mark evidence complete by clicki
   render(<WorkGuides />);
   expect(screen.getByText(/Awaiting saved evidence/)).toBeVisible();
   expect(
-    screen.queryByRole("button", { name: /complete|done/i }),
+    screen.queryByRole("button", { name: /mark job complete|complete job/i }),
   ).not.toBeInTheDocument();
   expect(
     screen.queryByLabelText("Warehouse purchase order"),
@@ -141,7 +143,7 @@ it("opens only scoped real-work APIs and cannot mark evidence complete by clicki
   expect(mocks.refetch).toHaveBeenCalledOnce();
   expect(mocks.operation).not.toHaveBeenCalled();
   expect(
-    mocks.calls.every((path) => path.startsWith("/work-guides/jobs")),
+    mocks.calls.every((path) => path.startsWith("/work-guides/jobs") || /^\/jobs\/job-a\/(labor|photos|material-observations|completion-requests|task-progress)$/.test(path)),
   ).toBe(true);
   expect(screen.getByRole("link", { name: "Open work order" })).toHaveAttribute(
     "href",
@@ -224,4 +226,20 @@ it("prints only the safe work-order DTO and keeps installers in the authorized g
   fireEvent.click(screen.getByRole("button", { name: "Print work order" }));
   expect(print).toHaveBeenCalledOnce();
   print.mockRestore();
+});
+
+it("mounts field actions only for the effective Installer and keeps office guide behavior separate", () => {
+  const view=render(<WorkGuides />);
+  expect(screen.getByRole("region", { name: "Installation field actions" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Mark task Done" })).toBeEnabled();
+  mocks.role="operations"; mocks.calls=[]; view.rerender(<WorkGuides />);
+  expect(screen.queryByRole("region", { name: "Installation field actions" })).not.toBeInTheDocument();
+  expect(mocks.calls.some(path => /^\/jobs\//.test(path))).toBe(false);
+});
+it("does not mount stale other-job field actions for the selected route", () => {
+  mocks.data={...mocks.data!, job: {...mocks.data!.job, id: "job-b", jobNumber: "J-OTHER"}};
+  render(<WorkGuides />);
+  expect(screen.queryByRole("region", { name: "Installation field actions" })).not.toBeInTheDocument();
+  expect(screen.queryByText("J-OTHER", { exact: false })).not.toBeInTheDocument();
+  expect(mocks.calls.some(path => /^\/jobs\/job-b\//.test(path))).toBe(false);
 });

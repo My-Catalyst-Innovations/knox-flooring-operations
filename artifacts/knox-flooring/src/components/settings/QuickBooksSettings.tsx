@@ -51,6 +51,7 @@ type Candidate = {
   customerId?: string | null;
   linkedQuickBooksId?: string | null;
   hasExistingLink?: boolean;
+  ignored?: boolean;
   matches: { id: string; name: string; confidence: string }[];
 };
 type ReconciliationJob = { id: string; jobNumber: string; customerName: string };
@@ -87,6 +88,7 @@ export function QuickBooksSettings() {
   const [customerCatalogNeedsRefresh, setCustomerCatalogNeedsRefresh] = useState(false);
   const [manualCustomer, setManualCustomer] = useState(emptyCustomerChoice);
   const [manualItem, setManualItem] = useState({ productId: "", itemId: "" });
+  const [reviewedIgnoredKey, setReviewedIgnoredKey] = useState("");
   const [busy, setBusy] = useState("");
   const load = async () => {
     const [s, q] = await Promise.all([
@@ -116,6 +118,8 @@ export function QuickBooksSettings() {
     setCustomerCatalog(undefined);
     setCustomerCatalogNeedsRefresh(false);
     setManualCustomer(emptyCustomerChoice);
+    setManualItem({ productId: "", itemId: "" });
+    setReviewedIgnoredKey("");
     const result = await customFetch<{ authorizationUrl: string }>("/api/quickbooks/connect", { responseType: "json" });
     const destination = quickBooksAuthorizationDestination(result.authorizationUrl);
     if (!destination) throw new Error("QuickBooks returned an unexpected authorization destination.");
@@ -123,6 +127,7 @@ export function QuickBooksSettings() {
   };
   const disconnect = async (retryRevocation = false) => {
     setBusy("disconnect");
+    setCandidates([]);
     setCustomerCatalog(undefined);
     setCustomerCatalogNeedsRefresh(false);
     setManualCustomer(emptyCustomerChoice);
@@ -142,6 +147,8 @@ export function QuickBooksSettings() {
     setCustomerCatalog(undefined);
     setCustomerCatalogNeedsRefresh(false);
     setManualCustomer(emptyCustomerChoice);
+    setManualItem({ productId: "", itemId: "" });
+    setReviewedIgnoredKey("");
     const result = await customFetch<{
       candidates: Candidate[];
       connectionId: string;
@@ -207,9 +214,13 @@ export function QuickBooksSettings() {
       responseType: "json",
     }), `${candidate.localName} reconciled`);
     if (saved) {
-      setCandidates((value) => value.filter((item) => item.localId !== candidate.localId || item.entityType !== candidate.entityType));
+      setCandidates((value) => value.flatMap((item) => {
+        if (item.localId !== candidate.localId || item.entityType !== candidate.entityType) return [item];
+        return decision === "ignore" ? [{ ...item, ignored: true, linkedQuickBooksId: null, hasExistingLink: false }] : [];
+      }));
       setManualCustomer(emptyCustomerChoice);
       setManualItem({ productId: "", itemId: "" });
+      setReviewedIgnoredKey("");
     }
   };
   const demoQueue = queue.filter((item) => item.payload?.demoSimulation).sort((a, b) => Number(a.payload?.flowStep ?? 0) - Number(b.payload?.flowStep ?? 0));
@@ -254,7 +265,7 @@ export function QuickBooksSettings() {
     </Card>
 
     {status?.connection.realmId && status.connection.environment && <QuickBooksCustomerSettlements key={`customer-settlements:${status.connection.environment}:${status.connection.realmId}`} realmId={status.connection.realmId} environment={status.connection.environment} />}
-    {status?.connection.connected && <InvoiceServiceMappings key={`${status.connection.environment}:${status.connection.realmId}`} catalog={catalog} />}
+    {status?.connection.connected && <InvoiceServiceMappings key={`invoice-services:${status.connection.environment}:${status.connection.realmId}`} catalog={catalog} />}
     {status?.connection.connected && status.connection.environment === "sandbox" && reconciledConnection &&
       <SandboxStockItems key={reconciledConnection} connectionId={reconciledConnection} accounts={accounts} />}
     {status?.connection.connected && status.connection.environment === "production" && reconciledConnection &&
@@ -286,26 +297,45 @@ export function QuickBooksSettings() {
     {(customerCatalogNeedsRefresh || customerCatalog && !currentCustomerCatalog) &&
       <p role="status" className="text-sm text-amber-700">The connected QuickBooks company could not be confirmed for customer selection. Use Import &amp; reconcile again to load the current company's customers.</p>}
     {candidates.map((candidate) => {
+      const candidateKey = `${candidate.entityType}-${candidate.localId}`;
+      const showChoices = !candidate.ignored || reviewedIgnoredKey === candidateKey;
       const isCustomer = candidate.entityType === "customer";
       const job = isCustomer ? reconciliationJob(candidate, reconciledJobs) : undefined;
       const identityReady = !isCustomer || !!job && job.customerName === candidate.localName;
       const canChooseCustomer = isCustomer && !!job && identityReady && !candidate.hasExistingLink && !candidate.linkedQuickBooksId
         && candidate.customerId !== undefined && currentCustomerChoices.length > 0;
-      const choosingCustomer = canChooseCustomer && manualCustomer.jobId === candidate.localId;
+      const choosingCustomer = showChoices && canChooseCustomer && manualCustomer.jobId === candidate.localId;
       const customerSearch = manualCustomer.search.trim().toLowerCase();
       const visibleCustomers = choosingCustomer ? currentCustomerChoices.filter((customer) =>
         customer.id.includes(customerSearch) || customer.name.toLowerCase().includes(customerSearch),
       ) : [];
       const selectedCustomer = visibleCustomers.find((customer) => customer.id === manualCustomer.customerId);
-      return <div key={`${candidate.entityType}-${candidate.localId}`} role="group" aria-label={isCustomer ? `Customer mapping for ${job?.jobNumber ?? "unverified job"}` : `Product mapping for ${candidate.localName}`} className="rounded-lg border p-3">
+      const invalidItemId = manualItem.itemId.length > 0 && !/^\d{1,30}$/.test(manualItem.itemId);
+      const itemHelpId = `quickbooks-item-id-${candidate.localId}`;
+      return <div key={candidateKey} role="group" aria-label={isCustomer ? `Customer mapping for ${job?.jobNumber ?? "unverified job"}` : `Product mapping for ${candidate.localName}`} className="rounded-lg border p-3">
         <div className="font-medium">{job && <span>{job.jobNumber} · </span>}{candidate.localName} <span className="text-xs font-normal text-muted-foreground">({candidate.entityType})</span></div>
         {job && <a className="mt-1 inline-block text-sm underline" href={`/jobs/${encodeURIComponent(job.id)}`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${job.jobNumber} in a new tab`}>Open job details (new tab)</a>}
         {isCustomer && !identityReady && <p role="status" className="mt-2 text-sm text-amber-700">{job ? "This job's customer changed after reconciliation." : "The exact job identity could not be verified."} Use Import &amp; reconcile again before changing its customer link.</p>}
-        <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}</Button>)}
+        {candidate.ignored && <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="text-sm text-muted-foreground">Ignored for this QuickBooks company</span>
+          <Button size="sm" variant="outline" disabled={busy !== "" || !identityReady} aria-expanded={showChoices} onClick={() => {
+            setReviewedIgnoredKey(showChoices ? "" : candidateKey);
+            setManualCustomer(emptyCustomerChoice);
+            setManualItem({ productId: "", itemId: "" });
+          }}>{showChoices ? "Close ignored record review" : "Review ignored record"}</Button>
+        </div>}
+        {showChoices && <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}</Button>)}
     {candidate.entityType === "item" && manualItem.productId !== candidate.localId && <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => setManualItem({ productId: candidate.localId, itemId: "" })}>Link by item ID</Button>}
-    {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="flex gap-2"><Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} value={manualItem.itemId} inputMode="numeric" onChange={(event) => setManualItem({ productId: candidate.localId, itemId: event.target.value })} /><Button size="sm" variant="outline" disabled={busy !== "" || !/^\d+$/.test(manualItem.itemId)} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button></div>}
+    {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="space-y-1">
+      <div className="flex flex-wrap gap-2">
+        <Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} aria-invalid={invalidItemId} aria-describedby={invalidItemId ? itemHelpId : undefined} value={manualItem.itemId} inputMode="numeric" onChange={(event) => setManualItem({ productId: candidate.localId, itemId: event.target.value })} />
+        <Button size="sm" variant="outline" disabled={busy !== "" || !manualItem.itemId || invalidItemId} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button>
+      </div>
+      {invalidItemId && <p id={itemHelpId} className="text-sm text-destructive">Enter the QuickBooks item ID using 1 to 30 digits.</p>}
+    </div>}
     {canChooseCustomer && !choosingCustomer && <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => setManualCustomer({ ...emptyCustomerChoice, jobId: candidate.localId })}>Choose existing QuickBooks customer</Button>}
-    <Button size="sm" variant="ghost" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>{candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div>
+    {!candidate.ignored && <Button size="sm" variant="ghost" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>}
+    {candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div>}
       {choosingCustomer && job && <div className="mt-3 space-y-2 rounded-md border p-3">
         <Input
           type="search"
