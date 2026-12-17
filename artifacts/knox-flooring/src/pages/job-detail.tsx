@@ -44,6 +44,7 @@ import { JobFiles } from "@/components/jobs/JobFiles";
 import { InvoiceDialog } from "@/components/invoices/InvoiceDialog";
 import { JobCostingDialog } from "@/components/jobs/JobCostingDialog";
 import { invoiceBalance, invoiceStatusVariant } from "@/lib/invoices";
+import { portalInvoiceStatus } from "@/lib/portal-invoice-status";
 import { RoomsScopeEditor } from "@/components/jobs/RoomsScopeEditor";
 import { MaterialsNeeded } from "@/components/jobs/MaterialsNeeded";
 import { MeasurementsPanel } from "@/components/measurements/measurements-panel";
@@ -122,6 +123,11 @@ export default function JobDetail() {
     .filter((inv) => inv.status !== "Draft" && inv.status !== "Voided")
     .reduce((sum, inv) => sum + invoiceBalance(inv), 0);
   const paidTotal = Math.max(0, invoicedTotal - outstanding);
+  const portalInvoices = portalInvoiceStatus({
+    invoices: jobInvoices,
+    outstanding,
+    historyUnreconciled: Boolean(job.migrationCutover),
+  });
 
   const costing = computeCosting(job);
   const costingGaps = jobCostingGaps(job);
@@ -254,14 +260,12 @@ export default function JobDetail() {
                     ? "Unable to load invoices"
                     : queryState.invoices.isLoading
                       ? "Loading invoices…"
-                      : jobInvoices.length === 0
-                        ? "No invoices yet"
-                        : outstanding > 0
-                          ? `${fmtMoney(outstanding)} outstanding`
-                          : "Paid in full"
+                      : portalInvoices.kind === "outstanding"
+                        ? `${fmtMoney(outstanding)} outstanding`
+                        : portalInvoices.label
               }
-              active={jobInvoices.length > 0}
-              highlight={outstanding > 0}
+              active={user?.role !== "owner" || portalInvoices.active}
+              highlight={user?.role === "owner" && portalInvoices.highlight}
             />
             <PortalTab
               icon={<ImageIcon className="w-4 h-4" />}
