@@ -80,9 +80,8 @@ it("shows positioning feedback and waits when the detected barcode falls outside
   Object.defineProperties(video, {
     videoWidth: { value: 1280 },
     videoHeight: { value: 720 },
-    clientWidth: { value: 640 },
-    clientHeight: { value: 360 },
   });
+  fireEvent.loadedMetadata(video);
   const decode = fixture.decode.mock.calls[0][2];
   const scanAt = (y: number) => decode({
     getText: () => "0051222611",
@@ -96,4 +95,49 @@ it("shows positioning feedback and waits when the detected barcode falls outside
   act(() => { scanAt(360); scanAt(360); scanAt(360); });
   expect(await screen.findByRole("button", { name: "Use barcode" })).toBeVisible();
   expect(scan).not.toHaveBeenCalled();
+});
+
+it("fits the guide to a portrait stream and follows camera rotation without restarting the scanner", async () => {
+  const scan = vi.fn();
+  render(<CameraScanButton onScan={scan} />);
+  fireEvent.click(screen.getByRole("button", { name: "Scan with camera" }));
+  await waitFor(() => expect(fixture.decode).toHaveBeenCalledOnce());
+
+  const video = screen.getByLabelText("Barcode camera preview");
+  const frame = video.parentElement!;
+  const setDimensions = (width: number, height: number) => Object.defineProperties(video, {
+    videoWidth: { value: width, configurable: true },
+    videoHeight: { value: height, configurable: true },
+  });
+  const decode = fixture.decode.mock.calls[0][2];
+  const scanAt = (x: number, y: number) => decode({
+    getText: () => "0001234567890",
+    getResultPoints: () => [x, x + 20].map(point => ({ getX: () => point, getY: () => y })),
+  }, undefined, { stop: fixture.stop });
+
+  expect(frame.querySelector("[aria-hidden]")).toBeNull();
+  setDimensions(720, 1280);
+  fireEvent.loadedMetadata(video);
+  expect(Number.parseFloat(frame.style.aspectRatio)).toBe(720 / 1280);
+  const guide = frame.querySelector<HTMLElement>("[aria-hidden=true]")!;
+  expect(guide.style.insetInline).toBe("8%");
+  expect(guide.style.insetBlock).toBe("27%");
+
+  act(() => { scanAt(36, 640); scanAt(36, 640); scanAt(36, 640); });
+  expect(screen.getByText(/Barcode spotted outside the guide/)).toBeVisible();
+  expect(guide).toHaveClass("border-white");
+
+  setDimensions(1280, 720);
+  fireEvent(video, new Event("resize"));
+  expect(Number.parseFloat(frame.style.aspectRatio)).toBe(1280 / 720);
+  expect(fixture.decode).toHaveBeenCalledOnce();
+
+  act(() => scanAt(640, 360));
+  expect(guide).toHaveClass("border-emerald-400");
+  act(() => { scanAt(640, 360); scanAt(640, 360); });
+  const confirm = await screen.findByRole("button", { name: "Use barcode" });
+  expect(frame).not.toBeVisible();
+  expect(scan).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+  expect(scan).toHaveBeenCalledExactlyOnceWith("0001234567890");
 });

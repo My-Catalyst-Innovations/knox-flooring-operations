@@ -20,16 +20,16 @@ type CameraScanButtonProps = {
 
 type BarcodePoint = { getX(): number; getY(): number };
 
-function isInsideGuide(video: HTMLVideoElement, points: readonly BarcodePoint[] | undefined) {
-  if (!points?.length || !video.videoWidth || !video.videoHeight || !video.clientWidth || !video.clientHeight) return true;
+const guideInset = { horizontal: 8, vertical: 27 };
 
-  const scale = Math.min(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
-  const left = (video.clientWidth - video.videoWidth * scale) / 2;
-  const top = (video.clientHeight - video.videoHeight * scale) / 2;
+function isInsideGuide(video: HTMLVideoElement, points: readonly BarcodePoint[] | undefined) {
+  if (!points?.length || !video.videoWidth || !video.videoHeight) return true;
+
   return points.every(point => {
-    const x = (left + point.getX() * scale) / video.clientWidth;
-    const y = (top + point.getY() * scale) / video.clientHeight;
-    return x >= 0.08 && x <= 0.92 && y >= 0.27 && y <= 0.73;
+    const x = 100 * point.getX() / video.videoWidth;
+    const y = 100 * point.getY() / video.videoHeight;
+    return x >= guideInset.horizontal && x <= 100 - guideInset.horizontal &&
+      y >= guideInset.vertical && y <= 100 - guideInset.vertical;
   });
 }
 
@@ -54,6 +54,7 @@ export function CameraScanButton({
   const [match, setMatch] = useState<(CameraLabelMatch & { code: string }) | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [preview, setPreview] = useState<HTMLVideoElement | null>(null);
+  const [cameraAspectRatio, setCameraAspectRatio] = useState<number | null>(null);
   const received = useRef(onScan);
   const validate = useRef(validateCode);
   const confirmedClose = useRef(false);
@@ -63,6 +64,12 @@ export function CameraScanButton({
   useEffect(() => {
     if (!open || disabled || !preview) return;
     const video = preview;
+    const measurePreview = () => {
+      if (video.videoWidth && video.videoHeight) setCameraAspectRatio(video.videoWidth / video.videoHeight);
+    };
+    video.addEventListener("loadedmetadata", measurePreview);
+    video.addEventListener("resize", measurePreview);
+    measurePreview();
     let active = true;
     let controls: IScannerControls | undefined;
     let lookup: AbortController | undefined;
@@ -109,14 +116,15 @@ export function CameraScanButton({
             setError("This is not a supported label for this screen. Keep the full printed barcode in view or type its label instead.");
             return;
           }
-          if (!isInsideGuide(video, result.getResultPoints?.())) {
+          const points = result.getResultPoints?.();
+          if (!isInsideGuide(video, points)) {
             candidate = { code: "", count: 0 };
             setInsideGuide(false);
             setProgress("Barcode spotted outside the guide. Center it and keep both white edges in view.");
             return;
           }
           if (code === rejected) return;
-          setInsideGuide(true);
+          setInsideGuide(Boolean(points?.length && video.videoWidth && video.videoHeight));
           candidate = code === candidate.code ? { code, count: candidate.count + 1 } : { code, count: 1 };
           setError("");
           setProgress(`Barcode spotted. Hold steady (${Math.min(candidate.count, 3)} of 3 readings).`);
@@ -163,18 +171,25 @@ export function CameraScanButton({
       }
     }
     void start();
-    return () => { active = false; stop(); };
+    return () => {
+      active = false;
+      video.removeEventListener("loadedmetadata", measurePreview);
+      video.removeEventListener("resize", measurePreview);
+      stop();
+    };
   }, [open, disabled, preview, attempt, format, maxLength]);
 
   function begin() {
     confirmedClose.current = false;
     setMatch(null);
+    setCameraAspectRatio(null);
     setOpen(true);
     setAttempt(value => value + 1);
   }
 
   function retry() {
     setMatch(null);
+    setCameraAspectRatio(null);
     setAttempt(value => value + 1);
   }
 
@@ -184,6 +199,7 @@ export function CameraScanButton({
     confirmedClose.current = true;
     setOpen(false);
   }
+  const previewAspectRatio = cameraAspectRatio ?? 16 / 9;
   return <>
     <Button type="button" variant="outline" disabled={disabled} onClick={begin}><Camera className="mr-2 h-4 w-4" />{buttonLabel}</Button>
     <Dialog open={open} onOpenChange={setOpen}><DialogContent onCloseAutoFocus={event => {
@@ -192,10 +208,18 @@ export function CameraScanButton({
       onConfirmedCloseAutoFocus?.(event);
     }}>
       <DialogHeader><DialogTitle>{dialogTitle}</DialogTitle><DialogDescription>The camera reads automatically; there is no shutter button. Center the barcode, include both white edges, and hold still. Review the result before confirming.</DialogDescription></DialogHeader>
-      <div className="relative overflow-hidden rounded-md">
-        <video ref={setPreview} autoPlay playsInline muted aria-label="Barcode camera preview" className="aspect-video min-h-48 w-full rounded-md bg-slate-950 object-contain" />
-        {!match && <div aria-hidden="true" className={"pointer-events-none absolute inset-x-[8%] inset-y-[27%] rounded border-2 shadow-[0_0_0_999px_rgba(0,0,0,0.2)] " +
-          (insideGuide ? "border-emerald-400" : "border-white")} />}
+      <div
+        hidden={Boolean(match)}
+        className="relative mx-auto w-full overflow-hidden rounded-md bg-slate-950"
+        style={{ aspectRatio: previewAspectRatio, maxWidth: `min(${55 * previewAspectRatio}dvh, ${28 * previewAspectRatio}rem)` }}
+      >
+        <video ref={setPreview} autoPlay playsInline muted aria-label="Barcode camera preview" className="absolute inset-0 h-full w-full object-contain" />
+        {cameraAspectRatio !== null && !match && <div
+          aria-hidden="true"
+          style={{ insetInline: `${guideInset.horizontal}%`, insetBlock: `${guideInset.vertical}%` }}
+          className={"pointer-events-none absolute rounded border-2 shadow-[0_0_0_999px_rgba(0,0,0,0.2)] " +
+            (insideGuide ? "border-emerald-400" : "border-white")}
+        />}
       </div>
       {starting && <p role="status" className="text-sm">Opening camera…</p>}
       {!starting && !match && <p role="status" aria-live="polite" className="text-sm">{checking ? "Checking label…" : progress}</p>}
