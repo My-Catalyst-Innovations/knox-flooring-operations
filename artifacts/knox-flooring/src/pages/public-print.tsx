@@ -345,6 +345,12 @@ function InvoiceDoc({
               value={`− ${money(invoice.paidAmount)}`}
             />
           )}
+          {(invoice.creditedAmount ?? 0) > 0 && (
+            <Row
+              label="Credits applied"
+              value={`− ${money(invoice.creditedAmount)}`}
+            />
+          )}
           {invoice.refundedAmount > 0 && (
             <Row
               label="Refunds recorded"

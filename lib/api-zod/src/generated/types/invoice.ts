@@ -9,6 +9,10 @@ import type { InvoiceLineItem } from './invoiceLineItem';
 import type { InvoiceStatus } from './invoiceStatus';
 
 export interface Invoice {
+  /** Server version of the saved invoice; includes financial and source changes. */
+  readonly editVersion: string;
+  /** Retained accounting exception; confirmed cash and credit amounts were preserved. */
+  readonly accountingReviewWarning?: string;
   id: string;
   invoiceNumber: string;
   jobId: string;
@@ -22,6 +26,8 @@ export interface Invoice {
   total: number;
   depositAmount: number;
   paidAmount: number;
+  /** @minimum 0 */
+  readonly creditedAmount: number;
   balanceAmount: number;
   refundedAmount: number;
   taxCode: string;

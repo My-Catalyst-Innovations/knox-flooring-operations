@@ -79,21 +79,20 @@ export default function Invoices() {
   }, [searchParams, invoices]);
 
   const totals = useMemo(() => {
-    let paid = 0;
+    let received = 0;
+    let credited = 0;
+    let refunded = 0;
     let outstanding = 0;
     let overdue = 0;
     for (const inv of invoices) {
       const balance = invoiceBalance(inv);
-      paid += Math.max(
-        0,
-        (inv.depositAmount || 0) +
-          (inv.paidAmount || 0) -
-          (inv.refundedAmount || 0),
-      );
+      credited += Math.max(0, inv.creditedAmount ?? 0);
+      received += (inv.depositAmount ?? 0) + (inv.paidAmount ?? 0);
+      refunded += Math.max(0, inv.refundedAmount ?? 0);
       if (OUTSTANDING_STATUSES.includes(inv.status)) outstanding += balance;
       if (inv.status === "Overdue") overdue += balance;
     }
-    return { paid, outstanding, overdue };
+    return { netCash: received - refunded, credited, refunded, outstanding, overdue };
   }, [invoices]);
 
   const counts = useMemo(() => {
@@ -150,15 +149,24 @@ export default function Invoices() {
         </Button>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Paid</CardTitle>
+            <CardTitle className="text-sm font-medium">Cash collected</CardTitle>
             <DollarSign className="h-4 w-4 text-green-600" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{currency(totals.paid)}</div>
-            <p className="text-xs text-muted-foreground">Collected to date</p>
+            <div className="text-2xl font-bold">{currency(totals.netCash)}</div>
+            <p className="text-xs text-muted-foreground">Deposits and cash payments, less {currency(totals.refunded)} in cash refunds</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+            <CardTitle className="text-sm font-medium">Credits applied</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold">{currency(totals.credited)}</div>
+            <p className="text-xs text-muted-foreground">Customer credits reduce invoice balances</p>
           </CardContent>
         </Card>
         <Card>
@@ -220,7 +228,7 @@ export default function Invoices() {
       </div>
 
       <FilterSummary count={filtered.length} noun="invoices" filters={[...(search ? [{ label: `Search: ${search}`, clear: () => setSearch("") }] : []), ...(filter !== "All" ? [{ label: filter, clear: () => setFilter("All") }] : [])]} onClear={() => query.update({ q: null, status: null })} />
-      <div className="space-y-3 md:hidden">{filtered.map((inv) => <article key={inv.id} className="rounded-lg border bg-white p-4"><div className="flex items-start justify-between gap-3"><button type="button" className="text-left font-semibold text-primary hover:underline" onClick={() => openEdit(inv)}>{inv.customerName}<span className="mt-1 block text-xs font-normal text-muted-foreground">{inv.invoiceNumber} · {inv.jobNumber}</span></button><Badge variant={invoiceStatusVariant(inv.status)}>{inv.status}</Badge></div><dl className="mt-4 grid grid-cols-3 gap-2 text-sm"><div><dt className="text-xs text-muted-foreground">Total</dt><dd className="mt-1 tabular-nums">{currency(inv.total)}</dd></div><div><dt className="text-xs text-muted-foreground">Balance</dt><dd className="mt-1 font-semibold tabular-nums">{currency(invoiceBalance(inv))}</dd></div><div><dt className="text-xs text-muted-foreground">Due</dt><dd className="mt-1">{inv.dueDate || "Not set"}</dd></div></dl><div className="mt-3 flex justify-end gap-2"><Button variant="outline" size="sm" onClick={() => openEdit(inv)}>Open invoice</Button><Button variant="ghost" size="icon" disabled={!!inv.invoiceFinancialFingerprint} title={inv.invoiceFinancialFingerprint ? "Retained imported-job invoices cannot be deleted" : undefined} aria-label={`Delete ${inv.invoiceNumber}`} onClick={() => setDeleteTarget(inv)}><Trash2 /></Button></div></article>)}{filtered.length === 0 && <div className="rounded-lg border bg-white p-8 text-center"><p>No invoices found.</p><Button variant="outline" className="mt-4" onClick={() => query.update({ q: null, status: null })}>Clear filters</Button></div>}</div>
+      <div className="space-y-3 md:hidden">{filtered.map((inv) => <article key={inv.id} className="rounded-lg border bg-white p-4"><div className="flex items-start justify-between gap-3"><button type="button" className="text-left font-semibold text-primary hover:underline" onClick={() => openEdit(inv)}>{inv.customerName}<span className="mt-1 block text-xs font-normal text-muted-foreground">{inv.invoiceNumber} · {inv.jobNumber}</span></button><Badge variant={invoiceStatusVariant(inv.status)}>{inv.status}</Badge></div><dl className="mt-4 grid grid-cols-3 gap-2 text-sm"><div><dt className="text-xs text-muted-foreground">Total</dt><dd className="mt-1 tabular-nums">{currency(inv.total)}</dd></div><div><dt className="text-xs text-muted-foreground">Balance</dt><dd className="mt-1 font-semibold tabular-nums">{currency(invoiceBalance(inv))}</dd></div><div><dt className="text-xs text-muted-foreground">Due</dt><dd className="mt-1">{inv.dueDate || "Not set"}</dd></div></dl>{(inv.creditedAmount ?? 0) > 0 && <p className="mt-2 text-xs text-muted-foreground">Customer credit {currency(inv.creditedAmount ?? 0)}</p>}<div className="mt-3 flex justify-end gap-2"><Button variant="outline" size="sm" onClick={() => openEdit(inv)}>Open invoice</Button><Button variant="ghost" size="icon" disabled={!!inv.invoiceFinancialFingerprint} title={inv.invoiceFinancialFingerprint ? "Retained imported-job invoices cannot be deleted" : undefined} aria-label={`Delete ${inv.invoiceNumber}`} onClick={() => setDeleteTarget(inv)}><Trash2 /></Button></div></article>)}{filtered.length === 0 && <div className="rounded-lg border bg-white p-8 text-center"><p>No invoices found.</p><Button variant="outline" className="mt-4" onClick={() => query.update({ q: null, status: null })}>Clear filters</Button></div>}</div>
       <Card className="hidden md:block">
         <CardContent className="p-0">
           <Table>
@@ -267,6 +275,8 @@ export default function Invoices() {
                   </TableCell>
                   <TableCell className="text-right">
                     {currency(inv.total)}
+                    {inv.accountingReviewWarning && <p role="alert" className="max-w-64 whitespace-normal break-words text-xs text-amber-700">{inv.accountingReviewWarning}</p>}
+                    {(inv.creditedAmount ?? 0) > 0 && <div className="text-xs text-muted-foreground">Customer credit {currency(inv.creditedAmount ?? 0)}</div>}
                     {inv.depositAmount > 0 && (
                       <div className="text-xs text-green-600">
                         −{currency(inv.depositAmount)} deposit

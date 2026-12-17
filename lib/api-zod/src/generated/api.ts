@@ -545,6 +545,8 @@ export const ConvertProposalParams = zod.object({
 })
 
 
+export const convertProposalResponseInvoiceCreditedAmountMin = 0;
+
 
 
 export const ConvertProposalResponse = zod.object({
@@ -605,6 +607,8 @@ export const ConvertProposalResponse = zod.object({
   "completionChecklist": zod.record(zod.string(), zod.boolean()).optional()
 }),
   "invoice": zod.object({
+  "editVersion": zod.string().describe('Server version of the saved invoice; includes financial and source changes.'),
+  "accountingReviewWarning": zod.string().optional().describe('Retained accounting exception; confirmed cash and credit amounts were preserved.'),
   "id": zod.string(),
   "invoiceNumber": zod.string(),
   "jobId": zod.string(),
@@ -627,6 +631,7 @@ export const ConvertProposalResponse = zod.object({
   "total": zod.number(),
   "depositAmount": zod.number(),
   "paidAmount": zod.number(),
+  "creditedAmount": zod.number().min(convertProposalResponseInvoiceCreditedAmountMin),
   "balanceAmount": zod.number(),
   "refundedAmount": zod.number(),
   "taxCode": zod.string(),
@@ -1784,7 +1789,13 @@ export const DeleteSalespersonParams = zod.object({
 /**
  * @summary List all invoices
  */
+export const listInvoicesResponseCreditedAmountMin = 0;
+
+
+
 export const ListInvoicesResponseItem = zod.object({
+  "editVersion": zod.string().describe('Server version of the saved invoice; includes financial and source changes.'),
+  "accountingReviewWarning": zod.string().optional().describe('Retained accounting exception; confirmed cash and credit amounts were preserved.'),
   "id": zod.string(),
   "invoiceNumber": zod.string(),
   "jobId": zod.string(),
@@ -1807,6 +1818,7 @@ export const ListInvoicesResponseItem = zod.object({
   "total": zod.number(),
   "depositAmount": zod.number(),
   "paidAmount": zod.number(),
+  "creditedAmount": zod.number().min(listInvoicesResponseCreditedAmountMin),
   "balanceAmount": zod.number(),
   "refundedAmount": zod.number(),
   "taxCode": zod.string(),
@@ -1860,6 +1872,7 @@ export const UpdateInvoiceParams = zod.object({
 })
 
 export const UpdateInvoiceBody = zod.object({
+  "expectedEditVersion": zod.string().optional().describe('Exact editVersion read when the edit began. A stale supplied version is rejected without saving.'),
   "customerName": zod.string().optional(),
   "lineItems": zod.array(zod.object({
   "id": zod.string(),
@@ -1882,7 +1895,13 @@ export const UpdateInvoiceBody = zod.object({
   "customerId": zod.string().nullish()
 })
 
+export const updateInvoiceResponseCreditedAmountMin = 0;
+
+
+
 export const UpdateInvoiceResponse = zod.object({
+  "editVersion": zod.string().describe('Server version of the saved invoice; includes financial and source changes.'),
+  "accountingReviewWarning": zod.string().optional().describe('Retained accounting exception; confirmed cash and credit amounts were preserved.'),
   "id": zod.string(),
   "invoiceNumber": zod.string(),
   "jobId": zod.string(),
@@ -1905,6 +1924,7 @@ export const UpdateInvoiceResponse = zod.object({
   "total": zod.number(),
   "depositAmount": zod.number(),
   "paidAmount": zod.number(),
+  "creditedAmount": zod.number().min(updateInvoiceResponseCreditedAmountMin),
   "balanceAmount": zod.number(),
   "refundedAmount": zod.number(),
   "taxCode": zod.string(),
@@ -2418,6 +2438,8 @@ export const GetPublicJobParams = zod.object({
 })
 
 
+export const getPublicJobResponseInvoicesItemCreditedAmountMin = 0;
+
 
 
 export const GetPublicJobResponse = zod.object({
@@ -2500,6 +2522,7 @@ export const GetPublicJobResponse = zod.object({
   "total": zod.number(),
   "depositAmount": zod.number(),
   "paidAmount": zod.number(),
+  "creditedAmount": zod.number().min(getPublicJobResponseInvoicesItemCreditedAmountMin),
   "balanceAmount": zod.number(),
   "refundedAmount": zod.number(),
   "taxCode": zod.string(),
@@ -2512,7 +2535,9 @@ export const GetPublicJobResponse = zod.object({
 })).optional(),
   "balance": zod.object({
   "invoicedTotal": zod.number(),
-  "paidTotal": zod.number(),
+  "paidTotal": zod.number().describe('Net cash collected includes cash payments and invoice deposits once, less verified refunds. Applied credits are reported separately.'),
+  "creditedTotal": zod.number().optional().describe('Applied customer credits, separate from cash collected.'),
+  "refundedTotal": zod.number().optional().describe('Verified cash returned, already deducted from paidTotal.'),
   "outstanding": zod.number()
 }).optional(),
   "company": zod.object({
@@ -3951,6 +3976,334 @@ export const GetJobEntryContextResponse = zod.object({
   "reason": zod.string(),
   "status": zod.string()
 }))
+})
+
+
+/**
+ * Requires the actual effective Owner outside role preview. This is not bank-clearance or all-history proof.
+ * @summary Owner-only recorded customer refunds and credits
+ */
+export const listQuickBooksCustomerSettlementsQueryLimitDefault = 50;
+export const listQuickBooksCustomerSettlementsQueryLimitMax = 100;
+
+export const listQuickBooksCustomerSettlementsQueryOffsetDefault = 0;
+export const listQuickBooksCustomerSettlementsQueryOffsetMin = 0;
+export const listQuickBooksCustomerSettlementsQueryOffsetMax = 10000;
+
+
+
+export const ListQuickBooksCustomerSettlementsQueryParams = zod.object({
+  "limit": zod.coerce.number().min(1).max(listQuickBooksCustomerSettlementsQueryLimitMax).default(listQuickBooksCustomerSettlementsQueryLimitDefault),
+  "offset": zod.coerce.number().min(listQuickBooksCustomerSettlementsQueryOffsetMin).max(listQuickBooksCustomerSettlementsQueryOffsetMax).default(listQuickBooksCustomerSettlementsQueryOffsetDefault),
+  "realmId": zod.coerce.string().optional(),
+  "environment": zod.enum(['sandbox', 'production']).optional()
+})
+
+export const listQuickBooksCustomerSettlementsResponseRowsItemAllocatedCentsMin = 0;
+
+export const listQuickBooksCustomerSettlementsResponseRowsItemUnallocatedCentsMin = 0;
+
+export const listQuickBooksCustomerSettlementsResponseRowsItemVersionTotalCentsMin = 0;
+export const listQuickBooksCustomerSettlementsResponseRowsItemVersionTotalCentsMax = 9007199254740991;
+
+
+
+export const ListQuickBooksCustomerSettlementsResponse = zod.object({
+  "connection": zod.object({
+  "id": zod.string(),
+  "realmId": zod.string(),
+  "environment": zod.string(),
+  "connected": zod.boolean()
+}).nullable(),
+  "rows": zod.array(zod.object({
+  "id": zod.string().uuid(),
+  "environment": zod.string(),
+  "realmId": zod.string(),
+  "entityType": zod.enum(['RefundReceipt', 'CreditMemo']),
+  "providerId": zod.string(),
+  "revision": zod.number(),
+  "allocatedCents": zod.number().min(listQuickBooksCustomerSettlementsResponseRowsItemAllocatedCentsMin),
+  "unallocatedCents": zod.number().min(listQuickBooksCustomerSettlementsResponseRowsItemUnallocatedCentsMin).nullable(),
+  "reviewRequired": zod.boolean(),
+  "notice": zod.string(),
+  "version": zod.object({
+  "id": zod.string().uuid(),
+  "fingerprint": zod.string(),
+  "syncToken": zod.string().nullish(),
+  "customerId": zod.string().nullable(),
+  "currency": zod.string().nullable(),
+  "totalCents": zod.number().min(listQuickBooksCustomerSettlementsResponseRowsItemVersionTotalCentsMin).max(listQuickBooksCustomerSettlementsResponseRowsItemVersionTotalCentsMax),
+  "status": zod.enum(['recorded', 'zero', 'voided', 'deleted', 'needs_review']),
+  "transactionDate": zod.string().nullable(),
+  "reference": zod.string(),
+  "observedAt": zod.string(),
+  "sourceModifiedAt": zod.string().nullish(),
+  "financialEvidence": zod.record(zod.string(), zod.unknown()).optional()
+})
+})),
+  "hasMore": zod.boolean(),
+  "coverageSince": zod.string().nullable(),
+  "coverageNotice": zod.string().optional()
+})
+
+
+/**
+ * @summary Owner imports one exact source using provider reads only
+ */
+export const importQuickBooksCustomerSettlementBodyProviderIdRegExp = new RegExp('^[0-9]{1,30}$');
+
+
+export const ImportQuickBooksCustomerSettlementBody = zod.object({
+  "connectionId": zod.string().uuid(),
+  "entityType": zod.enum(['RefundReceipt', 'CreditMemo']),
+  "providerId": zod.string().regex(importQuickBooksCustomerSettlementBodyProviderIdRegExp)
+})
+
+export const importQuickBooksCustomerSettlementResponseAllocatedCentsMin = 0;
+
+export const importQuickBooksCustomerSettlementResponseUnallocatedCentsMin = 0;
+
+export const importQuickBooksCustomerSettlementResponseVersionTotalCentsMin = 0;
+export const importQuickBooksCustomerSettlementResponseVersionTotalCentsMax = 9007199254740991;
+
+
+
+export const ImportQuickBooksCustomerSettlementResponse = zod.object({
+  "id": zod.string().uuid(),
+  "environment": zod.string(),
+  "realmId": zod.string(),
+  "entityType": zod.enum(['RefundReceipt', 'CreditMemo']),
+  "providerId": zod.string(),
+  "revision": zod.number(),
+  "allocatedCents": zod.number().min(importQuickBooksCustomerSettlementResponseAllocatedCentsMin),
+  "unallocatedCents": zod.number().min(importQuickBooksCustomerSettlementResponseUnallocatedCentsMin).nullable(),
+  "reviewRequired": zod.boolean(),
+  "notice": zod.string(),
+  "version": zod.object({
+  "id": zod.string().uuid(),
+  "fingerprint": zod.string(),
+  "syncToken": zod.string().nullish(),
+  "customerId": zod.string().nullable(),
+  "currency": zod.string().nullable(),
+  "totalCents": zod.number().min(importQuickBooksCustomerSettlementResponseVersionTotalCentsMin).max(importQuickBooksCustomerSettlementResponseVersionTotalCentsMax),
+  "status": zod.enum(['recorded', 'zero', 'voided', 'deleted', 'needs_review']),
+  "transactionDate": zod.string().nullable(),
+  "reference": zod.string(),
+  "observedAt": zod.string(),
+  "sourceModifiedAt": zod.string().nullish(),
+  "financialEvidence": zod.record(zod.string(), zod.unknown()).optional()
+})
+})
+
+
+/**
+ * @summary Owner-only immutable source and review history
+ */
+export const GetQuickBooksCustomerSettlementParams = zod.object({
+  "id": zod.coerce.string().uuid()
+})
+
+export const getQuickBooksCustomerSettlementQueryInvoiceSearchMax = 80;
+
+
+
+export const GetQuickBooksCustomerSettlementQueryParams = zod.object({
+  "invoiceSearch": zod.coerce.string().max(getQuickBooksCustomerSettlementQueryInvoiceSearchMax).optional()
+})
+
+export const getQuickBooksCustomerSettlementResponseOneAllocatedCentsMin = 0;
+
+export const getQuickBooksCustomerSettlementResponseOneUnallocatedCentsMin = 0;
+
+export const getQuickBooksCustomerSettlementResponseOneVersionTotalCentsMin = 0;
+export const getQuickBooksCustomerSettlementResponseOneVersionTotalCentsMax = 9007199254740991;
+
+
+
+export const GetQuickBooksCustomerSettlementResponse = zod.object({
+  "id": zod.string().uuid(),
+  "environment": zod.string(),
+  "realmId": zod.string(),
+  "entityType": zod.enum(['RefundReceipt', 'CreditMemo']),
+  "providerId": zod.string(),
+  "revision": zod.number(),
+  "allocatedCents": zod.number().min(getQuickBooksCustomerSettlementResponseOneAllocatedCentsMin),
+  "unallocatedCents": zod.number().min(getQuickBooksCustomerSettlementResponseOneUnallocatedCentsMin).nullable(),
+  "reviewRequired": zod.boolean(),
+  "notice": zod.string(),
+  "version": zod.object({
+  "id": zod.string().uuid(),
+  "fingerprint": zod.string(),
+  "syncToken": zod.string().nullish(),
+  "customerId": zod.string().nullable(),
+  "currency": zod.string().nullable(),
+  "totalCents": zod.number().min(getQuickBooksCustomerSettlementResponseOneVersionTotalCentsMin).max(getQuickBooksCustomerSettlementResponseOneVersionTotalCentsMax),
+  "status": zod.enum(['recorded', 'zero', 'voided', 'deleted', 'needs_review']),
+  "transactionDate": zod.string().nullable(),
+  "reference": zod.string(),
+  "observedAt": zod.string(),
+  "sourceModifiedAt": zod.string().nullish(),
+  "financialEvidence": zod.record(zod.string(), zod.unknown()).optional()
+})
+}).and(zod.object({
+  "versions": zod.array(zod.record(zod.string(), zod.unknown())),
+  "versionsHasMore": zod.boolean(),
+  "reviews": zod.array(zod.record(zod.string(), zod.unknown())),
+  "invoiceChoicesHasMore": zod.boolean(),
+  "invoiceChoices": zod.array(zod.object({
+  "id": zod.string(),
+  "invoiceNumber": zod.string(),
+  "jobNumber": zod.string(),
+  "customerName": zod.string(),
+  "balanceAmount": zod.number(),
+  "previouslyAssociated": zod.boolean().optional()
+}))
+}))
+
+
+/**
+ * Provider reads occur outside database locks. Fresh cached source observations may be saved. Does not issue money or change debt.
+ * @summary Fresh source comparison for an explicit local invoice association
+ */
+export const PreviewQuickBooksRefundReviewParams = zod.object({
+  "id": zod.coerce.string().uuid()
+})
+
+export const previewQuickBooksRefundReviewBodyAmountCentsMin = 0;
+export const previewQuickBooksRefundReviewBodyAmountCentsMax = 9007199254740991;
+
+export const previewQuickBooksRefundReviewBodyReasonMin = 10;
+export const previewQuickBooksRefundReviewBodyReasonMax = 2000;
+
+
+
+export const PreviewQuickBooksRefundReviewBody = zod.object({
+  "connectionId": zod.string().uuid(),
+  "invoiceId": zod.string().uuid(),
+  "amountCents": zod.number().min(previewQuickBooksRefundReviewBodyAmountCentsMin).max(previewQuickBooksRefundReviewBodyAmountCentsMax),
+  "decision": zod.enum(['associate', 'revoke']),
+  "reason": zod.string().min(previewQuickBooksRefundReviewBodyReasonMin).max(previewQuickBooksRefundReviewBodyReasonMax),
+  "requestKey": zod.string().uuid()
+})
+
+export const previewQuickBooksRefundReviewResponseTwoSourceAllocatedCentsMin = 0;
+
+export const previewQuickBooksRefundReviewResponseTwoSourceUnallocatedCentsMin = 0;
+
+export const previewQuickBooksRefundReviewResponseTwoSourceVersionTotalCentsMin = 0;
+export const previewQuickBooksRefundReviewResponseTwoSourceVersionTotalCentsMax = 9007199254740991;
+
+
+
+export const PreviewQuickBooksRefundReviewResponse = zod.object({
+  "connectionId": zod.string().uuid(),
+  "invoiceId": zod.string().uuid(),
+  "amountCents": zod.number(),
+  "decision": zod.enum(['associate', 'revoke']),
+  "reason": zod.string(),
+  "requestKey": zod.string().uuid()
+}).and(zod.object({
+  "fingerprint": zod.string(),
+  "sourceId": zod.string(),
+  "sourceVersionId": zod.string(),
+  "sourceRevision": zod.number(),
+  "invoiceEditVersion": zod.string(),
+  "sourceBalanceCents": zod.number(),
+  "invoiceGrossCashCents": zod.number(),
+  "invoiceTotalCents": zod.number(),
+  "depositCents": zod.number(),
+  "cashReceivedCents": zod.number(),
+  "creditedCents": zod.number().nullable(),
+  "previousRefundCents": zod.number(),
+  "nextRefundCents": zod.number(),
+  "notice": zod.string(),
+  "invoiceNumber": zod.string(),
+  "source": zod.object({
+  "id": zod.string().uuid(),
+  "environment": zod.string(),
+  "realmId": zod.string(),
+  "entityType": zod.enum(['RefundReceipt', 'CreditMemo']),
+  "providerId": zod.string(),
+  "revision": zod.number(),
+  "allocatedCents": zod.number().min(previewQuickBooksRefundReviewResponseTwoSourceAllocatedCentsMin),
+  "unallocatedCents": zod.number().min(previewQuickBooksRefundReviewResponseTwoSourceUnallocatedCentsMin).nullable(),
+  "reviewRequired": zod.boolean(),
+  "notice": zod.string(),
+  "version": zod.object({
+  "id": zod.string().uuid(),
+  "fingerprint": zod.string(),
+  "syncToken": zod.string().nullish(),
+  "customerId": zod.string().nullable(),
+  "currency": zod.string().nullable(),
+  "totalCents": zod.number().min(previewQuickBooksRefundReviewResponseTwoSourceVersionTotalCentsMin).max(previewQuickBooksRefundReviewResponseTwoSourceVersionTotalCentsMax),
+  "status": zod.enum(['recorded', 'zero', 'voided', 'deleted', 'needs_review']),
+  "transactionDate": zod.string().nullable(),
+  "reference": zod.string(),
+  "observedAt": zod.string(),
+  "sourceModifiedAt": zod.string().nullish(),
+  "financialEvidence": zod.record(zod.string(), zod.unknown()).optional()
+})
+})
+}))
+
+
+/**
+ * @summary Save one immutable reviewed local association or revoke it
+ */
+export const SaveQuickBooksRefundReviewParams = zod.object({
+  "id": zod.coerce.string().uuid()
+})
+
+export const saveQuickBooksRefundReviewBodyAmountCentsMin = 0;
+export const saveQuickBooksRefundReviewBodyAmountCentsMax = 9007199254740991;
+
+export const saveQuickBooksRefundReviewBodyReasonMin = 10;
+export const saveQuickBooksRefundReviewBodyReasonMax = 2000;
+
+export const saveQuickBooksRefundReviewBodyFingerprintRegExp = new RegExp('^[a-f0-9]{64}$');
+
+
+export const SaveQuickBooksRefundReviewBody = zod.object({
+  "connectionId": zod.string().uuid(),
+  "invoiceId": zod.string().uuid(),
+  "amountCents": zod.number().min(saveQuickBooksRefundReviewBodyAmountCentsMin).max(saveQuickBooksRefundReviewBodyAmountCentsMax),
+  "decision": zod.enum(['associate', 'revoke']),
+  "reason": zod.string().min(saveQuickBooksRefundReviewBodyReasonMin).max(saveQuickBooksRefundReviewBodyReasonMax),
+  "requestKey": zod.string().uuid(),
+  "fingerprint": zod.string().regex(saveQuickBooksRefundReviewBodyFingerprintRegExp)
+})
+
+export const SaveQuickBooksRefundReviewResponse = zod.object({
+  "id": zod.string(),
+  "sourceId": zod.string(),
+  "sourceVersionId": zod.string(),
+  "sourceRevision": zod.number(),
+  "invoiceId": zod.string(),
+  "amountCents": zod.number(),
+  "decision": zod.enum(['associate', 'revoke']),
+  "reason": zod.string(),
+  "requestKey": zod.string().uuid(),
+  "reviewedBy": zod.string(),
+  "reviewedAt": zod.string(),
+  "replayed": zod.boolean(),
+  "currentlyEffective": zod.boolean(),
+  "notice": zod.string()
+})
+
+
+/**
+ * @summary Owner-only recorded cash credit and refund history
+ */
+export const GetInvoiceSettlementHistoryParams = zod.object({
+  "id": zod.coerce.string().uuid()
+})
+
+export const GetInvoiceSettlementHistoryResponse = zod.object({
+  "invoiceId": zod.string(),
+  "paymentHistory": zod.array(zod.record(zod.string(), zod.unknown())),
+  "refundReviews": zod.array(zod.record(zod.string(), zod.unknown())),
+  "hasMore": zod.boolean(),
+  "notice": zod.string()
 })
 
 

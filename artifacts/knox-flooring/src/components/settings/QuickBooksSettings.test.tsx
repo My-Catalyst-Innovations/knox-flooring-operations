@@ -14,6 +14,7 @@ vi.mock("./InvoiceServiceMappings", () => ({ InvoiceServiceMappings: () => null 
 vi.mock("./VendorBillSandbox", () => ({ VendorBillSandbox: () => null, ProductionVendorBills: () => null }));
 vi.mock("./SandboxStockItems", () => ({ SandboxStockItems: () => null, ProductionStockItems: () => null }));
 vi.mock("./QuickBooksStockReconciliation", () => ({ QuickBooksStockReconciliation: () => null }));
+vi.mock("./QuickBooksCustomerSettlements", () => ({ QuickBooksCustomerSettlements: () => null }));
 vi.mock("./QuickBooksInvoiceReview", () => ({ QuickBooksInvoiceReview: () => <p>Dedicated invoice accounting review</p> }));
 
 beforeEach(() => {
