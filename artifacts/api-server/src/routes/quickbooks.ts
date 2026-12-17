@@ -160,7 +160,7 @@ router.post("/quickbooks/disconnect", requireOwner, domainRoute(async (req, res)
   res.json(result);
 }));
 
-router.post("/quickbooks/reconcile", async (req, res) => {
+router.post("/quickbooks/reconcile", requireOwner, async (req, res) => {
   const connection = await getConnection();
   if (connection?.status !== "connected") { res.status(409).json({ error: "Connect QuickBooks before reconciling the catalog." }); return; }
   const result: Record<string, Awaited<ReturnType<typeof loadQuickBooksCatalogEntity>>> = {};
@@ -170,28 +170,37 @@ router.post("/quickbooks/reconcile", async (req, res) => {
   const [current] = await db.update(quickbooksConnectionsTable).set({ lastSyncAt: new Date().toISOString(), updatedAt: new Date().toISOString() }).where(and(eq(quickbooksConnectionsTable.id, connection.id), eq(quickbooksConnectionsTable.status, "connected"))).returning({ id: quickbooksConnectionsTable.id });
   if (!current) { res.status(409).json({ error: "The QuickBooks connection changed during reconciliation. Reconcile again." }); return; }
   const localJobs = await db.select().from(jobsTable); const localProducts = await db.select().from(productsTable); const norm = (v: unknown) => String(v ?? "").trim().toLowerCase().replace(/[^a-z0-9@]/g, "");
-  const links = await db.select().from(quickbooksEntityMappingsTable).where(eq(quickbooksEntityMappingsTable.status, "linked"));
-  const savedLinks = links.filter(link => link.realmId === connection.realmId && link.environment === connection.environment);
-  const jobsWithLinks = new Set(links.filter(link => link.entityType === "customer").map(link => link.localId));
+  const mappings = quickbooksEntityMappingsTable;
+  const decisions = await db.select().from(mappings).where(and(
+    inArray(mappings.entityType, ["customer", "item"]),
+    inArray(mappings.status, ["linked", "ignored"]),
+  ));
+  const scopedDecisions = decisions.filter(row => row.realmId === connection.realmId && row.environment === connection.environment);
+  const customerDecisions = new Map(scopedDecisions.filter(row => row.entityType === "customer").map(row => [row.localId, row]));
+  const itemDecisions = new Map(scopedDecisions.filter(row => row.entityType === "item").map(row => [row.localId, row]));
+  const jobsWithLinks = new Set(decisions.filter(row => row.entityType === "customer" && row.status === "linked").map(row => row.localId));
   const customers = result.customer;
   const items = result.item.filter((item) => item.Active !== false && item.Type !== "Category");
   const normalizeSku = (value: string | undefined) => value?.trim().toLowerCase() || "";
   const candidates = [
     ...localJobs.map(local => {
-      const linkedQuickBooksId = savedLinks.find(link => link.entityType === "customer" && link.localId === local.id)?.quickbooksId;
+      const saved = customerDecisions.get(local.id);
+      const linkedQuickBooksId = saved?.status === "linked" ? saved.quickbooksId : undefined;
       return { entityType: "customer", localId: local.id, localName: local.customerName, customerId: local.customerId,
-        linkedQuickBooksId, hasExistingLink: jobsWithLinks.has(local.id),
+        linkedQuickBooksId, hasExistingLink: jobsWithLinks.has(local.id), ignored: saved?.status === "ignored",
         matches: customerReconciliationMatches(local, customers, linkedQuickBooksId) };
     }),
     ...localProducts.map((local) => {
       const sku = normalizeSku(local.sku);
-      const saved=savedLinks.find(link=>link.entityType==="item"&&link.localId===local.id);
-      if(saved)return {entityType:"item",localId:local.id,localName:local.name,matches:items.filter(item=>item.Id===saved.quickbooksId).map(item=>({id:item.Id,name:item.Name,confidence:"exact"}))};
-      const exact = sku ? items.filter((item) => normalizeSku(item.Sku) === sku) : [];
-      const matches = exact.length ? exact : items.filter((item) => norm(item.Name) === norm(local.name));
+      const saved = itemDecisions.get(local.id);
+      const linkedId = saved?.status === "linked" ? saved.quickbooksId : undefined;
+      const exact = linkedId
+        ? items.filter(item => item.Id === linkedId)
+        : sku ? items.filter(item => normalizeSku(item.Sku) === sku) : [];
+      const matches = linkedId || exact.length ? exact : items.filter(item => norm(item.Name) === norm(local.name));
       return {
-        entityType: "item", localId: local.id, localName: local.name,
-        matches: matches.map((item) => ({ id: item.Id, name: item.Name, confidence: exact.length === 1 ? "exact" : "suggested" })),
+        entityType: "item", localId: local.id, localName: local.name, ignored: saved?.status === "ignored",
+        matches: matches.map((item) => ({ id: item.Id, name: item.Name, confidence: linkedId || exact.length === 1 ? "exact" : "suggested" })),
       };
     }),
   ];
@@ -334,6 +343,7 @@ router.put("/quickbooks/entity-mappings/:entityType/:localId", requireOwner, dom
   if (!quickbooksId && decision === "link") { res.status(400).json({ error: "quickbooksId is required to link a record" }); return; }
   const connectionId = typeof req.body?.connectionId === "string" ? req.body.connectionId : null;
   const connection = connectionId ? await getConnection() : null;
+  if (decision === "ignore" && !connectionId) { res.status(409).json({ error: "Import records from the connected QuickBooks company before ignoring a record." }); return; }
   if (connectionId && (connection?.status !== "connected" || connection.id !== connectionId)) { res.status(409).json({ error: "The QuickBooks connection changed. Import records again before linking this item." }); return; }
   let syncToken = String(req.body?.syncToken ?? "0");
   if (connection && entityType === "item" && decision === "link") {

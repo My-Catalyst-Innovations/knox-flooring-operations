@@ -143,6 +143,59 @@ function mockReconciliation() {
     : original(path, options));
 }
 
+it("shows a saved Ignore immediately and after reimport, and reveals choices only when reviewed", async () => {
+  let ignored = false;
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => {
+    if (path === "/api/quickbooks/reconcile") return {
+      connectionId: "connected-sandbox",
+      candidates: reconciliationCandidates().filter(candidate => candidate.entityType === "item").map(candidate => ({ ...candidate, ignored })),
+      lists: { vendor: [], item: [], account: [] },
+    };
+    if (path === "/api/quickbooks/entity-mappings/item/product-one") {
+      ignored = true;
+      return { status: "ignored" };
+    }
+    return original(path, options);
+  });
+  render(<QuickBooksSettings />);
+  const importRecords = await screen.findByRole("button", { name: "Import & reconcile" });
+  fireEvent.click(importRecords);
+  const row = await screen.findByRole("group", { name: "Product mapping for Catalog flooring" });
+  fireEvent.click(within(row).getByRole("button", { name: "Ignore" }));
+  expect(await within(row).findByText("Ignored for this QuickBooks company")).toBeVisible();
+  expect(within(row).queryByRole("button", { name: /Link to/ })).toBeNull();
+  fireEvent.click(within(row).getByRole("button", { name: "Review ignored record" }));
+  expect(within(row).getByRole("button", { name: /Link to Existing inventory item/ })).toBeVisible();
+  await waitFor(() => expect(importRecords).toBeEnabled());
+  fireEvent.click(importRecords);
+  await waitFor(() => expect(state.fetch.mock.calls.filter(([path]) => path === "/api/quickbooks/reconcile")).toHaveLength(2));
+  const refreshed = await screen.findByRole("group", { name: "Product mapping for Catalog flooring" });
+  expect(within(refreshed).getByText("Ignored for this QuickBooks company")).toBeVisible();
+  expect(within(refreshed).queryByRole("button", { name: /Link to/ })).toBeNull();
+  expect(state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/"))).toHaveLength(1);
+  expect(state.fetch.mock.calls.some(([path]) => path === "/api/quickbooks/queue/approve")).toBe(false);
+});
+
+it("explains an overlong manual item ID and retains leading zeroes when confirming a valid ID", async () => {
+  mockReconciliation();
+  render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const row = await screen.findByRole("group", { name: "Product mapping for Catalog flooring" });
+  fireEvent.click(within(row).getByRole("button", { name: "Link by item ID" }));
+  const field = within(row).getByRole("textbox", { name: "Item ID for Catalog flooring" });
+  const confirm = within(row).getByRole("button", { name: "Confirm item link" });
+  fireEvent.change(field, { target: { value: "1".repeat(31) } });
+  expect(field).toHaveAccessibleDescription(/1 to 30 digits/);
+  expect(confirm).toBeDisabled();
+  fireEvent.change(field, { target: { value: "00019" } });
+  expect(confirm).toBeEnabled();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(state.fetch).toHaveBeenCalledWith("/api/quickbooks/entity-mappings/item/product-one", {
+    method: "PUT", body: JSON.stringify({ decision: "link", quickbooksId: "00019", connectionId: "connected-sandbox" }), responseType: "json",
+  }));
+});
+
 it("identifies equal-name customer cards by exact job ID rather than either list order", async () => {
   mockReconciliation();
   // Deliberately reverse the ordinary job lookup order from the candidate order.
