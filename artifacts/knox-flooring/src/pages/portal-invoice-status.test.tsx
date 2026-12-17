@@ -79,3 +79,18 @@ describe("real portal summary callers", () => {
     expect(screen.queryByText("Paid in full")).not.toBeInTheDocument();
   });
 });
+
+describe("estimated schedule on the imported job", () => {
+  it.each([
+    { start: "2026-12-07", end: undefined, expected: "2026-12-07 (end date not set)" },
+    { start: undefined, end: "2026-12-12", expected: "2026-12-12 (start date not set)" },
+    { start: "2026-12-07", end: "2026-12-12", expected: "2026-12-07 - 2026-12-12" },
+    { start: undefined, end: undefined, expected: "TBD" },
+  ])("shows $expected when start is $start and end is $end", ({ start, end, expected }) => {
+    state.job = { ...structuredClone(importedJob), estStartDate: start, estCompletionDate: end };
+
+    render(<JobDetail />);
+
+    expect(screen.getByText(expected)).toBeVisible();
+  });
+});

@@ -136,6 +136,15 @@ export default function JobDetail() {
   const commission = computeCommission(job, salesperson, settings);
   const commissionRate = commissionRateFor(salesperson, settings);
 
+  let estimatedSchedule = "TBD";
+  if (job.estStartDate && job.estCompletionDate) {
+    estimatedSchedule = `${job.estStartDate} - ${job.estCompletionDate}`;
+  } else if (job.estStartDate) {
+    estimatedSchedule = `${job.estStartDate} (end date not set)`;
+  } else if (job.estCompletionDate) {
+    estimatedSchedule = `${job.estCompletionDate} (start date not set)`;
+  }
+
   const shareUrl = `${window.location.origin}${import.meta.env.BASE_URL}p/${job.shareToken}`;
   const canTextPortal = Boolean(job.shareToken && (user?.role === "owner" || user?.role === "sales"));
 
@@ -335,9 +344,7 @@ export default function JobDetail() {
                   </div>
                   <div className="font-medium text-base flex items-center gap-1">
                     <Calendar className="w-4 h-4 text-muted-foreground" />
-                    {job.estStartDate
-                      ? `${job.estStartDate} - ${job.estCompletionDate}`
-                      : "TBD"}
+                    {estimatedSchedule}
                   </div>
                 </div>
                 <JobCompletionCommitment key={job.id} job={job} />
