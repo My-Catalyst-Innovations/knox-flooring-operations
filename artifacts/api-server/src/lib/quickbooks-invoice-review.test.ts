@@ -10,6 +10,7 @@ import {
   verifyClassicInvoiceTax,
   verifyExistingInvoice,
   verifyInvoiceReviewCompany,
+  verifyNontaxableInvoiceCode,
 } from "./quickbooks-invoice-review";
 
 vi.mock("@workspace/db", () => ({ db: {}, quickbooksConnectionsTable: {} }));
@@ -121,6 +122,67 @@ it("requires accounting review for an existing payment even without tax, discoun
   expect(requiresInvoiceReview({ ...plain, taxAmount: 9.25 })).toBe(true);
   expect(requiresInvoiceReview({ ...plain, discountAmount: 10 })).toBe(true);
   expect(requiresInvoiceReview({ ...plain, depositAmount: 25 })).toBe(true);
+});
+
+it("requires owner accounting review for a zero-tax migrated invoice", () => {
+  const invoice = { taxAmount: 0, discountAmount: 0, depositAmount: 0, paidAmount: 0 };
+  expect(requiresInvoiceReview(invoice, false)).toBe(false);
+  expect(requiresInvoiceReview(invoice, true)).toBe(true);
+});
+
+const nontaxableCode = { Id: "NON", Taxable: false, TaxGroup: false } as const;
+
+it.each([nontaxableCode, { ...nontaxableCode, Active: true }])(
+  "verifies the company's exact non-taxable line code %o",
+  async (code) => {
+    const query = vi.fn().mockResolvedValue({
+      QueryResponse: {
+        TaxCode: [
+          { Id: "18", Taxable: true, TaxGroup: true, Active: true },
+          { Id: "TAX", Taxable: true, TaxGroup: false },
+          code,
+        ],
+      },
+    });
+    await expect(verifyNontaxableInvoiceCode(query)).resolves.toEqual(code);
+    expect(query).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  { description: "missing response", response: {} },
+  { description: "missing code", response: { QueryResponse: { TaxCode: [] } } },
+  {
+    description: "wrong code",
+    response: { QueryResponse: { TaxCode: [{ ...nontaxableCode, Id: "non" }] } },
+  },
+  {
+    description: "missing tax treatment",
+    response: { QueryResponse: { TaxCode: [{ Id: "NON", TaxGroup: false }] } },
+  },
+  {
+    description: "malformed tax treatment",
+    response: { QueryResponse: { TaxCode: [{ ...nontaxableCode, Taxable: "false" }] } },
+  },
+  {
+    description: "duplicate code",
+    response: { QueryResponse: { TaxCode: [nontaxableCode, { ...nontaxableCode, Active: false }] } },
+  },
+  {
+    description: "taxable code",
+    response: { QueryResponse: { TaxCode: [{ ...nontaxableCode, Taxable: true }] } },
+  },
+  {
+    description: "tax group",
+    response: { QueryResponse: { TaxCode: [{ ...nontaxableCode, TaxGroup: true }] } },
+  },
+  {
+    description: "inactive code",
+    response: { QueryResponse: { TaxCode: [{ ...nontaxableCode, Active: false }] } },
+  },
+])("refuses to verify an unsafe non-taxable code with $description", async ({ response }) => {
+  const query = vi.fn().mockResolvedValue(response);
+  await expect(verifyNontaxableInvoiceCode(query)).rejects.toThrow();
 });
 
 it("verifies the exact classic US tax on discounted lines and will not guess an AST rate", async () => {

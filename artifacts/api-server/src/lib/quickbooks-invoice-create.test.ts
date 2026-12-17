@@ -126,3 +126,83 @@ describe("first QuickBooks customer invoice creation", () => {
     await expect(reconcileQuickBooksInvoiceCreate(discounted, mockProvider(query, post))).rejects.toThrow(/differs from the approved details/);
   });
 });
+
+describe("reviewed migrated invoice export", () => {
+  const approved = prepareQuickBooksInvoiceCreate(
+    { ...company, environment: "sandbox" },
+    "fictional-cutover-invoice",
+    {
+      DocNumber: "CW-E2E04-NEW01",
+      CustomerRef: { value: "88" },
+      TxnDate: "2026-12-10",
+      DueDate: "2027-01-09",
+      PrivateNote: "Fictional remaining work for CW-UAT-CUTOVER-20261210",
+      Line: [{
+        Amount: 600,
+        DetailType: "SalesItemLineDetail",
+        Description: "Remaining flooring installation",
+        SalesItemLineDetail: {
+          ItemRef: { value: "7" },
+          Qty: 1,
+          UnitPrice: 600,
+          TaxCodeRef: { value: "NON" },
+        },
+      }],
+    },
+  );
+  const exactInvoice = {
+    ...approved.document,
+    Id: "1124",
+    SyncToken: "0",
+    TotalAmt: 600,
+    Balance: 600,
+    Deposit: 0,
+    LinkedTxn: [],
+  };
+  const fullUnpaidBalanceCents = 60_000;
+
+  it("accepts the exact unpaid $600 invoice from the first response and from later recovery", async () => {
+    const query = vi.fn()
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce({ QueryResponse: { Invoice: [exactInvoice] } });
+    const post = vi.fn().mockResolvedValue({ Invoice: exactInvoice });
+    const provider = mockProvider(query, post);
+
+    await expect(
+      reconcileQuickBooksInvoiceCreate(approved, provider, true, fullUnpaidBalanceCents),
+    ).resolves.toEqual(exactInvoice);
+    await expect(
+      reconcileQuickBooksInvoiceCreate(approved, provider, false, fullUnpaidBalanceCents),
+    ).resolves.toEqual(exactInvoice);
+
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledExactlyOnceWith("/invoice?requestid=" + approved.requestId, {
+      method: "POST",
+      body: JSON.stringify(approved.document),
+    });
+  });
+
+  it.each([
+    ["unexpected tax", { TxnTaxDetail: { TotalTax: 48 } }],
+    ["short open balance", { Balance: 599.99 }],
+    ["unexpected deposit", { Deposit: 1 }],
+    ["linked payment", { LinkedTxn: [{ TxnType: "Payment" }] }],
+    ["missing balance", { Balance: undefined }],
+  ])("rejects %s on both the first response and later readback without posting twice", async (_reason, changes) => {
+    const mismatchedInvoice = { ...exactInvoice, ...changes };
+    const query = vi.fn()
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce({ QueryResponse: { Invoice: [mismatchedInvoice] } });
+    const post = vi.fn().mockResolvedValue({ Invoice: mismatchedInvoice });
+    const provider = mockProvider(query, post);
+
+    await expect(
+      reconcileQuickBooksInvoiceCreate(approved, provider, true, fullUnpaidBalanceCents),
+    ).rejects.toThrow(/differs from the approved details/);
+    await expect(
+      reconcileQuickBooksInvoiceCreate(approved, provider, true, fullUnpaidBalanceCents),
+    ).rejects.toThrow(/already has an invoice/);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+});

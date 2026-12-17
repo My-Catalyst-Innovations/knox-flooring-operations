@@ -10,7 +10,7 @@ import { assertQuickBooksCompanyLink, invoiceServiceEntity, invoiceServiceMappin
 import { quickBooksWebhookChanges } from "./quickbooks-webhooks";
 import { invoiceCreateAttempt, invoiceCreateRecord, prepareQuickBooksInvoiceCreate, QuickBooksInvoiceValidationError, reconcileQuickBooksInvoiceCreate } from "./quickbooks-invoice-create";
 import { quickBooksCdcInvoiceIds, quickBooksPaymentInvoiceIds } from "./quickbooks-cdc";
-import { invoiceReviewFingerprint, isReviewedInvoiceAmount, requiresInvoiceReview, reviewedInvoiceApproval, reviewedInvoiceRecord, reviewedInvoicesAvailable, verifyClassicInvoiceTax, verifyExistingInvoice, verifyInvoiceDiscountAccount, verifyInvoiceReviewCompany, type InvoiceReviewInput } from "./quickbooks-invoice-review";
+import { invoiceHasMigrationCutover, invoiceReviewFingerprint, isReviewedInvoiceAmount, requiresInvoiceReview, reviewedInvoiceApproval, reviewedInvoiceRecord, reviewedInvoicesAvailable, verifyClassicInvoiceTax, verifyExistingInvoice, verifyInvoiceDiscountAccount, verifyInvoiceReviewCompany, verifyNontaxableInvoiceCode, type InvoiceReviewInput } from "./quickbooks-invoice-review";
 import { assertGenericExportCompany, genericExportAttempt, genericExportRecord, GenericExportReviewRequired, prepareGenericExport, reconcileGenericExport } from "./quickbooks-generic-export";
 import { costEntities, processQueuedJobCost } from "./job-accounting";
 import { verifiedProjectForJob } from "./quickbooks-projects";
@@ -195,7 +195,7 @@ export async function prepareReviewedInvoice(
   choice: InvoiceReviewInput,
 ) {
   const cutoverEvidence=await db.transaction(tx=>assertCutoverInvoiceSubmission(tx,source,false));
-  if (!reviewedInvoicesAvailable(connection) || !requiresInvoiceReview(source))
+  if (!reviewedInvoicesAvailable(connection) || !requiresInvoiceReview(source, Boolean(cutoverEvidence)))
     throw new Error("Reviewed invoice accounting is unavailable for this invoice and QuickBooks company.");
   if (["Credited", "Refunded", "Voided"].includes(source.status) || source.refundedAmount !== 0 ||
     !source.issueDate || !source.dueDate)
@@ -238,6 +238,9 @@ export async function prepareReviewedInvoice(
     }));
   }
 
+  const nontaxableTaxCode = cutoverEvidence && source.taxAmount === 0 && !choice.existingInvoiceId
+    ? await verifyNontaxableInvoiceCode((statement) => qboQuery(statement, connection.id))
+    : undefined;
   const tax = source.taxAmount && !choice.existingInvoiceId
     ? await verifyClassicInvoiceTax(source, choice, connection.realmId, company, request) : undefined;
   const discountAccount = source.discountAmount && !choice.existingInvoiceId
@@ -251,7 +254,14 @@ export async function prepareReviewedInvoice(
       ...(source.discountAmount > 0 ? { ApplyTaxAfterDiscount: true as const } : {}) } : {}),
   });
   const reconciliation = choice.existingInvoiceId ? await verifyExistingInvoice(source, choice.existingInvoiceId, attempt.document, request) : undefined;
-  const evidence = { customer: company.customer, discountAccount, tax, reconciliation, ...(cutoverEvidence?{migrationCutover:cutoverEvidence}:{}) };
+  const evidence = {
+    customer: company.customer,
+    discountAccount,
+    tax,
+    reconciliation,
+    ...(cutoverEvidence ? { migrationCutover: cutoverEvidence } : {}),
+    ...(nontaxableTaxCode ? { nontaxableTaxCode, taxPreferences: company.preferences.TaxPrefs } : {}),
+  };
   const fingerprint = invoiceReviewFingerprint(connection, source, choice, attempt.document, evidence);
   return { fingerprint, attempt, evidence, companyName: connection.companyName, realmId: connection.realmId,
     total: source.total, discount: source.discountAmount, tax: source.taxAmount, deposit: source.depositAmount, balance: source.balanceAmount };
@@ -292,8 +302,15 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
   if (job.entityType === "customer" || job.entityType === "estimate") {
     await exportGenericJob(job);
   } else if (job.entityType === "invoice") {
-    const [source] = await db.select().from(invoicesTable).where(eq(invoicesTable.id, job.localId)).limit(1);
-    if (!source) throw new Error("Local invoice not found");
+    const [invoice] = await db.select({ source: invoicesTable, hasMigrationCutover: invoiceHasMigrationCutover() })
+      .from(invoicesTable).where(eq(invoicesTable.id, job.localId)).limit(1);
+    if (!invoice) throw new Error("Local invoice not found");
+    const { source, hasMigrationCutover } = invoice;
+    const accountingReview = reviewedInvoiceApproval.safeParse(job.payload[reviewedInvoiceRecord]);
+    if (requiresInvoiceReview(source, hasMigrationCutover) && !accountingReview.success)
+      throw new Error("Review this invoice in QuickBooks accounting before exporting it.");
+    if (job.payload[reviewedInvoiceRecord] && !accountingReview.success)
+      throw new Error("The invoice needs an updated owner accounting review.");
     const connection = await getConnection();
     if (connection?.status !== "connected") throw new Error("QuickBooks is not connected");
     let approvedCutover:unknown=job.payload.migrationCutoverApproval;
@@ -303,17 +320,13 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
         const [currentCompany]=await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id,connection.id)).for("share");
         if(currentCompany?.status!=="connected"||currentCompany.realmId!==connection.realmId||currentCompany.environment!==connection.environment)throw new Error("The approved QuickBooks company changed before invoice submission.");
         const proof=await assertCutoverInvoiceSubmission(tx,source,false);
+        if (proof && !accountingReview.success) throw new Error("Review this imported-job invoice before any accounting write.");
         if(proof&&(approvedCutover===undefined||cutoverHash({...proof,company:{connectionId:connection.id,realmId:connection.realmId,environment:connection.environment}})!==cutoverHash(approvedCutover)))throw new Error("The imported-job billing scope or connected company changed after invoice approval. Review the current invoice before any accounting write.");
         await assertCutoverInvoiceSubmission(tx,source,true);
       });
       return qboRequest(path,init,connection.id);
     };
     const existing = await mapping("invoice", source.id);
-    const accountingReview = reviewedInvoiceApproval.safeParse(job.payload[reviewedInvoiceRecord]);
-    if (requiresInvoiceReview(source) && !accountingReview.success)
-      throw new Error("Review and approve this invoice’s tax, discount, or deposit before exporting it to QuickBooks.");
-    if (job.payload[reviewedInvoiceRecord] && !accountingReview.success)
-      throw new Error("The invoice needs an updated owner accounting review.");
     if (existing && accountingReview.success && !accountingReview.data.request.existingInvoiceId) {
       if (!reviewedInvoicesAvailable(connection)) throw new Error("Reviewed invoice accounting is disabled for this QuickBooks company.");
       assertQuickBooksCompanyLink("invoice", existing, connection);
@@ -351,7 +364,7 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
         posted = await reconcileQuickBooksInvoiceCreate(attempt, {
           query: (statement) => qboQuery(statement, connection.id),
           request: invoiceRequest,
-        }, matchesApproval);
+        }, matchesApproval, reviewed?.evidence.nontaxableTaxCode ? Math.round(source.balanceAmount * 100) : undefined);
       } catch (error) {
         if (error instanceof QuickBooksInvoiceValidationError) {
           const queue = quickbooksSyncJobsTable;

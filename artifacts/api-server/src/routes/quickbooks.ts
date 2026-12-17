@@ -20,7 +20,7 @@ import { domainRoute, parse } from "../lib/domain-http";
 import { DomainError } from "../lib/operations-rules";
 import { quickBooksWebhookEntries, verifyQuickBooksWebhookSignature } from "../lib/quickbooks-webhooks";
 import { invoiceCreateRecord } from "../lib/quickbooks-invoice-create";
-import { invoiceReviewInput, requiresInvoiceReview, reviewedInvoiceApproval, reviewedInvoiceRecord, reviewedInvoicesAvailable } from "../lib/quickbooks-invoice-review";
+import { invoiceHasMigrationCutover, invoiceReviewInput, requiresInvoiceReview, reviewedInvoiceApproval, reviewedInvoiceRecord, reviewedInvoicesAvailable } from "../lib/quickbooks-invoice-review";
 import { costEntities } from "../lib/job-accounting";
 import { safeDiagnostic } from "../lib/safe-logging";
 import { assertCutoverInvoiceSubmission } from "../lib/job-cutover-invoices";
@@ -286,7 +286,9 @@ const accountingQueue = quickbooksSyncJobsTable;
 const accountingSource = invoicesTable;
 const invoiceNeedsAccountingReview = () => sql<boolean>`(${accountingQueue.entityType} = 'invoice' and exists (
   select 1 from ${accountingSource} where ${accountingSource.id} = ${accountingQueue.localId}
-  and (${accountingSource.taxAmount} <> 0 or ${accountingSource.discountAmount} <> 0 or ${accountingSource.depositAmount} <> 0 or ${accountingSource.paidAmount} <> 0)
+  and (${accountingSource.taxAmount} <> 0 or ${accountingSource.discountAmount} <> 0
+    or ${accountingSource.depositAmount} <> 0 or ${accountingSource.paidAmount} <> 0
+    or ${invoiceHasMigrationCutover()})
 ))`;
 router.get("/quickbooks/queue", async (_req, res) => res.json(await db.select({ ...getTableColumns(accountingQueue), accountingReviewRequired: invoiceNeedsAccountingReview() }).from(accountingQueue).orderBy(desc(accountingQueue.createdAt)).limit(250)));
 
@@ -303,8 +305,11 @@ async function reviewContext(queueId: string) {
   if (!company || !reviewedInvoicesAvailable(company)) throw new DomainError(409, "Reviewed invoice accounting is disabled for this QuickBooks company.");
   const [job] = await db.select().from(accountingQueue).where(and(eq(accountingQueue.id, queueId), eq(accountingQueue.entityType, "invoice"), inArray(accountingQueue.status, reviewableStates))).limit(1);
   if (!job || !["create", "upsert", "update"].includes(job.action) || job.payload.demoSimulation) throw new DomainError(404, "Invoice accounting review not found.");
-  const [source] = await db.select().from(accountingSource).where(eq(accountingSource.id, job.localId)).limit(1);
-  if (!source || !requiresInvoiceReview(source)) throw new DomainError(404, "This invoice does not require an accounting review.");
+  const [invoice] = await db.select({ source: accountingSource, hasMigrationCutover: invoiceHasMigrationCutover() })
+    .from(accountingSource).where(eq(accountingSource.id, job.localId)).limit(1);
+  const source = invoice?.source;
+  if (!source || !requiresInvoiceReview(source, invoice.hasMigrationCutover))
+    throw new DomainError(404, "This invoice does not require an accounting review.");
   return { company, job, source };
 }
 

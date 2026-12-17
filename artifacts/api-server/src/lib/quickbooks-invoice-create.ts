@@ -60,7 +60,12 @@ export function prepareQuickBooksInvoiceCreate(
 
 type ExistingInvoiceEvidence = { id: string; taxAmount: number; depositAmount: number; balanceAmount: number };
 
-export function sameInvoice(expected: QuickBooksInvoiceDocument, posted: unknown, existing?: ExistingInvoiceEvidence) {
+export function sameInvoice(
+  expected: QuickBooksInvoiceDocument,
+  posted: unknown,
+  existing?: ExistingInvoiceEvidence,
+  expectedUnpaidBalanceCents?: number,
+) {
   const result = document.extend({
     Id: z.string().regex(/^\d{1,30}$/),
     TotalAmt: z.number(),
@@ -94,6 +99,10 @@ export function sameInvoice(expected: QuickBooksInvoiceDocument, posted: unknown
   const totalInCents = expected.Line.reduce((total, line) =>
     total + Math.round(line.Amount * 100) * (line.DetailType === "DiscountLineDetail" ? -1 : 1), tax);
   const money = (amount: number | undefined) => Math.round((amount ?? 0) * 100);
+  if (expectedUnpaidBalanceCents !== undefined && (
+    invoice.Balance === undefined || money(invoice.Balance) !== expectedUnpaidBalanceCents ||
+    money(invoice.Deposit) !== 0 || !!invoice.LinkedTxn?.length
+  )) return false;
   if (existing && (invoice.Id !== existing.id || invoice.Balance === undefined ||
     money(invoice.Balance) !== money(existing.balanceAmount) || money(invoice.Deposit) !== money(existing.depositAmount) ||
     (invoice.CurrencyRef && invoice.CurrencyRef.value !== "USD") || /^Voided\b/i.test(invoice.PrivateNote) ||
@@ -116,9 +125,14 @@ type Provider = {
 
 export class QuickBooksInvoiceValidationError extends Error {}
 
-export async function reconcileQuickBooksInvoiceCreate(attempt: CreateAttempt, provider: Provider, mayCreate = true) {
+export async function reconcileQuickBooksInvoiceCreate(
+  attempt: CreateAttempt,
+  provider: Provider,
+  mayCreate = true,
+  expectedUnpaidBalanceCents?: number,
+) {
   const { requestId, document: invoice } = attempt;
-  const existing = await findQuickBooksInvoice(invoice, provider.query);
+  const existing = await findQuickBooksInvoice(invoice, provider.query, expectedUnpaidBalanceCents);
   if (existing) return existing;
   if (!mayCreate) throw new Error("The first QuickBooks export has a different approved invoice version. Review the original export before retrying.");
 
@@ -132,7 +146,7 @@ export async function reconcileQuickBooksInvoiceCreate(attempt: CreateAttempt, p
     result = await provider.request(`/invoice?requestid=${requestId}`, { method: "POST", body: JSON.stringify(invoice) });
   } catch (error) {
     if (error instanceof QuickBooksRequestError && (error.faultCode === "600" || error.faultCode === "6140")) {
-      const recovered = await findQuickBooksInvoice(invoice, provider.query);
+      const recovered = await findQuickBooksInvoice(invoice, provider.query, expectedUnpaidBalanceCents);
       if (recovered) return recovered;
       throw new Error("QuickBooks reported a duplicate invoice request. Reconcile it in the connected company before retrying.");
     }
@@ -141,18 +155,20 @@ export async function reconcileQuickBooksInvoiceCreate(attempt: CreateAttempt, p
     throw error;
   }
   const posted = z.object({ Invoice: z.unknown() }).safeParse(result);
-  if (!posted.success || !sameInvoice(invoice, posted.data.Invoice))
+  if (!posted.success || !sameInvoice(invoice, posted.data.Invoice, undefined, expectedUnpaidBalanceCents))
     throw new Error("QuickBooks returned an invoice that differs from the approved details. Review it in QuickBooks before retrying.");
   return posted.data.Invoice;
 }
 
-async function findQuickBooksInvoice(invoice: QuickBooksInvoiceDocument, query: Provider["query"]) {
+async function findQuickBooksInvoice(
+  invoice: QuickBooksInvoiceDocument, query: Provider["query"], expectedUnpaidBalanceCents?: number,
+) {
   const response = z.object({ QueryResponse: z.object({ Invoice: z.array(z.unknown()).default([]) }) })
     .safeParse(await query(`select * from Invoice where DocNumber = '${invoice.DocNumber}'`));
   if (!response.success) throw new Error("QuickBooks did not return invoice reconciliation results. Review before retrying.");
   const existing = response.data.QueryResponse.Invoice;
   if (existing.length) {
-    if (existing.length !== 1 || !sameInvoice(invoice, existing[0]))
+    if (existing.length !== 1 || !sameInvoice(invoice, existing[0], undefined, expectedUnpaidBalanceCents))
       throw new Error(`QuickBooks already has an invoice numbered ${invoice.DocNumber}. Reconcile it before exporting.`);
     return existing[0];
   }

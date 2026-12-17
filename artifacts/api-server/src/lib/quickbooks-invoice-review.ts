@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { workspaceEnvironment } from "@workspace/db/workspace";
-import type { InvoiceRow } from "@workspace/db";
+import { invoicesTable, jobCutoversTable, type InvoiceRow } from "@workspace/db";
+import { sql } from "drizzle-orm";
 import { invoiceLineAmount } from "@workspace/domain";
 import { z } from "zod";
 import {
@@ -51,9 +52,15 @@ export function reviewedInvoicesAvailable(
   );
 }
 
+export const invoiceHasMigrationCutover = () => sql<boolean>`exists (
+  select 1 from ${jobCutoversTable} where ${jobCutoversTable.jobId} = ${invoicesTable.jobId}
+)`;
+
 export const requiresInvoiceReview = (
   invoice: Pick<InvoiceRow, "taxAmount" | "depositAmount" | "discountAmount" | "paidAmount">,
+  hasMigrationCutover = false,
 ) =>
+  hasMigrationCutover ||
   invoice.taxAmount !== 0 ||
   invoice.depositAmount !== 0 ||
   invoice.discountAmount !== 0 ||
@@ -144,6 +151,22 @@ export async function verifyInvoiceReviewCompany(
     preferences: preferences.data.Preferences,
     customer: actualCustomer.data.Customer,
   };
+}
+
+export async function verifyNontaxableInvoiceCode(query: Request) {
+  const response = z.object({
+    QueryResponse: z.object({ TaxCode: z.array(z.object({ Id: z.string() }).passthrough()) }),
+  }).safeParse(await query("select * from TaxCode"));
+  const codes = response.success
+    ? response.data.QueryResponse.TaxCode.filter((code) => code.Id === "NON")
+    : [];
+  const code = z.object({
+    Id: z.literal("NON"), Taxable: z.literal(false), TaxGroup: z.literal(false),
+    Active: z.literal(true).optional(),
+  }).safeParse(codes[0]);
+  if (codes.length !== 1 || !code.success)
+    throw new Error("QuickBooks did not verify its nontaxable sales code. Reconcile an existing exact invoice before linking it in Works.");
+  return code.data;
 }
 
 export async function verifyInvoiceDiscountAccount(
