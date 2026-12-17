@@ -9,9 +9,23 @@ const { customFetch, operation, useOperation } = vi.hoisted(() => ({
   useOperation: vi.fn(),
 }));
 vi.mock("@workspace/api-client-react", () => ({ customFetch }));
+vi.mock("@/contexts/auth", () => ({
+  useAuth: () => ({ user: { id: "fixture-owner", actualRole: "owner", role: "owner", previewRole: null } }),
+}));
 vi.mock("@/lib/operations", () => ({ operation, useOperation }));
 
-beforeEach(() => useOperation.mockReturnValue({ data: undefined }));
+beforeEach(() => {
+  useOperation.mockReturnValue({ data: undefined });
+  customFetch.mockImplementation(async (path: string) => {
+    if (path === "/api/quickbooks/customer-settlements?limit=50&offset=0") return {
+      connection: { id: "fixture-connection", realmId: "1111", environment: "production", connected: true },
+      rows: [],
+      hasMore: false,
+      coverageSince: null,
+    };
+    return undefined;
+  });
+});
 
 afterEach(() => {
   cleanup();

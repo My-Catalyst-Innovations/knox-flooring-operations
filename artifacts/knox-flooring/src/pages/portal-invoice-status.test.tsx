@@ -65,6 +65,20 @@ describe("real portal summary callers", () => {
     expect(screen.getByText("No balance due on issued invoices")).toBeVisible();
     expect(screen.queryByText("Paid in full")).not.toBeInTheDocument();
   });
+  it("shows separate payment, credit, and refund amounts with the retained invoice balance", () => {
+    state.publicJob.invoices = [{
+      ...draft, status: "Partial", total: 3190, depositAmount: 1000, paidAmount: 500,
+      creditedAmount: 100, refundedAmount: 50, balanceAmount: 1590,
+    }];
+    state.publicJob.balance = { outstanding: 1590 };
+    render(<PublicStatus />);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Invoices" }), { button: 0, ctrlKey: false });
+    expect(screen.getByText("Payments applied").parentElement).toHaveTextContent("$500.00");
+    expect(screen.getByText("Credits applied").parentElement).toHaveTextContent("$100.00");
+    expect(screen.getByText("Refunds recorded").parentElement).toHaveTextContent("$50.00");
+    expect(screen.getByText("Balance Due").parentElement).toHaveTextContent("$1,590.00");
+    expect(screen.queryByText("Paid in full")).not.toBeInTheDocument();
+  });
   it("shows no active invoices for a voided-only public invoice history", () => {
     state.publicJob.invoices = [{ ...draft, status: "Voided", balanceAmount: 0 }];
     render(<PublicStatus />);

@@ -16,6 +16,7 @@ export * from "./measurements";
 export * from "./tasks";
 export * from "./security";
 export * from "./quickbooks";
+export * from "./quickbooks-settlements";
 export * from "./demo";
 export * from "./operations";
 export * from "./outlook-calendar";

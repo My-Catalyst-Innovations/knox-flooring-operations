@@ -195,6 +195,7 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
       total: inv.total,
       depositAmount: inv.depositAmount,
       paidAmount: inv.paidAmount,
+      creditedAmount: inv.creditedAmount,
       balanceAmount: inv.balanceAmount,
       refundedAmount: inv.refundedAmount,
       taxCode: inv.taxCode,
@@ -208,13 +209,15 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
   );
 
   // Payment balances are imported from QuickBooks when connected.
-  const invoicedTotal = sortedInvoices
-    .filter((inv) => inv.status !== "Voided")
+  const activeInvoices = sortedInvoices.filter((inv) => inv.status !== "Voided");
+  const invoicedTotal = activeInvoices
     .reduce((sum, inv) => sum + (inv.total || 0), 0);
-  const outstanding = sortedInvoices
-    .filter((inv) => inv.status !== "Voided")
+  const outstanding = activeInvoices
     .reduce((sum, inv) => sum + Math.max(0, inv.balanceAmount || 0), 0);
-  const paidTotal = Math.max(0, invoicedTotal - outstanding);
+  const paidTotal = activeInvoices
+    .reduce((sum, inv) => sum + Math.max(0, inv.depositAmount + inv.paidAmount - inv.refundedAmount), 0);
+  const creditedTotal = activeInvoices.reduce((sum, inv) => sum + (inv.creditedAmount ?? 0), 0);
+  const refundedTotal = activeInvoices.reduce((sum, inv) => sum + inv.refundedAmount, 0);
 
   const publicJob = stripNulls({
     jobNumber: job.jobNumber,
@@ -234,7 +237,7 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
     })),
     quote,
     invoices,
-    balance: { invoicedTotal, paidTotal, outstanding },
+      balance: { invoicedTotal, paidTotal, creditedTotal, refundedTotal, outstanding },
     company: {
       companyName: settings?.companyName ?? "",
       companyLogoUrl: publishedLogoUrl(settings?.companyLogoUrl),

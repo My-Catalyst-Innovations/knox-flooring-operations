@@ -226,6 +226,9 @@ export interface InvoiceLineItem {
 }
 
 export interface Invoice {
+  readonly accountingReviewWarning?: string;
+  /** Read-only persisted version required when saving changes to an existing invoice. */
+  readonly editVersion?: string;
   invoiceFinancialFingerprint?: string;
   customerId?: string | null;
   id: string;
@@ -241,6 +244,8 @@ export interface Invoice {
   total: number;
   depositAmount: number;
   paidAmount: number;
+  /** Verified customer credits; read-only and zero for older responses without this field. */
+  readonly creditedAmount?: number;
   balanceAmount: number;
   refundedAmount: number;
   taxCode: string;

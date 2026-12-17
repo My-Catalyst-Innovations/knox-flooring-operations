@@ -13,6 +13,7 @@ import { ProductionStockItems, SandboxStockItems, type SandboxAccount } from "./
 import { QuickBooksInvoiceReview } from "./QuickBooksInvoiceReview";
 import { QuickBooksStockReconciliation } from "./QuickBooksStockReconciliation";
 import { QuickBooksProjectsCapability } from "./QuickBooksProjectsCapability";
+import { QuickBooksCustomerSettlements } from "./QuickBooksCustomerSettlements";
 import { useOperation } from "@/lib/operations";
 import { quickBooksAuthorizationDestination } from "@/lib/quickbooks-entry";
 
@@ -252,6 +253,7 @@ export function QuickBooksSettings() {
       </CardContent>
     </Card>
 
+    {status?.connection.realmId && status.connection.environment && <QuickBooksCustomerSettlements key={`customer-settlements:${status.connection.environment}:${status.connection.realmId}`} realmId={status.connection.realmId} environment={status.connection.environment} />}
     {status?.connection.connected && <InvoiceServiceMappings key={`${status.connection.environment}:${status.connection.realmId}`} catalog={catalog} />}
     {status?.connection.connected && status.connection.environment === "sandbox" && reconciledConnection &&
       <SandboxStockItems key={reconciledConnection} connectionId={reconciledConnection} accounts={accounts} />}

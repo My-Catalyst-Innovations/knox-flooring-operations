@@ -75,7 +75,7 @@ it("creates only confirmed unpaid remaining-work Draft lines with cutover revisi
   state.add.mockResolvedValue({ id: "invoice-1" });
   render(<InvoiceDialog open presetJobId="job-1" onOpenChange={state.close} />);
   await lines();
-  expect(screen.getByLabelText("Deposit / Credit ($)")).toBeDisabled();
+  expect(screen.getByLabelText("Deposit ($)")).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Create Invoice" }));
   await waitFor(() => expect(state.add).toHaveBeenCalledOnce());
   expect(state.add.mock.calls[0][0]).toMatchObject({
@@ -165,6 +165,7 @@ it("unlocks a proven stale409 rejection for fresh review and a new request UUID"
 it("binds editable imported Draft changes to the saved invoice fingerprint", async () => {
   const invoice = {
     id: "invoice-1",
+    editVersion: "a".repeat(64),
     invoiceNumber: "I-1",
     jobId: "job-1",
     status: "Draft",
@@ -189,13 +190,14 @@ it("binds editable imported Draft changes to the saved invoice fingerprint", asy
     dueDate: "2026-12-23",
   } as Invoice;
   render(<InvoiceDialog open invoice={invoice} onOpenChange={state.close} />);
-  await screen.findByLabelText("Unit price");
+  fireEvent.change(await screen.findByLabelText("Unit price"), { target: { value: "60" } });
   fireEvent.click(confirmation());
   fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
   await waitFor(() =>
     expect(state.update).toHaveBeenCalledWith(
       "invoice-1",
       expect.objectContaining({
+        expectedEditVersion: "a".repeat(64),
         expectedCutoverRevision: 1,
         expectedInvoiceFingerprint: "f".repeat(64),
         depositAmount: 0,
@@ -203,4 +205,16 @@ it("binds editable imported Draft changes to the saved invoice fingerprint", asy
       }),
     ),
   );
+});
+
+it("allows only version-bound notes on an imported invoice whose financial terms are locked", async () => {
+  const invoice = { id: "locked-import", editVersion: "c".repeat(64), jobId: "job-1", status: "Sent", lineItems: [{ id: "line-1", description: "Retained remaining work", category: "Labor", quantity: 1, unitPrice: 50 }], total: 50, depositAmount: 0, paidAmount: 0, creditedAmount: 10, refundedAmount: 0, balanceAmount: 40, taxAmount: 0, discountAmount: 0, invoiceFinancialFingerprint: "f".repeat(64), notes: "Original note", issueDate: "2026-11-23", dueDate: "2026-12-23" } as Invoice;
+  state.job!.migrationCutover!.billing.current = false;
+  render(<InvoiceDialog open invoice={invoice} onOpenChange={state.close} />);
+  expect(await screen.findByLabelText("Unit price")).toBeDisabled();
+  expect(screen.getByLabelText("Notes")).toBeEnabled();
+  fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Explain retained source" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(state.update).toHaveBeenCalledWith("locked-import", { expectedEditVersion: "c".repeat(64), notes: "Explain retained source" }));
+  expect(state.add).not.toHaveBeenCalled();
 });

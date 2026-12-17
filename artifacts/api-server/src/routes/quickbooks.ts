@@ -361,6 +361,7 @@ const invoiceNeedsAccountingReview = () => sql<boolean>`(${accountingQueue.entit
   select 1 from ${accountingSource} where ${accountingSource.id} = ${accountingQueue.localId}
   and (${accountingSource.taxAmount} <> 0 or ${accountingSource.discountAmount} <> 0
     or ${accountingSource.depositAmount} <> 0 or ${accountingSource.paidAmount} <> 0
+    or ${accountingSource.creditedAmount} <> 0 or ${accountingSource.refundedAmount} <> 0
     or ${invoiceHasMigrationCutover()})
 ))`;
 router.get("/quickbooks/queue", async (_req, res) => res.json(await db.select({ ...getTableColumns(accountingQueue), accountingReviewRequired: invoiceNeedsAccountingReview() }).from(accountingQueue).orderBy(desc(accountingQueue.createdAt)).limit(250)));

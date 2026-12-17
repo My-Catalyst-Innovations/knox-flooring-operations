@@ -29,6 +29,7 @@ import { queueQuickBooksReview } from "../lib/quickbooks-queue";
 import { convertProposal } from "../lib/conversions";
 import { jobCutoverMoneyKeys, jobMigrationCutover } from "../lib/job-cutover";
 import { presentCutoverInvoice } from "../lib/job-cutover-invoices";
+import { invoiceEditVersion } from "../lib/invoice-edit-version";
 import { domainRoute } from "../lib/domain-http";
 import { ensureCustomer, validateCustomerLinks } from "../lib/estimate-service";
 import { assertRevision, DomainError } from "../lib/operations-rules";
@@ -191,7 +192,7 @@ router.post(
     );
     const response=ConvertProposalResponse.parse({
         job: {...stripNulls(result.job),...Object.fromEntries(jobCutoverMoneyKeys.map(key=>[key,result.job[key]]))},
-        invoice: stripNulls(result.invoice),
+        invoice: { ...stripNulls(result.invoice), editVersion: invoiceEditVersion(result.invoice) },
         materialsCreated: result.materialsCreated,
       });
     res.json({...response,job:{...response.job,migrationCutover:await jobMigrationCutover(db,result.job)},invoice:{...response.invoice,...("invoiceFinancialFingerprint"in await presentCutoverInvoice(db,result.invoice)?{invoiceFinancialFingerprint:(await presentCutoverInvoice(db,result.invoice)).invoiceFinancialFingerprint}:{})}});

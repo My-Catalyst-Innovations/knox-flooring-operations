@@ -620,7 +620,13 @@ function InvoicesTab({
                   value={`− ${money(inv.paidAmount)}`}
                 />
               )}
+              {(inv.creditedAmount ?? 0) > 0 && (
+                <Row label="Credits applied" value={`− ${money(inv.creditedAmount)}`} />
+              )}
               <Row label="Balance Due" value={money(balanceDue)} bold />
+              {(inv.refundedAmount ?? 0) > 0 && (
+                <Row label="Refunds recorded" value={money(inv.refundedAmount)} />
+              )}
             </div>
             <DownloadLink
               href={printUrl(token, `invoice/${inv.id}`)}

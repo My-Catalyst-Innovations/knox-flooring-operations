@@ -14,6 +14,7 @@ export const quickbooksConnectionsTable = pgTable("quickbooks_connections", {
   readinessStatus: text("readiness_status").notNull().default("reconciliation_required"),
   lastSyncAt: text("last_sync_at"),
   lastCdcAt: text("last_cdc_at"),
+  lastSettlementCdcAt: text("last_settlement_cdc_at"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (table) => [uniqueIndex("quickbooks_realm_unique").on(table.realmId)]);

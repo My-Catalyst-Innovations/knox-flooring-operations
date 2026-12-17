@@ -9,6 +9,8 @@ import type { InvoiceLineItem } from './invoiceLineItem';
 import type { InvoiceStatus } from './invoiceStatus';
 
 export interface InvoiceUpdate {
+  /** Exact editVersion read when the edit began. A stale supplied version is rejected without saving. */
+  expectedEditVersion?: string;
   customerName?: string;
   lineItems?: InvoiceLineItem[];
   depositAmount?: number;

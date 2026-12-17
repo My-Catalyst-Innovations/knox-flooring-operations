@@ -57,14 +57,17 @@ export const invoiceHasMigrationCutover = () => sql<boolean>`exists (
 )`;
 
 export const requiresInvoiceReview = (
-  invoice: Pick<InvoiceRow, "taxAmount" | "depositAmount" | "discountAmount" | "paidAmount">,
+  invoice: Pick<InvoiceRow, "taxAmount" | "depositAmount" | "discountAmount" | "paidAmount"> &
+    Partial<Pick<InvoiceRow, "creditedAmount" | "refundedAmount">>,
   hasMigrationCutover = false,
 ) =>
   hasMigrationCutover ||
   invoice.taxAmount !== 0 ||
   invoice.depositAmount !== 0 ||
   invoice.discountAmount !== 0 ||
-  invoice.paidAmount !== 0;
+  invoice.paidAmount !== 0 ||
+  (invoice.creditedAmount ?? 0) !== 0 ||
+  (invoice.refundedAmount ?? 0) !== 0;
 
 export function invoiceReviewFingerprint(
   company: Company,
