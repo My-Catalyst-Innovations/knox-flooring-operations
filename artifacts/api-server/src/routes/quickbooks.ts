@@ -420,7 +420,8 @@ router.post("/quickbooks/queue/approve", domainRoute(async (req, res) => {
     throw error;
   }
   await audit("quickbooks.sync_approved", { userId: req.auth!.userId, details: { ids: changed.map(entry => entry.id) } });
-  void processQuickBooksQueue(); res.json(changed);
+  if (changed.length) void processQuickBooksQueue();
+  res.json(changed);
 }));
 router.post("/quickbooks/queue/:id/retry", async (req, res) => { const now = new Date().toISOString(); const [row] = await db.update(quickbooksSyncJobsTable).set({ status: "retry", nextAttemptAt: now, lastError: null, updatedAt: now }).where(and(eq(quickbooksSyncJobsTable.id, String(req.params.id)), inArray(quickbooksSyncJobsTable.status, ["failed", "retry"]), genericApproval())).returning(); if (!row) { res.status(404).json({ error: "Sync job not found" }); return; } void processQuickBooksQueue(); res.json(row); });
 

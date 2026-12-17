@@ -1220,7 +1220,8 @@ try {
         [randomUUID(), entity, localId, remoteId, realm],
       );
   });
-  let staleAtPreferences = false;
+  let staleAtInvoiceLookup: { number: string; queueId: string } | undefined;
+  let syntheticProviderReads = 0;
   const remoteInvoices: any[] = [];
   globalThis.fetch = (async (input: any, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -1233,10 +1234,27 @@ try {
         status: 200,
         headers: { "content-type": "application/json" },
       });
+    assert.ok(url.pathname.startsWith(`/v3/company/${realm}/`));
+    if (!init?.method || init.method === "GET") syntheticProviderReads++;
     if (url.pathname.endsWith("/query")) {
       const statement = url.searchParams.get("query") ?? "";
+      if (statement === "select * from TaxCode") {
+        return json({
+          QueryResponse: { TaxCode: [{ Id: "NON", Taxable: false, TaxGroup: false }] },
+        });
+      }
       const match = /DocNumber = '([^']+)'/.exec(statement);
       assert.ok(match);
+      if (staleAtInvoiceLookup?.number === match[1]) {
+        const { queueId } = staleAtInvoiceLookup;
+        staleAtInvoiceLookup = undefined;
+        const queued = await pool.query("SELECT status FROM quickbooks_sync_jobs WHERE id=$1", [queueId]);
+        assert.equal(queued.rows[0]?.status, "processing");
+        await pool.query(
+          "UPDATE jobs SET scope_of_work='Changed immediately before actual provider submit',revision=revision+1 WHERE id=$1",
+          [jobId],
+        );
+      }
       return json({
         QueryResponse: {
           Invoice: remoteInvoices.filter((row) => row.DocNumber === match[1]),
@@ -1244,20 +1262,31 @@ try {
       });
     }
     if (url.pathname.endsWith("/preferences")) {
-      if (staleAtPreferences) {
-        staleAtPreferences = false;
-        await pool.query(
-          "UPDATE jobs SET scope_of_work='Changed immediately before actual provider submit',revision=revision+1 WHERE id=$1",
-          [jobId],
-        );
-      }
       return json({
-        Preferences: { SalesFormsPrefs: { CustomTxnNumbers: true } },
+        Preferences: {
+          CurrencyPrefs: { HomeCurrency: { value: "USD" }, MultiCurrencyEnabled: false },
+          SalesFormsPrefs: { CustomTxnNumbers: true },
+          TaxPrefs: { UsingSalesTax: true },
+        },
       });
+    }
+    if (url.pathname.endsWith("/customer/100")) {
+      return json({
+        Customer: { Id: "100", Active: true, DisplayName: "Synthetic customer", CurrencyRef: { value: "USD" }, Taxable: true },
+      });
+    }
+    if (url.pathname.endsWith("/item/200")) {
+      return json({ Item: { Id: "200", Active: true, Type: "Service" } });
     }
     if (url.pathname.endsWith("/invoice") && init?.method === "POST") {
       const document = JSON.parse(String(init.body));
-      assert.ok(url.searchParams.get("requestid"));
+      assert.match(url.searchParams.get("requestid") ?? "", /^cwinv-[a-f0-9]{44}$/);
+      assert.equal(document.DocNumber, connectedInvoice.invoiceNumber);
+      assert.deepEqual(document.CustomerRef, { value: "100" });
+      assert.equal(document.Line.length, 1);
+      assert.deepEqual(document.Line[0].SalesItemLineDetail.ItemRef, { value: "200" });
+      assert.deepEqual(document.Line[0].SalesItemLineDetail.TaxCodeRef, { value: "NON" });
+      assert.ok(!Object.hasOwn(document, "TxnTaxDetail"));
       const invoice = (
         await pool.query("SELECT id FROM invoices WHERE invoice_number=$1", [
           document.DocNumber,
@@ -1285,6 +1314,8 @@ try {
         SyncToken: "0",
         TotalAmt: total,
         Balance: total,
+        Deposit: 0,
+        LinkedTxn: [],
       };
       remoteInvoices.push(remote);
       return json({ Invoice: remote });
@@ -1321,18 +1352,62 @@ try {
     throw Error(`Queue did not reach ${status}`);
   };
   const queued = await queueFor(connectedInvoice.id);
-  const approvedQueue = await call(owner, "POST", "/quickbooks/queue/approve", {
-    ids: [queued.id],
-  });
-  assert.equal(
-    approvedQueue[0].payload.migrationCutoverApproval.company.connectionId,
-    connectionId,
+  assert.ok(queued);
+  const entries = await call(owner, "GET", "/quickbooks/queue");
+  const listed = entries.find((entry: { id: string }) => entry.id === queued.id);
+  assert.equal(listed?.accountingReviewRequired, true);
+  assert.equal(listed?.localId, connectedInvoice.id);
+  assert.deepEqual(
+    await call(owner, "POST", "/quickbooks/queue/approve", { ids: [queued.id] }),
+    [],
   );
+  assert.deepEqual(await queueFor(connectedInvoice.id), queued);
+  assert.equal(syntheticProviderReads, 0);
+  assert.equal(simulatedInvoicePosts, 0);
+
+  const accountingChoice = { taxableLineIds: [] };
+  const reviewPath = (id: string) => `/quickbooks/queue/${id}/accounting`;
+  const previewAccounting = async (id: string) =>
+    call(owner, "POST", `${reviewPath(id)}/preview`, accountingChoice);
+  const approveAccounting = async (id: string, fingerprint: string) =>
+    call(owner, "POST", `${reviewPath(id)}/approve`, { request: accountingChoice, fingerprint });
+  const source = await call(owner, "GET", reviewPath(queued.id));
+  assert.equal(source.invoiceNumber, connectedInvoice.invoiceNumber);
+  assert.equal(source.connectionId, connectionId);
+  assert.equal(source.tax, 0);
+  const preview = await previewAccounting(queued.id);
+  assert.equal(preview.realmId, realm);
+  assert.equal(preview.connectionId, connectionId);
+  assert.equal(preview.total, 10);
+  assert.equal(preview.balance, 10);
+  assert.equal(preview.tax, 0);
+  assert.equal(preview.attempt.document.Line[0].SalesItemLineDetail.TaxCodeRef.value, "NON");
+  assert.ok(!Object.hasOwn(preview.attempt.document, "TxnTaxDetail"));
+  assert.equal(preview.evidence.migrationCutover.grossCents, 1000);
+  const approved = await approveAccounting(queued.id, preview.fingerprint);
+  assert.equal(approved.id, queued.id);
+  assert.deepEqual(approved.payload.quickBooksAccountingReview, {
+    request: accountingChoice, fingerprint: preview.fingerprint,
+  });
   await waitQueue(queued.id, "completed");
   assert.equal(simulatedInvoicePosts, 1);
-  checks.push(
-    "actual owner approval freezes company/cutover proof; actual worker POST sees durable immutable submission claim",
+  assert.equal(remoteInvoices[0].TotalAmt, 10);
+  assert.equal(remoteInvoices[0].Balance, 10);
+  assert.equal(remoteInvoices[0].Deposit, 0);
+  assert.deepEqual(remoteInvoices[0].LinkedTxn, []);
+  const invoiceLinks = async (invoiceId: string) => context(0, async () =>
+    (await pool.query(
+      "SELECT quickbooks_id,realm_id,environment,status,sync_token FROM quickbooks_entity_mappings WHERE entity_type='invoice' AND local_id=$1",
+      [invoiceId],
+    )).rows,
   );
+  assert.deepEqual(await invoiceLinks(connectedInvoice.id), [{
+    quickbooks_id: remoteInvoices[0].Id, realm_id: realm, environment: "sandbox", status: "linked", sync_token: "0",
+  }]);
+  checks.push(
+    "actual owner review freezes company/cutover/zero-tax terms; generic approval is refused and actual worker verifies one exact unpaid invoice under its durable submission claim",
+  );
+
   const driftInvoice = await call(
       owner,
       "POST",
@@ -1341,12 +1416,19 @@ try {
       201,
     ),
     driftQueue = await queueFor(driftInvoice.id);
-  staleAtPreferences = true;
-  await call(owner, "POST", "/quickbooks/queue/approve", {
-    ids: [driftQueue.id],
-  });
+  assert.ok(driftQueue);
+  const driftPreview = await previewAccounting(driftQueue.id);
+  staleAtInvoiceLookup = { number: driftInvoice.invoiceNumber, queueId: driftQueue.id };
+  await approveAccounting(driftQueue.id, driftPreview.fingerprint);
   const failed = await waitQueue(driftQueue.id, "failed");
+  assert.equal(staleAtInvoiceLookup, undefined);
   assert.match(failed.last_error, /stale|changed/);
+  assert.deepEqual(await invoiceLinks(driftInvoice.id), []);
+  const driftClaim = await context(0, () => pool.query(
+    "SELECT submission_locked FROM job_cutover_invoice_requests WHERE invoice_id=$1",
+    [driftInvoice.id],
+  ));
+  assert.equal(driftClaim.rows[0].submission_locked, false);
   assert.equal(simulatedInvoicePosts, 1);
   checks.push(
     "scope changed between provider preparation and actual POST is refused with zero additional provider writes",
