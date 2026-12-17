@@ -195,3 +195,119 @@ it("keeps the exact job details available but blocks linking a changed customer 
   expect(within(current).getByRole("button", { name: /Link to/ })).toBeDisabled();
   expect(state.fetch.mock.calls.some(([path]) => path.includes("/entity-mappings/"))).toBe(false);
 });
+
+function mockExistingCustomerChoices(company = { realmId: "111", environment: "sandbox", name: "Reconciled sandbox" }, connectionChanges = false) {
+  const original = state.fetch.getMockImplementation()!;
+  let reconciled = false;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => {
+    if (path === "/api/quickbooks/status" && connectionChanges && reconciled) return {
+      configured: true, demoAvailable: false,
+      connection: { connected: true, status: "connected", realmId: company.realmId, companyName: "Old status label",
+        environment: company.environment, readinessStatus: "ready" },
+    };
+    if (path !== "/api/quickbooks/reconcile") return original(path, options);
+    reconciled = true;
+    return {
+      company,
+      connectionId: "connected-sandbox",
+      candidates: [
+        { entityType: "customer", localId: "job-new", localName: "Imported customer", customerId: "50505c52-0bb6-4d79-807c-8d01c55b5196", matches: [] },
+        { entityType: "customer", localId: "job-existing", localName: "Imported customer", customerId: null, hasExistingLink: true, matches: [] },
+      ],
+      lists: {
+        vendor: [], item: [], account: [],
+        customer: [
+          { Id: "65", DisplayName: "Existing sandbox customer", Active: true },
+          { Id: "75", DisplayName: "Existing sandbox customer", Active: true },
+          { Id: "90", DisplayName: "Inactive sandbox customer", Active: false },
+          { Id: "../other", DisplayName: "Invalid identity", Active: true },
+        ],
+      },
+    };
+  });
+  state.jobRefetch.mockResolvedValue({ isError: false, data: [
+    { id: "job-existing", jobNumber: "J-1019", customerName: "Imported customer" },
+    { id: "job-new", jobNumber: "J-1020", customerName: "Imported customer" },
+  ] });
+}
+
+it("links only a deliberately selected active QuickBooks customer to the exact imported job", async () => {
+  mockExistingCustomerChoices();
+  render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const card = within(await screen.findByRole("group", { name: "Customer mapping for J-1020" }));
+  const linked = within(screen.getByRole("group", { name: "Customer mapping for J-1019" }));
+  expect(linked.queryByRole("button", { name: "Choose existing QuickBooks customer" })).not.toBeInTheDocument();
+  const choose = card.getByRole("button", { name: "Choose existing QuickBooks customer" });
+  await waitFor(() => expect(choose).toBeEnabled());
+  fireEvent.click(choose);
+  const picker = card.getByRole("combobox", { name: "QuickBooks customer for J-1020" });
+  const link = card.getByRole("button", { name: "Link selected customer" });
+  expect(link).toBeDisabled();
+  expect(within(picker).getByRole("option", { name: "Existing sandbox customer · ID 65" })).toBeInTheDocument();
+  expect(within(picker).getByRole("option", { name: "Existing sandbox customer · ID 75" })).toBeInTheDocument();
+  expect(within(picker).queryByRole("option", { name: /inactive|invalid/i })).not.toBeInTheDocument();
+
+  fireEvent.change(card.getByRole("searchbox", { name: "Find QuickBooks customer for J-1020" }), { target: { value: "65" } });
+  expect(within(picker).queryByRole("option", { name: /ID 75/ })).not.toBeInTheDocument();
+  fireEvent.change(picker, { target: { value: "65" } });
+  expect(card.getByText("Link J-1020 to Existing sandbox customer (ID 65) in Reconciled sandbox.")).toBeVisible();
+  expect(state.fetch.mock.calls.some(([path]) => path.includes("/entity-mappings/"))).toBe(false);
+  fireEvent.click(link);
+  await waitFor(() => expect(state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/"))).toEqual([
+    ["/api/quickbooks/entity-mappings/customer/job-new", {
+      method: "PUT", responseType: "json",
+      body: JSON.stringify({
+        decision: "link", quickbooksId: "65", connectionId: "connected-sandbox",
+        expectedCustomerName: "Imported customer", expectedCustomerId: "50505c52-0bb6-4d79-807c-8d01c55b5196",
+        expectedQuickBooksName: "Existing sandbox customer", manualCustomerLink: true,
+      }),
+    }],
+  ]));
+  expect(state.fetch.mock.calls.some(([path]) => path === "/api/quickbooks/queue/approve")).toBe(false);
+});
+
+it("clears the unconfirmed customer choice when the owner imports fresh reconciliation results", async () => {
+  mockExistingCustomerChoices();
+  render(<QuickBooksSettings />);
+  const reconcile = await screen.findByRole("button", { name: "Import & reconcile" });
+  fireEvent.click(reconcile);
+  const card = within(await screen.findByRole("group", { name: "Customer mapping for J-1020" }));
+  const choose = card.getByRole("button", { name: "Choose existing QuickBooks customer" });
+  await waitFor(() => expect(choose).toBeEnabled());
+  fireEvent.click(choose);
+  fireEvent.change(card.getByRole("combobox", { name: "QuickBooks customer for J-1020" }), { target: { value: "75" } });
+  expect(card.getByRole("button", { name: "Link selected customer" })).toBeEnabled();
+
+  fireEvent.click(reconcile);
+  const refreshed = within(await screen.findByRole("group", { name: "Customer mapping for J-1020" }));
+  expect(refreshed.queryByRole("button", { name: "Link selected customer" })).not.toBeInTheDocument();
+  const chooseAgain = refreshed.getByRole("button", { name: "Choose existing QuickBooks customer" });
+  await waitFor(() => expect(chooseAgain).toBeEnabled());
+  fireEvent.click(chooseAgain);
+  expect(refreshed.getByRole("combobox", { name: "QuickBooks customer for J-1020" })).toHaveValue("");
+  expect(refreshed.getByRole("button", { name: "Link selected customer" })).toBeDisabled();
+  expect(state.fetch.mock.calls.some(([path]) => path.includes("/entity-mappings/"))).toBe(false);
+});
+
+it("requires a fresh reconciliation if the response was loaded from a different realm than the displayed connection", async () => {
+  mockExistingCustomerChoices({ realmId: "222", environment: "sandbox", name: "New reconciled company" }, true);
+  render(<QuickBooksSettings />);
+
+  const reconcile = await screen.findByRole("button", { name: "Import & reconcile" });
+  fireEvent.click(reconcile);
+  const first = within(await screen.findByRole("group", { name: "Customer mapping for J-1020" }));
+  expect(first.queryByRole("button", { name: "Choose existing QuickBooks customer" })).not.toBeInTheDocument();
+  expect(screen.getByText(/connected QuickBooks company could not be confirmed/)).toBeVisible();
+  await screen.findByText("Old status label");
+  expect(first.queryByRole("button", { name: "Choose existing QuickBooks customer" })).not.toBeInTheDocument();
+
+  fireEvent.click(reconcile);
+  const second = within(await screen.findByRole("group", { name: "Customer mapping for J-1020" }));
+  const choose = second.getByRole("button", { name: "Choose existing QuickBooks customer" });
+  await waitFor(() => expect(choose).toBeEnabled());
+  fireEvent.click(choose);
+  fireEvent.change(second.getByRole("combobox", { name: "QuickBooks customer for J-1020" }), { target: { value: "65" } });
+  expect(second.getByText("Link J-1020 to Existing sandbox customer (ID 65) in New reconciled company.")).toBeVisible();
+  expect(state.fetch.mock.calls.some(([path]) => path.includes("/entity-mappings/"))).toBe(false);
+});

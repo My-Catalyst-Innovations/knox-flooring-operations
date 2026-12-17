@@ -43,8 +43,20 @@ type QueueItem = {
     demoResult?: { id: string; direction: string; completedAt: string };
   };
 };
-type Candidate = { entityType: string; localId: string; localName: string; matches: { id: string; name: string; confidence: string }[] };
+type Candidate = {
+  entityType: string;
+  localId: string;
+  localName: string;
+  customerId?: string | null;
+  linkedQuickBooksId?: string | null;
+  hasExistingLink?: boolean;
+  matches: { id: string; name: string; confidence: string }[];
+};
 type ReconciliationJob = { id: string; jobNumber: string; customerName: string };
+type QuickBooksCustomer = { Id: string; DisplayName?: string; Active?: boolean };
+type CustomerChoice = { id: string; name: string };
+type ReconciledCompany = { realmId: string; environment: string; name: string | null };
+const emptyCustomerChoice = { jobId: "", search: "", customerId: "" };
 
 function reconciliationJob(candidate: Candidate, jobs?: ReconciliationJob[]) {
   const matches = jobs?.filter((job) => job.id === candidate.localId && typeof job.jobNumber === "string" && !!job.jobNumber.trim() && typeof job.customerName === "string") ?? [];
@@ -68,6 +80,11 @@ export function QuickBooksSettings() {
   const [vendors, setVendors] = useState<SandboxVendor[]>([]);
   const [accounts, setAccounts] = useState<SandboxAccount[]>([]);
   const [catalog, setCatalog] = useState<QuickBooksCatalogItems>();
+  const [customerCatalog, setCustomerCatalog] = useState<{
+    connectionId: string; company: ReconciledCompany; customers: CustomerChoice[];
+  }>();
+  const [customerCatalogNeedsRefresh, setCustomerCatalogNeedsRefresh] = useState(false);
+  const [manualCustomer, setManualCustomer] = useState(emptyCustomerChoice);
   const [manualItem, setManualItem] = useState({ productId: "", itemId: "" });
   const [busy, setBusy] = useState("");
   const load = async () => {
@@ -95,6 +112,9 @@ export function QuickBooksSettings() {
   };
   const connect = async () => {
     if (!status?.configured || unresolvedRevocation) throw new Error("Resolve the saved grant's revocation before reconnecting.");
+    setCustomerCatalog(undefined);
+    setCustomerCatalogNeedsRefresh(false);
+    setManualCustomer(emptyCustomerChoice);
     const result = await customFetch<{ authorizationUrl: string }>("/api/quickbooks/connect", { responseType: "json" });
     const destination = quickBooksAuthorizationDestination(result.authorizationUrl);
     if (!destination) throw new Error("QuickBooks returned an unexpected authorization destination.");
@@ -102,6 +122,9 @@ export function QuickBooksSettings() {
   };
   const disconnect = async (retryRevocation = false) => {
     setBusy("disconnect");
+    setCustomerCatalog(undefined);
+    setCustomerCatalogNeedsRefresh(false);
+    setManualCustomer(emptyCustomerChoice);
     try {
       const result = await customFetch<{ revocation: string; message: string }>("/api/quickbooks/disconnect", { method: "POST", body: JSON.stringify({ retryRevocation }), responseType: "json" });
       toast({ title: result.revocation === "confirmed" ? "QuickBooks access revoked" : "Intuit revocation not confirmed", description: result.message });
@@ -115,7 +138,15 @@ export function QuickBooksSettings() {
   const reconcile = async () => {
     setCandidates([]);
     setReconciledJobs(undefined);
-    const result = await customFetch<{ candidates: Candidate[]; connectionId: string; lists: { vendor: SandboxVendor[]; item: QuickBooksCatalogItem[]; account: SandboxAccount[] } }>("/api/quickbooks/reconcile", { method: "POST", responseType: "json" });
+    setCustomerCatalog(undefined);
+    setCustomerCatalogNeedsRefresh(false);
+    setManualCustomer(emptyCustomerChoice);
+    const result = await customFetch<{
+      candidates: Candidate[];
+      connectionId: string;
+      company?: ReconciledCompany;
+      lists: { vendor: SandboxVendor[]; item: QuickBooksCatalogItem[]; account: SandboxAccount[]; customer?: QuickBooksCustomer[] };
+    }>("/api/quickbooks/reconcile", { method: "POST", responseType: "json" });
     const jobs = await jobIdentities.refetch();
     if (!jobs.isError && Array.isArray(jobs.data)) setReconciledJobs(jobs.data);
     setCandidates(result.candidates);
@@ -123,8 +154,36 @@ export function QuickBooksSettings() {
     setVendors(result.lists.vendor);
     setAccounts(result.lists.account ?? []);
     setCatalog({ connectionId: result.connectionId, items: result.lists.item });
+    const customers = (result.lists.customer ?? []).flatMap((customer) =>
+      customer.Active === true && /^\d{1,30}$/.test(customer.Id) && customer.DisplayName?.trim()
+        ? [{ id: customer.Id, name: customer.DisplayName }]
+        : [],
+    );
+    const company = result.company;
+    if (!customers.length) return;
+    if (!company?.realmId || !company.environment || !status?.connection.connected
+      || company.realmId !== status.connection.realmId || company.environment !== status.connection.environment) {
+      setCustomerCatalogNeedsRefresh(true);
+      return;
+    }
+    setCustomerCatalog({ connectionId: result.connectionId, company, customers });
   };
-  const decide = async (candidate: Candidate, decision: "link" | "ignore", quickbooksId = "") => {
+  const currentCustomerCatalog = customerCatalog
+    && status?.connection.connected
+    && customerCatalog.connectionId === reconciledConnection
+    && customerCatalog.company.realmId === status.connection.realmId
+    && customerCatalog.company.environment === status.connection.environment
+    ? customerCatalog
+    : undefined;
+  useEffect(() => {
+    if (customerCatalog && !currentCustomerCatalog) {
+      setCustomerCatalog(undefined);
+      setCustomerCatalogNeedsRefresh(true);
+      setManualCustomer(emptyCustomerChoice);
+    }
+  }, [customerCatalog, currentCustomerCatalog]);
+  const currentCustomerChoices = currentCustomerCatalog?.customers ?? [];
+  const decide = async (candidate: Candidate, decision: "link" | "ignore", quickbooksId = "", manualCustomerLink = false) => {
     if (candidate.entityType === "customer") {
       const job = reconciliationJob(candidate, reconciledJobs);
       if (!job || job.customerName !== candidate.localName) {
@@ -132,9 +191,23 @@ export function QuickBooksSettings() {
         return;
       }
     }
-    const saved = await run(`map-${candidate.localId}`, () => customFetch(`/api/quickbooks/entity-mappings/${candidate.entityType}/${candidate.localId}`, { method: "PUT", body: JSON.stringify({ decision, quickbooksId, connectionId: reconciledConnection }), responseType: "json" }), `${candidate.localName} reconciled`);
+    const reviewedCustomer = manualCustomerLink ? currentCustomerChoices.find((customer) => customer.id === quickbooksId) : undefined;
+    if (manualCustomerLink && (decision !== "link" || candidate.entityType !== "customer" || candidate.linkedQuickBooksId
+      || candidate.hasExistingLink || candidate.customerId === undefined || manualCustomer.jobId !== candidate.localId || !reviewedCustomer)) return;
+    const saved = await run(`map-${candidate.localId}`, () => customFetch(`/api/quickbooks/entity-mappings/${candidate.entityType}/${candidate.localId}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        decision, quickbooksId, connectionId: reconciledConnection,
+        ...(reviewedCustomer ? {
+          expectedCustomerName: candidate.localName, expectedCustomerId: candidate.customerId,
+          expectedQuickBooksName: reviewedCustomer.name, manualCustomerLink: true,
+        } : {}),
+      }),
+      responseType: "json",
+    }), `${candidate.localName} reconciled`);
     if (saved) {
       setCandidates((value) => value.filter((item) => item.localId !== candidate.localId || item.entityType !== candidate.entityType));
+      setManualCustomer(emptyCustomerChoice);
       setManualItem({ productId: "", itemId: "" });
     }
   };
@@ -207,10 +280,21 @@ export function QuickBooksSettings() {
     {status && !status.demoAvailable && <VendorBillSandbox key="review" mode="review" vendors={[]} />}
     {status?.demoAvailable && !status.connection.connected && <VendorBillSandbox key="simulated" mode="simulated" vendors={[]} />}
 
-    {candidates.length > 0 && <Card><CardHeader><CardTitle>Reconcile existing records</CardTitle><CardDescription>Review each job's customer or catalog product before confirming its QuickBooks link.</CardDescription></CardHeader><CardContent className="space-y-2">{candidates.map((candidate) => {
+    {candidates.length > 0 && <Card><CardHeader><CardTitle>Reconcile existing records</CardTitle><CardDescription>Review each job's customer or catalog product before confirming its QuickBooks link.</CardDescription></CardHeader><CardContent className="space-y-2">
+    {(customerCatalogNeedsRefresh || customerCatalog && !currentCustomerCatalog) &&
+      <p role="status" className="text-sm text-amber-700">The connected QuickBooks company could not be confirmed for customer selection. Use Import &amp; reconcile again to load the current company's customers.</p>}
+    {candidates.map((candidate) => {
       const isCustomer = candidate.entityType === "customer";
       const job = isCustomer ? reconciliationJob(candidate, reconciledJobs) : undefined;
       const identityReady = !isCustomer || !!job && job.customerName === candidate.localName;
+      const canChooseCustomer = isCustomer && !!job && identityReady && !candidate.hasExistingLink && !candidate.linkedQuickBooksId
+        && candidate.customerId !== undefined && currentCustomerChoices.length > 0;
+      const choosingCustomer = canChooseCustomer && manualCustomer.jobId === candidate.localId;
+      const customerSearch = manualCustomer.search.trim().toLowerCase();
+      const visibleCustomers = choosingCustomer ? currentCustomerChoices.filter((customer) =>
+        customer.id.includes(customerSearch) || customer.name.toLowerCase().includes(customerSearch),
+      ) : [];
+      const selectedCustomer = visibleCustomers.find((customer) => customer.id === manualCustomer.customerId);
       return <div key={`${candidate.entityType}-${candidate.localId}`} role="group" aria-label={isCustomer ? `Customer mapping for ${job?.jobNumber ?? "unverified job"}` : `Product mapping for ${candidate.localName}`} className="rounded-lg border p-3">
         <div className="font-medium">{job && <span>{job.jobNumber} · </span>}{candidate.localName} <span className="text-xs font-normal text-muted-foreground">({candidate.entityType})</span></div>
         {job && <a className="mt-1 inline-block text-sm underline" href={`/jobs/${encodeURIComponent(job.id)}`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${job.jobNumber} in a new tab`}>Open job details (new tab)</a>}
@@ -218,7 +302,35 @@ export function QuickBooksSettings() {
         <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}</Button>)}
     {candidate.entityType === "item" && manualItem.productId !== candidate.localId && <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => setManualItem({ productId: candidate.localId, itemId: "" })}>Link by item ID</Button>}
     {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="flex gap-2"><Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} value={manualItem.itemId} inputMode="numeric" onChange={(event) => setManualItem({ productId: candidate.localId, itemId: event.target.value })} /><Button size="sm" variant="outline" disabled={busy !== "" || !/^\d+$/.test(manualItem.itemId)} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button></div>}
-    <Button size="sm" variant="ghost" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>{candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div></div>;
+    {canChooseCustomer && !choosingCustomer && <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => setManualCustomer({ ...emptyCustomerChoice, jobId: candidate.localId })}>Choose existing QuickBooks customer</Button>}
+    <Button size="sm" variant="ghost" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>{candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div>
+      {choosingCustomer && job && <div className="mt-3 space-y-2 rounded-md border p-3">
+        <Input
+          type="search"
+          aria-label={`Find QuickBooks customer for ${job.jobNumber}`}
+          placeholder="Search customer name or ID"
+          value={manualCustomer.search}
+          onChange={(event) => setManualCustomer({ ...manualCustomer, search: event.target.value, customerId: "" })}
+          disabled={busy !== ""}
+        />
+        <select
+          aria-label={`QuickBooks customer for ${job.jobNumber}`}
+          className="w-full rounded border bg-background p-2 text-sm"
+          value={manualCustomer.customerId}
+          onChange={(event) => setManualCustomer({ ...manualCustomer, customerId: event.target.value })}
+          disabled={busy !== ""}
+        >
+          <option value="">Choose a customer</option>
+          {visibleCustomers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name} · ID {customer.id}</option>)}
+        </select>
+        {visibleCustomers.length === 0 && <p className="text-sm text-muted-foreground">No active customers match your search.</p>}
+        {selectedCustomer && currentCustomerCatalog && <p className="text-sm">Link {job.jobNumber} to {selectedCustomer.name} (ID {selectedCustomer.id}) in {currentCustomerCatalog.company.name || currentCustomerCatalog.company.realmId}.</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={busy !== "" || !selectedCustomer} onClick={() => selectedCustomer && void decide(candidate, "link", selectedCustomer.id, true)}>Link selected customer</Button>
+          <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => setManualCustomer(emptyCustomerChoice)}>Cancel customer selection</Button>
+        </div>
+      </div>}
+    </div>;
     })}</CardContent></Card>}
 
     <Card><CardHeader><CardTitle>Real-company accounting approval queue</CardTitle><CardDescription>Operational edits never export automatically. These records remain parked until an owner connects and approves a real QuickBooks company.</CardDescription></CardHeader><CardContent className="space-y-3">

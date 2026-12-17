@@ -1,0 +1,136 @@
+import { beforeEach, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  selected: [] as Record<string, unknown>[],
+  claimed: [] as Record<string, unknown>[],
+  selection: vi.fn(),
+  update: vi.fn(),
+  invoiceLookup: vi.fn(),
+  providerRequest: vi.fn(),
+  providerQuery: vi.fn(),
+}));
+
+vi.mock("@workspace/db", async () => {
+  const schema = await import("../../../../lib/db/src/schema/index");
+  const { PgDialect } = await import("drizzle-orm/pg-core");
+  const dialect = new PgDialect();
+  return {
+    ...schema,
+    db: {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: (condition: Parameters<typeof dialect.sqlToQuery>[0]) => {
+            const query = dialect.sqlToQuery(condition);
+            if (table === schema.quickbooksSyncJobsTable) {
+              return {
+                orderBy: () => ({
+                  limit: async (limit: number) => {
+                    state.selection(query, limit);
+                    return state.selected;
+                  },
+                }),
+              };
+            }
+            if (table !== schema.invoicesTable) throw new Error("Unexpected table");
+            return {
+              limit: async () => {
+                state.invoiceLookup(query.params);
+                return [];
+              },
+            };
+          },
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (values: Record<string, unknown>) => ({
+          where: (condition: Parameters<typeof dialect.sqlToQuery>[0]) => {
+            if (table !== schema.quickbooksSyncJobsTable) throw new Error("Unexpected table");
+            state.update(values, dialect.sqlToQuery(condition));
+            if (values.status === "processing") return { returning: async () => state.claimed };
+            return Promise.resolve();
+          },
+        }),
+      }),
+    },
+  };
+});
+
+vi.mock("./quickbooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./quickbooks")>()),
+  getConnection: async () => ({ status: "connected" }),
+  qboQuery: state.providerQuery,
+  qboRequest: state.providerRequest,
+}));
+
+vi.mock("./logger", () => ({ logger: { error: vi.fn() } }));
+
+import { processQuickBooksQueue } from "./quickbooks-worker";
+
+const target = {
+  id: "reviewed-queue-id",
+  entityType: "invoice",
+  localId: "selected-invoice-id",
+  status: "approved",
+  attempts: 0,
+  updatedAt: "2026-12-17T08:30:00.000Z",
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.selected = [];
+  state.claimed = [];
+});
+
+it("looks up and claims only the selected reviewed invoice and processes the claimed record", async () => {
+  state.selected = [target];
+  state.claimed = [{ ...target, localId: "claimed-invoice-id", status: "processing", attempts: 1 }];
+
+  await processQuickBooksQueue(target.id);
+
+  expect(state.selection).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      sql: expect.stringMatching(/"status" in.*"next_attempt_at" <=.*"id" =.*"entity_type" =.*"payload" \?/),
+      params: expect.arrayContaining(["approved", "retry", target.id, "invoice", "quickBooksAccountingReview"]),
+    }),
+    1,
+  );
+  expect(state.update.mock.calls.map(([values]) => values.status)).toEqual(["processing", "failed"]);
+  expect(state.update.mock.calls[0][1].params).toContain(target.id);
+  expect(state.update.mock.calls[1][1].params).toEqual([target.id]);
+  expect(state.invoiceLookup).toHaveBeenCalledExactlyOnceWith(["claimed-invoice-id"]);
+  expect(state.providerRequest).not.toHaveBeenCalled();
+  expect(state.providerQuery).not.toHaveBeenCalled();
+});
+
+it("keeps the ready-time and version checks in the claim and skips a row another worker changed", async () => {
+  state.selected = [target];
+
+  await processQuickBooksQueue(target.id);
+
+  expect(state.update).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ status: "processing", attempts: 1 }),
+    expect.objectContaining({
+      sql: expect.stringMatching(/"next_attempt_at" <=.*"status" =.*"attempts" =.*"updated_at" =/),
+      params: expect.arrayContaining([target.id, target.status, target.attempts, target.updatedAt]),
+    }),
+  );
+  expect(state.invoiceLookup).not.toHaveBeenCalled();
+  expect(state.providerRequest).not.toHaveBeenCalled();
+  expect(state.providerQuery).not.toHaveBeenCalled();
+});
+
+it("retains interruption recovery and due batch selection for the scheduled run", async () => {
+  await processQuickBooksQueue();
+
+  expect(state.update).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ status: "failed" }),
+    expect.objectContaining({ params: expect.arrayContaining(["customer", "estimate", "processing"]) }),
+  );
+  expect(state.selection).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      sql: expect.not.stringContaining('"payload" ?'),
+      params: expect.arrayContaining(["approved", "retry"]),
+    }),
+    10,
+  );
+});

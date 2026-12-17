@@ -170,12 +170,19 @@ router.post("/quickbooks/reconcile", async (req, res) => {
   const [current] = await db.update(quickbooksConnectionsTable).set({ lastSyncAt: new Date().toISOString(), updatedAt: new Date().toISOString() }).where(and(eq(quickbooksConnectionsTable.id, connection.id), eq(quickbooksConnectionsTable.status, "connected"))).returning({ id: quickbooksConnectionsTable.id });
   if (!current) { res.status(409).json({ error: "The QuickBooks connection changed during reconciliation. Reconcile again." }); return; }
   const localJobs = await db.select().from(jobsTable); const localProducts = await db.select().from(productsTable); const norm = (v: unknown) => String(v ?? "").trim().toLowerCase().replace(/[^a-z0-9@]/g, "");
-  const savedLinks=await db.select().from(quickbooksEntityMappingsTable).where(and(eq(quickbooksEntityMappingsTable.status,"linked"),eq(quickbooksEntityMappingsTable.realmId,connection.realmId),eq(quickbooksEntityMappingsTable.environment,connection.environment)));
+  const links = await db.select().from(quickbooksEntityMappingsTable).where(eq(quickbooksEntityMappingsTable.status, "linked"));
+  const savedLinks = links.filter(link => link.realmId === connection.realmId && link.environment === connection.environment);
+  const jobsWithLinks = new Set(links.filter(link => link.entityType === "customer").map(link => link.localId));
   const customers = result.customer;
   const items = result.item.filter((item) => item.Active !== false && item.Type !== "Category");
   const normalizeSku = (value: string | undefined) => value?.trim().toLowerCase() || "";
   const candidates = [
-    ...localJobs.map(local => ({entityType:"customer",localId:local.id,localName:local.customerName,matches:customerReconciliationMatches(local,customers,savedLinks.find(link=>link.entityType==="customer"&&link.localId===local.id)?.quickbooksId)})),
+    ...localJobs.map(local => {
+      const linkedQuickBooksId = savedLinks.find(link => link.entityType === "customer" && link.localId === local.id)?.quickbooksId;
+      return { entityType: "customer", localId: local.id, localName: local.customerName, customerId: local.customerId,
+        linkedQuickBooksId, hasExistingLink: jobsWithLinks.has(local.id),
+        matches: customerReconciliationMatches(local, customers, linkedQuickBooksId) };
+    }),
     ...localProducts.map((local) => {
       const sku = normalizeSku(local.sku);
       const saved=savedLinks.find(link=>link.entityType==="item"&&link.localId===local.id);
@@ -188,7 +195,9 @@ router.post("/quickbooks/reconcile", async (req, res) => {
       };
     }),
   ];
-  await audit("quickbooks.reconciliation_loaded", { userId: req.auth!.userId, details: Object.fromEntries(Object.entries(result).map(([k, v]) => [k, v.length])) }); res.json({ lists: result, candidates, connectionId: connection.id });
+  await audit("quickbooks.reconciliation_loaded", { userId: req.auth!.userId, details: Object.fromEntries(Object.entries(result).map(([k, v]) => [k, v.length])) });
+  res.json({ lists: result, candidates, connectionId: connection.id,
+    company: { realmId: connection.realmId, environment: connection.environment, name: connection.companyName } });
 });
 
 const serviceCategorySchema = z.enum(invoiceServiceCategories);
@@ -255,7 +264,71 @@ router.put("/quickbooks/invoice-service-mappings/:category", requireOwner, domai
 }));
 
 router.get("/quickbooks/mappings", async (_req, res) => res.json({ entities: await db.select().from(quickbooksEntityMappingsTable), accounting: await db.select().from(quickbooksAccountingMappingsTable) }));
-router.put("/quickbooks/entity-mappings/:entityType/:localId", async (req, res) => {
+
+const manualCustomerLinkInput = z.object({
+  decision: z.literal("link"),
+  manualCustomerLink: z.literal(true),
+  connectionId: z.string().min(1).max(128),
+  quickbooksId: z.string().regex(/^\d{1,30}$/),
+  expectedCustomerId: z.string().min(1).max(128).nullable(),
+  expectedCustomerName: z.string().trim().min(1).max(500),
+  expectedQuickBooksName: z.string().trim().min(1).max(500),
+}).strict();
+
+async function saveManualCustomerLink(req: Request, res: Response) {
+  if (req.params.entityType !== "customer") throw new DomainError(400, "Choose a Works job to link an existing customer.");
+  const localId = String(req.params.localId);
+  const input = parse(manualCustomerLinkInput, req.body);
+  const connection = await getConnection();
+  if (connection?.status !== "connected" || connection.id !== input.connectionId)
+    throw new DomainError(409, "The QuickBooks connection changed. Import records again before linking this customer.");
+
+  const job = { id: jobsTable.id, customerName: jobsTable.customerName, customerId: jobsTable.customerId };
+  const [original] = await db.select(job).from(jobsTable).where(eq(jobsTable.id, localId));
+  if (!original) throw new DomainError(404, "The Works job no longer exists.");
+  if (original.customerId !== input.expectedCustomerId || original.customerName.trim() !== input.expectedCustomerName)
+    throw new DomainError(409, "The Works job customer changed. Review the current job before linking a customer.");
+
+  const remote = (await qboRequest(`/customer/${input.quickbooksId}`, {}, connection.id)).Customer;
+  if (remote?.Id !== input.quickbooksId || remote.Active !== true || remote.DisplayName?.trim() !== input.expectedQuickBooksName)
+    throw new DomainError(409, "The selected QuickBooks customer changed or is unavailable. Import records again.");
+
+  const companies = quickbooksConnectionsTable;
+  const mappings = quickbooksEntityMappingsTable;
+  const mappingKey = and(eq(mappings.entityType, "customer"), eq(mappings.localId, localId));
+  const saved = await db.transaction(async tx => {
+    const [currentCompany] = await tx.select({ id: companies.id }).from(companies).where(and(
+      eq(companies.id, connection.id), eq(companies.status, "connected"),
+      eq(companies.realmId, connection.realmId), eq(companies.environment, connection.environment),
+    )).for("update");
+    if (!currentCompany) throw new DomainError(409, "The QuickBooks connection changed. Import records again.");
+    const [currentJob] = await tx.select(job).from(jobsTable).where(eq(jobsTable.id, localId)).for("update");
+    if (!currentJob || currentJob.customerId !== original.customerId || currentJob.customerName !== original.customerName)
+      throw new DomainError(409, "The Works job customer changed. Review the current job before linking a customer.");
+
+    const [existing] = await tx.select().from(mappings).where(mappingKey).for("update");
+    if (existing?.status === "linked") {
+      if (existing.quickbooksId === remote.Id && existing.realmId === connection.realmId && existing.environment === connection.environment)
+        return existing;
+      throw new DomainError(409, "This job already has a QuickBooks customer link. Review the existing link first.");
+    }
+    const now = new Date().toISOString();
+    const values = { quickbooksId: input.quickbooksId, realmId: connection.realmId, environment: connection.environment,
+      status: "linked", syncToken: String(remote.SyncToken ?? "0"), fingerprint: "", lastError: null, updatedAt: now };
+    const [linked] = existing
+      ? await tx.update(mappings).set(values).where(eq(mappings.id, existing.id)).returning()
+      : await tx.insert(mappings).values({ id: randomUUID(), entityType: "customer", localId, ...values, createdAt: now })
+        .onConflictDoNothing({ target: [mappings.entityType, mappings.localId] }).returning();
+    if (!linked) throw new DomainError(409, "A customer link was saved at the same time. Review the existing link first.");
+    return linked;
+  });
+  await audit("quickbooks.entity_reconciled", { userId: req.auth!.userId, entityType: "customer", entityId: localId,
+    details: { decision: "link", quickbooksId: input.quickbooksId, connectionId: connection.id, manualCustomerLink: true } });
+  res.json(saved);
+}
+
+router.put("/quickbooks/entity-mappings/:entityType/:localId", requireOwner, domainRoute(async (req, res) => {
+  if (req.body?.manualCustomerLink === true) { await saveManualCustomerLink(req, res); return; }
   const entityType = String(req.params.entityType); const localId = String(req.params.localId); const decision = String(req.body?.decision ?? "link"); const quickbooksId = String(req.body?.quickbooksId ?? "");
   if (entityType === invoiceServiceEntity) { res.status(400).json({ error: "Use Invoice service items to approve this mapping." }); return; }
   if (!quickbooksId && decision === "link") { res.status(400).json({ error: "quickbooksId is required to link a record" }); return; }
@@ -273,7 +346,7 @@ router.put("/quickbooks/entity-mappings/:entityType/:localId", async (req, res) 
   const values = { quickbooksId: quickbooksId || "ignored", realmId: connection?.realmId ?? null, environment: connection?.environment ?? null, status: decision === "ignore" ? "ignored" : "linked", syncToken, fingerprint: "", lastError: null, updatedAt: now };
   const [saved] = existing ? await db.update(quickbooksEntityMappingsTable).set(values).where(eq(quickbooksEntityMappingsTable.id, existing.id)).returning() : await db.insert(quickbooksEntityMappingsTable).values({ id: randomUUID(), entityType, localId, ...values, createdAt: now }).returning();
   await audit("quickbooks.entity_reconciled", { userId: req.auth!.userId, entityType, entityId: localId, details: { decision, quickbooksId } }); res.json(saved);
-});
+}));
 router.put("/quickbooks/mappings/:type/:key", async (req, res) => {
   const mappingType = String(req.params.type); const localKey = String(req.params.key); const quickbooksId = String(req.body?.quickbooksId ?? ""); if (!quickbooksId) { res.status(400).json({ error: "quickbooksId is required" }); return; }
   const now = new Date().toISOString(); const [existing] = await db.select().from(quickbooksAccountingMappingsTable).where(and(eq(quickbooksAccountingMappingsTable.mappingType, mappingType), eq(quickbooksAccountingMappingsTable.localKey, localKey))).limit(1);
@@ -355,7 +428,7 @@ router.post(`${reviewPath}/approve`, requireOwner, domainRoute(async (req, res) 
   await audit("quickbooks.invoice_accounting_approved", { userId: req.auth!.userId, entityType: "invoice", entityId: job.localId,
     details: { realmId: preview.realmId, environment: preview.environment, connectionId: preview.connectionId,
       fingerprint: review.fingerprint, existingInvoiceId: review.request.existingInvoiceId } });
-  void processQuickBooksQueue();
+  void processQuickBooksQueue(accepted.id);
   res.json(accepted);
 }));
 router.post("/quickbooks/queue", async (req, res) => {
