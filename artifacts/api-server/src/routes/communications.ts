@@ -108,7 +108,7 @@ router.get(
   }),
 );
 
-function messageFields(req: Request, channel: CommunicationChannel) {
+function messageFields(req: Request, channel: CommunicationChannel, captureOnly: boolean) {
   const input =
     channel === "email"
       ? parse(SendEmailBody, req.body)
@@ -147,18 +147,18 @@ function messageFields(req: Request, channel: CommunicationChannel) {
       "Enter a message within the channel’s length limit.",
     );
   const { leadId, customerName, customerKey: explicitCustomerKey } = input;
-  const capture = (channel==="sms"&&!!req.auth?.previewRole) || !canSendCommunication(channel, recipient);
+  const capture = captureOnly || (channel==="sms"&&!!req.auth?.previewRole) || !canSendCommunication(channel, recipient);
   const requestKey = input.idempotencyKey;
   if (requestKey !== undefined && !/^[a-zA-Z0-9._:-]{8,128}$/.test(requestKey))
     throw new DomainError(400, "Invalid send request identifier.");
-  if (!capture && !requestKey)
+  if ((!capture || captureOnly) && !requestKey)
     throw new DomainError(
       400,
       "A send request identifier is required. Reload the app and try again.",
     );
   const id = requestKey
     ? createHash("sha256")
-        .update(JSON.stringify([req.auth!.userId, channel, requestKey]))
+        .update(JSON.stringify([req.auth!.userId, captureOnly ? "sms-capture" : channel, requestKey]))
         .digest("hex")
     : randomUUID();
   const emailProvider: CommunicationInsert["emailProvider"] =
@@ -215,9 +215,9 @@ function matchesFields(
   );
 }
 
-function submit(channel: CommunicationChannel) {
+function submit(channel: CommunicationChannel, captureOnly = false) {
   return domainRoute(async (req, res) => {
-    const { id, capture, fields } = messageFields(req, channel);
+    const { id, capture, fields } = messageFields(req, channel, captureOnly);
     const texting = !capture && channel === "sms" ? smsConfig() : null;
     const signalWire = texting?.provider === "signalwire" ? texting : null;
     const now = new Date().toISOString();
@@ -366,5 +366,6 @@ function submit(channel: CommunicationChannel) {
 
 router.post("/communications/email", submit("email"));
 router.post("/communications/sms", submit("sms"));
+router.post("/communications/sms/capture", submit("sms", true));
 
 export default router;

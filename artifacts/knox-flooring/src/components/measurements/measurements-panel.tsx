@@ -25,6 +25,7 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -629,6 +630,7 @@ export function MeasurementsPanel({ scope }: MeasurementsPanelProps) {
             <DialogTitle>
               {editing ? "Edit Measurement" : "Add Measurement"}
             </DialogTitle>
+            <DialogDescription>Record dimensions and flooring details for this area.</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-1.5">

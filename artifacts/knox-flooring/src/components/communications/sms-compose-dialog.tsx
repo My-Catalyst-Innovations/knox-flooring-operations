@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Copy, MessageSquare, Share2 } from "lucide-react";
+import { customFetch } from "@workspace/api-client-react";
 import { useAuth } from "@/contexts/auth";
 import { useOperation } from "@/lib/operations";
 import type { Communication } from "@/lib/types";
@@ -24,6 +25,7 @@ interface SmsComposeDialogProps {
   toNumber: string;
   customerName?: string;
   defaultBody?: string;
+  captureDraft?: boolean;
   /** Retained for existing callers; this native-only composer never submits it. */
   onSend?: (input: {
     to: string;
@@ -66,16 +68,19 @@ export function SmsComposeDialog({
   toNumber,
   customerName,
   defaultBody = "",
+  captureDraft = false,
 }: SmsComposeDialogProps) {
   const { user } = useAuth();
   const [to, setTo] = useState(toNumber);
   const [body, setBody] = useState(defaultBody);
   const [sharing, setSharing] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const draftSave = useRef<{ draft: string; key: string; pending: boolean } | null>(null);
   const [notice, setNotice] = useState("");
   const pendingShare = useRef<symbol | null>(null);
   const handoffGeneration = useRef(0);
   const dialogIdentity = JSON.stringify([
-    open, toNumber, customerName, defaultBody,
+    open, toNumber, customerName, defaultBody, captureDraft,
     user?.id, user?.role, user?.actualRole, user?.previewRole,
   ]);
   // Check during render too: a completion must not land between a contact or
@@ -135,7 +140,9 @@ export function SmsComposeDialog({
   useEffect(() => {
     handoffGeneration.current++;
     pendingShare.current = null;
+    draftSave.current = null;
     setSharing(false);
+    setSavingDraft(false);
     setNotice("");
     if (open) {
       setTo(toNumber);
@@ -144,6 +151,7 @@ export function SmsComposeDialog({
     return () => {
       handoffGeneration.current++;
       pendingShare.current = null;
+      draftSave.current = null;
     };
   }, [dialogIdentity]);
 
@@ -204,6 +212,33 @@ export function SmsComposeDialog({
     }
   };
 
+  const saveDraft = async () => {
+    if (!open || !captureDraft || !recipient || !hasMessage || !canPrepareOnDevice || pendingShare.current || draftSave.current?.pending) return;
+    const isCurrent = captureHandoff();
+    const draft = JSON.stringify([recipient, body]);
+    const key = draftSave.current?.draft === draft ? draftSave.current.key : crypto.randomUUID();
+    const attempt = { draft, key, pending: true };
+    draftSave.current = attempt;
+    setSavingDraft(true);
+    setNotice("");
+    try {
+      const saved = await customFetch<Pick<Communication, "status">>("/api/communications/sms/capture", {
+        method: "POST",
+        body: JSON.stringify({ to: recipient, body, customerName, idempotencyKey: key }),
+        responseType: "json",
+      });
+      if (saved.status !== "captured") throw new Error("The draft was not confirmed.");
+      if (isCurrent()) setNotice("Draft saved in Demo Outbox. No text was sent.");
+    } catch {
+      if (isCurrent()) setNotice("The draft save could not be confirmed. Retry to check the same draft.");
+    } finally {
+      if (draftSave.current === attempt) {
+        attempt.pending = false;
+        setSavingDraft(false);
+      }
+    }
+  };
+
   const refreshPreferences = () => {
     if (recipient) void preferenceQuery.refetch();
     if (savedRecipient && savedRecipient !== recipient)
@@ -214,7 +249,7 @@ export function SmsComposeDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!pendingShare.current) onOpenChange(next);
+        if (!pendingShare.current && !draftSave.current?.pending) onOpenChange(next);
       }}
     >
       <DialogContent
@@ -243,7 +278,7 @@ export function SmsComposeDialog({
               id={`${fieldId}-to`}
               type="tel"
               autoComplete="off"
-              disabled={sharing}
+              disabled={sharing || savingDraft}
               value={to}
               onChange={(e) => {
                 setTo(e.target.value);
@@ -265,7 +300,7 @@ export function SmsComposeDialog({
             <Textarea
               ref={messageInput}
               id={`${fieldId}-body`}
-              disabled={sharing}
+              disabled={sharing || savingDraft}
               value={body}
               onChange={(e) => {
                 setBody(e.target.value.slice(0, MAX_SMS));
@@ -288,13 +323,13 @@ export function SmsComposeDialog({
               <Button
                 type="button"
                 onClick={shareMessage}
-                disabled={!hasMessage || !canPrepareOnDevice || sharing}
+                disabled={!hasMessage || !canPrepareOnDevice || sharing || savingDraft}
               >
                 <Share2 className="mr-2 h-4 w-4" />
                 {sharing ? "Sharing…" : "Share from device"}
               </Button>
             )}
-            {addressedHref && canPrepareOnDevice && hasMessage && !sharing && (
+            {addressedHref && canPrepareOnDevice && hasMessage && !sharing && !savingDraft && (
               <Button variant={canShare ? "outline" : "default"} asChild>
                 <a
                   href={addressedHref}
@@ -312,10 +347,16 @@ export function SmsComposeDialog({
               type="button"
               variant="outline"
               onClick={copyMessage}
-              disabled={!hasMessage || !canPrepareOnDevice || sharing}
+              disabled={!hasMessage || !canPrepareOnDevice || sharing || savingDraft}
             >
               <Copy className="mr-2 h-4 w-4" /> Copy message
             </Button>
+            {captureDraft && <Button
+              type="button"
+              variant="outline"
+              onClick={() => void saveDraft()}
+              disabled={!recipient || !hasMessage || !canPrepareOnDevice || sharing || savingDraft}
+            >{savingDraft ? "Saving draft…" : "Save draft to Demo Outbox"}</Button>}
           </div>
           {notice && (
             <p role="status" className="text-sm text-muted-foreground">
@@ -355,7 +396,7 @@ export function SmsComposeDialog({
             type="button"
             variant="ghost"
             onClick={() => onOpenChange(false)}
-            disabled={sharing}
+            disabled={sharing || savingDraft}
           >
             Close
           </Button>

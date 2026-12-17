@@ -2283,6 +2283,8 @@ leadId?: string;
 customerKey?: string;
 };
 
+export type CaptureSmsDraftBody = SendSmsRequest & { [key: string]: unknown } & Required<Pick<SendSmsRequest & { [key: string]: unknown }, 'idempotencyKey'>>;
+
 export type ListMeasurementsParams = {
 leadId?: string;
 jobId?: string;

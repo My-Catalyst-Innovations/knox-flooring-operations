@@ -441,6 +441,45 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /communications/sms/capture:
+    post:
+      operationId: captureSmsDraft
+      tags: [communications]
+      summary: Save an SMS draft to Demo Outbox without delivery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/SendSmsRequest"
+                - type: object
+                  required: [idempotencyKey]
+      responses:
+        "200":
+          description: Previously captured draft
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Communication"
+        "201":
+          description: Captured draft
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Communication"
+        "400":
+          description: Invalid draft
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Request identifier already used for a different draft
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /communications/email/status:
     get:
       operationId: getEmailDeliveryStatus

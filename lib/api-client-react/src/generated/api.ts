@@ -20,6 +20,7 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
+  CaptureSmsDraftBody,
   CloseInventoryReservationBody,
   Communication,
   CompletionCommitment,
@@ -1555,6 +1556,77 @@ export const useSendSms = <TError = ErrorType<Error>,
         TContext
       > => {
       return useMutation(getSendSmsMutationOptions(options));
+    }
+
+export const getCaptureSmsDraftUrl = () => {
+
+
+
+
+  return `/api/communications/sms/capture`
+}
+
+/**
+ * @summary Save an SMS draft to Demo Outbox without delivery
+ */
+export const captureSmsDraft = async (captureSmsDraftBody: CaptureSmsDraftBody, options?: RequestInit): Promise<Communication> => {
+
+  return customFetch<Communication>(getCaptureSmsDraftUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      captureSmsDraftBody,)
+  }
+);}
+
+
+
+
+export const getCaptureSmsDraftMutationOptions = <TError = ErrorType<Error>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof captureSmsDraft>>, TError,{data: BodyType<CaptureSmsDraftBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof captureSmsDraft>>, TError,{data: BodyType<CaptureSmsDraftBody>}, TContext> => {
+
+const mutationKey = ['captureSmsDraft'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof captureSmsDraft>>, {data: BodyType<CaptureSmsDraftBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  captureSmsDraft(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CaptureSmsDraftMutationResult = NonNullable<Awaited<ReturnType<typeof captureSmsDraft>>>
+    export type CaptureSmsDraftMutationBody = BodyType<CaptureSmsDraftBody>
+    export type CaptureSmsDraftMutationError = ErrorType<Error>
+
+    /**
+ * @summary Save an SMS draft to Demo Outbox without delivery
+ */
+export const useCaptureSmsDraft = <TError = ErrorType<Error>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof captureSmsDraft>>, TError,{data: BodyType<CaptureSmsDraftBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof captureSmsDraft>>,
+        TError,
+        {data: BodyType<CaptureSmsDraftBody>},
+        TContext
+      > => {
+      return useMutation(getCaptureSmsDraftMutationOptions(options));
     }
 
 export const getGetEmailDeliveryStatusUrl = () => {

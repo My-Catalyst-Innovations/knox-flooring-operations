@@ -9,8 +9,9 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SmsComposeDialog, messagesHref } from "./sms-compose-dialog";
 
-const { useOperation, auth } = vi.hoisted(() => ({
+const { useOperation, customFetch, auth } = vi.hoisted(() => ({
   useOperation: vi.fn(),
+  customFetch: vi.fn(),
   auth: {
     user: {
       role: "owner",
@@ -21,6 +22,7 @@ const { useOperation, auth } = vi.hoisted(() => ({
 }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => auth }));
 vi.mock("@/lib/operations", () => ({ useOperation }));
+vi.mock("@workspace/api-client-react", () => ({ customFetch }));
 
 const shareDescriptor = Object.getOwnPropertyDescriptor(navigator, "share");
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(
@@ -57,6 +59,7 @@ function composer({
   defaultBody = "Prepared text ? # & +\nNext line 🚀",
   onSend = vi.fn(),
   open = true,
+  captureDraft = false,
 } = {}) {
   return render(
     <SmsComposeDialog
@@ -65,6 +68,7 @@ function composer({
       toNumber={toNumber}
       customerName="Fictional customer"
       defaultBody={defaultBody}
+      captureDraft={captureDraft}
       onSend={onSend}
     />,
   );
@@ -74,6 +78,23 @@ beforeEach(() => {
   capability("share", undefined);
   capability("clipboard", undefined);
   query();
+});
+
+it("saves the portal text to Demo Outbox and retries an uncertain result with the same draft key", async () => {
+  const body = "Follow your project at https://works.fixture.invalid/p/fictional-job";
+  const onSend = vi.fn();
+  customFetch.mockRejectedValueOnce(new Error("Connection interrupted"))
+    .mockResolvedValueOnce({ status: "captured" });
+  composer({ captureDraft: true, defaultBody: body, onSend });
+  fireEvent.click(screen.getByRole("button", { name: "Save draft to Demo Outbox" }));
+  expect(await screen.findByText(/retry to check the same draft/i)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Save draft to Demo Outbox" }));
+  expect(await screen.findByText("Draft saved in Demo Outbox. No text was sent.")).toBeVisible();
+  const [[endpoint, first], [, second]] = customFetch.mock.calls;
+  expect(endpoint).toBe("/api/communications/sms/capture");
+  expect(JSON.parse(first.body)).toMatchObject({ to: "+18655550123", body });
+  expect(second.body).toBe(first.body);
+  expect(onSend).not.toHaveBeenCalled();
 });
 afterEach(() => {
   cleanup();
