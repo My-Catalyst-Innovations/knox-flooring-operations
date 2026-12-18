@@ -95,6 +95,7 @@ export interface JobPhoto {
 }
 
 export interface Job {
+  migrationCutover?: import("@workspace/domain").JobMigrationCutover | null;
   customerId?: string | null;
   siteId?: string | null;
   revision?: number;
@@ -117,17 +118,23 @@ export interface Job {
   salespersonId?: string | null;
   estStartDate?: string;
   estCompletionDate?: string;
+  committedCompletionDate?: string;
+  committedCompletionRecordedAt?: string;
   materialStatus: MaterialStatusBadge;
-  laborEstimate: number;
+  laborEstimate: number | null;
   estLaborHours: number;
-  materialEstimate: number;
-  estRevenue: number;
-  estGrossProfit: number;
-  grossMarginPct: number;
-  actualRevenue: number;
-  actualLaborCost: number;
-  actualMaterialCost: number;
-  actualAddOnCost: number;
+  materialEstimate: number | null;
+  estRevenue: number | null;
+  estGrossProfit: number | null;
+  grossMarginPct: number | null;
+  actualRevenue: number | null;
+  actualLaborCost: number | null;
+  trackedLaborCost?: number | null;
+  unpricedLaborCount?: number;
+  actualMaterialCost: number | null;
+  trackedMaterialCost?: number;
+  trackedExpenseCost?: number;
+  actualAddOnCost: number | null;
   notes: string;
   priorityLevel: PriorityLevel;
   riskLevel: RiskLevel;
@@ -214,9 +221,15 @@ export interface InvoiceLineItem {
   category: InvoiceLineCategory;
   quantity: number;
   unitPrice: number;
+  productId?: string;
+  sku?: string;
 }
 
 export interface Invoice {
+  readonly accountingReviewWarning?: string;
+  /** Read-only persisted version required when saving changes to an existing invoice. */
+  readonly editVersion?: string;
+  invoiceFinancialFingerprint?: string;
   customerId?: string | null;
   id: string;
   invoiceNumber: string;
@@ -231,6 +244,8 @@ export interface Invoice {
   total: number;
   depositAmount: number;
   paidAmount: number;
+  /** Verified customer credits; read-only and zero for older responses without this field. */
+  readonly creditedAmount?: number;
   balanceAmount: number;
   refundedAmount: number;
   taxCode: string;
@@ -264,6 +279,7 @@ export type ProductUnit = 'sqft' | 'box' | 'lineal ft' | 'each' | 'piece';
 export type ProductInventoryType = 'Inventory' | 'Special Order' | 'Service';
 
 export interface Product {
+  revision?: number;
   coveragePerUnit?: number | null;
   coverageUnit?: string | null;
   orderMultiple?: number | null;
@@ -273,6 +289,7 @@ export interface Product {
   name: string;
   category: ProductCategory;
   sku: string;
+  barcode?: string | null;
   supplier: string;
   color: string;
   unit: ProductUnit;
@@ -539,10 +556,12 @@ export interface Task {
 export type CommunicationChannel = 'email' | 'sms';
 export type CommunicationDirection = 'outbound' | 'inbound';
 export type CommunicationStatus =
+  | 'captured'
   | 'queued'
   | 'sent'
   | 'delivered'
   | 'failed'
+  | 'unknown'
   | 'received';
 
 export interface Communication {
@@ -558,6 +577,7 @@ export interface Communication {
   body: string;
   status: CommunicationStatus;
   providerMessageId?: string | null;
+  emailProvider?: "resend" | "outlook" | null;
   errorMessage?: string | null;
   createdAt: string;
 }

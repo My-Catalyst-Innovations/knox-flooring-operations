@@ -22,6 +22,7 @@ import type {
 import type {
   CloseInventoryReservationBody,
   Communication,
+  CompletionCommitment,
   ConvertEstimateDraftBody,
   ConvertLeadBody,
   ConvertProposalResult,
@@ -38,19 +39,23 @@ import type {
   Customer,
   CustomerSite,
   DraftConversion,
+  EmailDeliveryStatus,
   Error,
   ErrorEnvelope,
   EstimateDraft,
   GetJobReadinessParams,
   GetOperationalMetricsParams,
+  GetQuickBooksCustomerSettlementParams,
   GoogleCalendarStatus,
   GoogleSyncResult,
   HealthStatus,
+  ImportQuickBooksCustomerSettlementBody,
   InventoryMovement,
   InventoryReservation,
   InventorySummary,
   Invoice,
   InvoiceInput,
+  InvoiceSettlementHistory,
   InvoiceUpdate,
   Job,
   JobCallback,
@@ -74,6 +79,7 @@ import type {
   ListInventoryMovementsParams,
   ListInventoryReservationsParams,
   ListMeasurementsParams,
+  ListQuickBooksCustomerSettlementsParams,
   MaterialReadinessInput,
   MaterialRecord,
   MaterialUsage,
@@ -94,6 +100,13 @@ import type {
   ProposalUpdate,
   PublicJob,
   PublicQuote,
+  QuickBooksRefundReviewInput,
+  QuickBooksRefundReviewPreview,
+  QuickBooksRefundReviewReceipt,
+  QuickBooksRefundReviewSave,
+  QuickBooksSettlementDetail,
+  QuickBooksSettlementList,
+  QuickBooksSettlementSource,
   QuoteAcceptInput,
   QuoteResponseInput,
   Salesperson,
@@ -103,12 +116,15 @@ import type {
   SendSmsRequest,
   Settings,
   SettingsUpdate,
+  SmsDeliveryStatus,
+  StagnantInventoryReport,
   SyncMeasurementsRequest,
   SyncMeasurementsResult,
   Task,
   TaskInput,
   TaskUpdate,
   TransitionJobBody,
+  UpdateCompletionCommitmentBody,
   UpdateCrewBody,
   UpdateCrewBookingBody,
   UpdateCustomerBody,
@@ -1540,6 +1556,160 @@ export const useSendSms = <TError = ErrorType<Error>,
       > => {
       return useMutation(getSendSmsMutationOptions(options));
     }
+
+export const getGetEmailDeliveryStatusUrl = () => {
+
+
+
+
+  return `/api/communications/email/status`
+}
+
+/**
+ * @summary Determine whether company email senders are available
+ */
+export const getEmailDeliveryStatus = async ( options?: RequestInit): Promise<EmailDeliveryStatus> => {
+
+  return customFetch<EmailDeliveryStatus>(getGetEmailDeliveryStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetEmailDeliveryStatusQueryKey = () => {
+    return [
+    `/api/communications/email/status`
+    ] as const;
+    }
+
+
+export const getGetEmailDeliveryStatusQueryOptions = <TData = Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetEmailDeliveryStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getEmailDeliveryStatus>>> = ({ signal }) => getEmailDeliveryStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetEmailDeliveryStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getEmailDeliveryStatus>>>
+export type GetEmailDeliveryStatusQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Determine whether company email senders are available
+ */
+
+export function useGetEmailDeliveryStatus<TData = Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getEmailDeliveryStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetEmailDeliveryStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getGetSmsDeliveryStatusUrl = () => {
+
+
+
+
+  return `/api/communications/sms/status`
+}
+
+/**
+ * @summary Determine whether company SMS submission is available
+ */
+export const getSmsDeliveryStatus = async ( options?: RequestInit): Promise<SmsDeliveryStatus> => {
+
+  return customFetch<SmsDeliveryStatus>(getGetSmsDeliveryStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetSmsDeliveryStatusQueryKey = () => {
+    return [
+    `/api/communications/sms/status`
+    ] as const;
+    }
+
+
+export const getGetSmsDeliveryStatusQueryOptions = <TData = Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetSmsDeliveryStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getSmsDeliveryStatus>>> = ({ signal }) => getSmsDeliveryStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetSmsDeliveryStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getSmsDeliveryStatus>>>
+export type GetSmsDeliveryStatusQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Determine whether company SMS submission is available
+ */
+
+export function useGetSmsDeliveryStatus<TData = Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getSmsDeliveryStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetSmsDeliveryStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
 
 export const getListMeasurementsUrl = (params?: ListMeasurementsParams,) => {
   const normalizedParams = new URLSearchParams();
@@ -7415,6 +7585,155 @@ export const useTransitionJob = <TError = ErrorType<void>,
       return useMutation(getTransitionJobMutationOptions(options));
     }
 
+export const getUpdateCompletionCommitmentUrl = (id: string,) => {
+
+
+
+
+  return `/api/jobs/${id}/committed-completion`
+}
+
+/**
+ * @summary Record the agreed completion date for an open job
+ */
+export const updateCompletionCommitment = async (id: string,
+    updateCompletionCommitmentBody: UpdateCompletionCommitmentBody, options?: RequestInit): Promise<CompletionCommitment> => {
+
+  return customFetch<CompletionCommitment>(getUpdateCompletionCommitmentUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      updateCompletionCommitmentBody,)
+  }
+);}
+
+
+
+
+export const getUpdateCompletionCommitmentMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCompletionCommitment>>, TError,{id: string;data: BodyType<UpdateCompletionCommitmentBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateCompletionCommitment>>, TError,{id: string;data: BodyType<UpdateCompletionCommitmentBody>}, TContext> => {
+
+const mutationKey = ['updateCompletionCommitment'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateCompletionCommitment>>, {id: string;data: BodyType<UpdateCompletionCommitmentBody>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  updateCompletionCommitment(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateCompletionCommitmentMutationResult = NonNullable<Awaited<ReturnType<typeof updateCompletionCommitment>>>
+    export type UpdateCompletionCommitmentMutationBody = BodyType<UpdateCompletionCommitmentBody>
+    export type UpdateCompletionCommitmentMutationError = ErrorType<void>
+
+    /**
+ * @summary Record the agreed completion date for an open job
+ */
+export const useUpdateCompletionCommitment = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateCompletionCommitment>>, TError,{id: string;data: BodyType<UpdateCompletionCommitmentBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateCompletionCommitment>>,
+        TError,
+        {id: string;data: BodyType<UpdateCompletionCommitmentBody>},
+        TContext
+      > => {
+      return useMutation(getUpdateCompletionCommitmentMutationOptions(options));
+    }
+
+export const getGetStagnantInventoryUrl = () => {
+
+
+
+
+  return `/api/metrics/stagnant-inventory`
+}
+
+/**
+ * @summary Value current stock by days since its last stock-changing movement
+ */
+export const getStagnantInventory = async ( options?: RequestInit): Promise<StagnantInventoryReport> => {
+
+  return customFetch<StagnantInventoryReport>(getGetStagnantInventoryUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetStagnantInventoryQueryKey = () => {
+    return [
+    `/api/metrics/stagnant-inventory`
+    ] as const;
+    }
+
+
+export const getGetStagnantInventoryQueryOptions = <TData = Awaited<ReturnType<typeof getStagnantInventory>>, TError = ErrorType<void>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getStagnantInventory>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetStagnantInventoryQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getStagnantInventory>>> = ({ signal }) => getStagnantInventory({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getStagnantInventory>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetStagnantInventoryQueryResult = NonNullable<Awaited<ReturnType<typeof getStagnantInventory>>>
+export type GetStagnantInventoryQueryError = ErrorType<void>
+
+
+/**
+ * @summary Value current stock by days since its last stock-changing movement
+ */
+
+export function useGetStagnantInventory<TData = Awaited<ReturnType<typeof getStagnantInventory>>, TError = ErrorType<void>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getStagnantInventory>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetStagnantInventoryQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
 export const getGetOperationalMetricsUrl = (params?: GetOperationalMetricsParams,) => {
   const normalizedParams = new URLSearchParams();
 
@@ -7690,6 +8009,473 @@ export function useGetJobEntryContext<TData = Awaited<ReturnType<typeof getJobEn
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
   const queryOptions = getGetJobEntryContextQueryOptions(id,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getListQuickBooksCustomerSettlementsUrl = (params?: ListQuickBooksCustomerSettlementsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : value.toString())
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/quickbooks/customer-settlements?${stringifiedParams}` : `/api/quickbooks/customer-settlements`
+}
+
+/**
+ * Requires the actual effective Owner outside role preview. This is not bank-clearance or all-history proof.
+ * @summary Owner-only recorded customer refunds and credits
+ */
+export const listQuickBooksCustomerSettlements = async (params?: ListQuickBooksCustomerSettlementsParams, options?: RequestInit): Promise<QuickBooksSettlementList> => {
+
+  return customFetch<QuickBooksSettlementList>(getListQuickBooksCustomerSettlementsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListQuickBooksCustomerSettlementsQueryKey = (params?: ListQuickBooksCustomerSettlementsParams,) => {
+    return [
+    `/api/quickbooks/customer-settlements`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getListQuickBooksCustomerSettlementsQueryOptions = <TData = Awaited<ReturnType<typeof listQuickBooksCustomerSettlements>>, TError = ErrorType<void>>(params?: ListQuickBooksCustomerSettlementsParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listQuickBooksCustomerSettlements>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListQuickBooksCustomerSettlementsQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listQuickBooksCustomerSettlements>>> = ({ signal }) => listQuickBooksCustomerSettlements(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listQuickBooksCustomerSettlements>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListQuickBooksCustomerSettlementsQueryResult = NonNullable<Awaited<ReturnType<typeof listQuickBooksCustomerSettlements>>>
+export type ListQuickBooksCustomerSettlementsQueryError = ErrorType<void>
+
+
+/**
+ * @summary Owner-only recorded customer refunds and credits
+ */
+
+export function useListQuickBooksCustomerSettlements<TData = Awaited<ReturnType<typeof listQuickBooksCustomerSettlements>>, TError = ErrorType<void>>(
+ params?: ListQuickBooksCustomerSettlementsParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listQuickBooksCustomerSettlements>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListQuickBooksCustomerSettlementsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getImportQuickBooksCustomerSettlementUrl = () => {
+
+
+
+
+  return `/api/quickbooks/customer-settlements/import-source`
+}
+
+/**
+ * @summary Owner imports one exact source using provider reads only
+ */
+export const importQuickBooksCustomerSettlement = async (importQuickBooksCustomerSettlementBody: ImportQuickBooksCustomerSettlementBody, options?: RequestInit): Promise<QuickBooksSettlementSource> => {
+
+  return customFetch<QuickBooksSettlementSource>(getImportQuickBooksCustomerSettlementUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      importQuickBooksCustomerSettlementBody,)
+  }
+);}
+
+
+
+
+export const getImportQuickBooksCustomerSettlementMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof importQuickBooksCustomerSettlement>>, TError,{data: BodyType<ImportQuickBooksCustomerSettlementBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof importQuickBooksCustomerSettlement>>, TError,{data: BodyType<ImportQuickBooksCustomerSettlementBody>}, TContext> => {
+
+const mutationKey = ['importQuickBooksCustomerSettlement'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof importQuickBooksCustomerSettlement>>, {data: BodyType<ImportQuickBooksCustomerSettlementBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  importQuickBooksCustomerSettlement(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ImportQuickBooksCustomerSettlementMutationResult = NonNullable<Awaited<ReturnType<typeof importQuickBooksCustomerSettlement>>>
+    export type ImportQuickBooksCustomerSettlementMutationBody = BodyType<ImportQuickBooksCustomerSettlementBody>
+    export type ImportQuickBooksCustomerSettlementMutationError = ErrorType<void>
+
+    /**
+ * @summary Owner imports one exact source using provider reads only
+ */
+export const useImportQuickBooksCustomerSettlement = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof importQuickBooksCustomerSettlement>>, TError,{data: BodyType<ImportQuickBooksCustomerSettlementBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof importQuickBooksCustomerSettlement>>,
+        TError,
+        {data: BodyType<ImportQuickBooksCustomerSettlementBody>},
+        TContext
+      > => {
+      return useMutation(getImportQuickBooksCustomerSettlementMutationOptions(options));
+    }
+
+export const getGetQuickBooksCustomerSettlementUrl = (id: string,
+    params?: GetQuickBooksCustomerSettlementParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : value.toString())
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/quickbooks/customer-settlements/${id}?${stringifiedParams}` : `/api/quickbooks/customer-settlements/${id}`
+}
+
+/**
+ * @summary Owner-only immutable source and review history
+ */
+export const getQuickBooksCustomerSettlement = async (id: string,
+    params?: GetQuickBooksCustomerSettlementParams, options?: RequestInit): Promise<QuickBooksSettlementDetail> => {
+
+  return customFetch<QuickBooksSettlementDetail>(getGetQuickBooksCustomerSettlementUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetQuickBooksCustomerSettlementQueryKey = (id: string,
+    params?: GetQuickBooksCustomerSettlementParams,) => {
+    return [
+    `/api/quickbooks/customer-settlements/${id}`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetQuickBooksCustomerSettlementQueryOptions = <TData = Awaited<ReturnType<typeof getQuickBooksCustomerSettlement>>, TError = ErrorType<void>>(id: string,
+    params?: GetQuickBooksCustomerSettlementParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getQuickBooksCustomerSettlement>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetQuickBooksCustomerSettlementQueryKey(id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getQuickBooksCustomerSettlement>>> = ({ signal }) => getQuickBooksCustomerSettlement(id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: !!(id), ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getQuickBooksCustomerSettlement>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetQuickBooksCustomerSettlementQueryResult = NonNullable<Awaited<ReturnType<typeof getQuickBooksCustomerSettlement>>>
+export type GetQuickBooksCustomerSettlementQueryError = ErrorType<void>
+
+
+/**
+ * @summary Owner-only immutable source and review history
+ */
+
+export function useGetQuickBooksCustomerSettlement<TData = Awaited<ReturnType<typeof getQuickBooksCustomerSettlement>>, TError = ErrorType<void>>(
+ id: string,
+    params?: GetQuickBooksCustomerSettlementParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getQuickBooksCustomerSettlement>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetQuickBooksCustomerSettlementQueryOptions(id,params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+export const getPreviewQuickBooksRefundReviewUrl = (id: string,) => {
+
+
+
+
+  return `/api/quickbooks/customer-settlements/${id}/review-preview`
+}
+
+/**
+ * Provider reads occur outside database locks. Fresh cached source observations may be saved. Does not issue money or change debt.
+ * @summary Fresh source comparison for an explicit local invoice association
+ */
+export const previewQuickBooksRefundReview = async (id: string,
+    quickBooksRefundReviewInput: QuickBooksRefundReviewInput, options?: RequestInit): Promise<QuickBooksRefundReviewPreview> => {
+
+  return customFetch<QuickBooksRefundReviewPreview>(getPreviewQuickBooksRefundReviewUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      quickBooksRefundReviewInput,)
+  }
+);}
+
+
+
+
+export const getPreviewQuickBooksRefundReviewMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewQuickBooksRefundReview>>, TError,{id: string;data: BodyType<QuickBooksRefundReviewInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof previewQuickBooksRefundReview>>, TError,{id: string;data: BodyType<QuickBooksRefundReviewInput>}, TContext> => {
+
+const mutationKey = ['previewQuickBooksRefundReview'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof previewQuickBooksRefundReview>>, {id: string;data: BodyType<QuickBooksRefundReviewInput>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  previewQuickBooksRefundReview(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PreviewQuickBooksRefundReviewMutationResult = NonNullable<Awaited<ReturnType<typeof previewQuickBooksRefundReview>>>
+    export type PreviewQuickBooksRefundReviewMutationBody = BodyType<QuickBooksRefundReviewInput>
+    export type PreviewQuickBooksRefundReviewMutationError = ErrorType<void>
+
+    /**
+ * @summary Fresh source comparison for an explicit local invoice association
+ */
+export const usePreviewQuickBooksRefundReview = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewQuickBooksRefundReview>>, TError,{id: string;data: BodyType<QuickBooksRefundReviewInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof previewQuickBooksRefundReview>>,
+        TError,
+        {id: string;data: BodyType<QuickBooksRefundReviewInput>},
+        TContext
+      > => {
+      return useMutation(getPreviewQuickBooksRefundReviewMutationOptions(options));
+    }
+
+export const getSaveQuickBooksRefundReviewUrl = (id: string,) => {
+
+
+
+
+  return `/api/quickbooks/customer-settlements/${id}/reviews`
+}
+
+/**
+ * @summary Save one immutable reviewed local association or revoke it
+ */
+export const saveQuickBooksRefundReview = async (id: string,
+    quickBooksRefundReviewSave: QuickBooksRefundReviewSave, options?: RequestInit): Promise<QuickBooksRefundReviewReceipt> => {
+
+  return customFetch<QuickBooksRefundReviewReceipt>(getSaveQuickBooksRefundReviewUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      quickBooksRefundReviewSave,)
+  }
+);}
+
+
+
+
+export const getSaveQuickBooksRefundReviewMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof saveQuickBooksRefundReview>>, TError,{id: string;data: BodyType<QuickBooksRefundReviewSave>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof saveQuickBooksRefundReview>>, TError,{id: string;data: BodyType<QuickBooksRefundReviewSave>}, TContext> => {
+
+const mutationKey = ['saveQuickBooksRefundReview'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof saveQuickBooksRefundReview>>, {id: string;data: BodyType<QuickBooksRefundReviewSave>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  saveQuickBooksRefundReview(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SaveQuickBooksRefundReviewMutationResult = NonNullable<Awaited<ReturnType<typeof saveQuickBooksRefundReview>>>
+    export type SaveQuickBooksRefundReviewMutationBody = BodyType<QuickBooksRefundReviewSave>
+    export type SaveQuickBooksRefundReviewMutationError = ErrorType<void>
+
+    /**
+ * @summary Save one immutable reviewed local association or revoke it
+ */
+export const useSaveQuickBooksRefundReview = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof saveQuickBooksRefundReview>>, TError,{id: string;data: BodyType<QuickBooksRefundReviewSave>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof saveQuickBooksRefundReview>>,
+        TError,
+        {id: string;data: BodyType<QuickBooksRefundReviewSave>},
+        TContext
+      > => {
+      return useMutation(getSaveQuickBooksRefundReviewMutationOptions(options));
+    }
+
+export const getGetInvoiceSettlementHistoryUrl = (id: string,) => {
+
+
+
+
+  return `/api/invoices/${id}/settlement-history`
+}
+
+/**
+ * @summary Owner-only recorded cash credit and refund history
+ */
+export const getInvoiceSettlementHistory = async (id: string, options?: RequestInit): Promise<InvoiceSettlementHistory> => {
+
+  return customFetch<InvoiceSettlementHistory>(getGetInvoiceSettlementHistoryUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetInvoiceSettlementHistoryQueryKey = (id: string,) => {
+    return [
+    `/api/invoices/${id}/settlement-history`
+    ] as const;
+    }
+
+
+export const getGetInvoiceSettlementHistoryQueryOptions = <TData = Awaited<ReturnType<typeof getInvoiceSettlementHistory>>, TError = ErrorType<void>>(id: string, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getInvoiceSettlementHistory>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetInvoiceSettlementHistoryQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getInvoiceSettlementHistory>>> = ({ signal }) => getInvoiceSettlementHistory(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: !!(id), ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getInvoiceSettlementHistory>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetInvoiceSettlementHistoryQueryResult = NonNullable<Awaited<ReturnType<typeof getInvoiceSettlementHistory>>>
+export type GetInvoiceSettlementHistoryQueryError = ErrorType<void>
+
+
+/**
+ * @summary Owner-only recorded cash credit and refund history
+ */
+
+export function useGetInvoiceSettlementHistory<TData = Awaited<ReturnType<typeof getInvoiceSettlementHistory>>, TError = ErrorType<void>>(
+ id: string, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getInvoiceSettlementHistory>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetInvoiceSettlementHistoryQueryOptions(id,options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 

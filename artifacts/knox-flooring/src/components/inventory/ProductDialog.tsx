@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { useUpload } from "@workspace/object-storage-web";
+import { productBarcodeError } from "@workspace/domain";
+import { CameraScanButton } from "./CameraScanButton";
+import { supportedImageTypes, useStoredFileUpload } from "@/lib/file-upload";
 import { useStore } from "@/hooks/use-store";
 import { useUnsavedForm } from "@/hooks/use-unsaved-changes";
 import {
@@ -54,6 +56,7 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
   const [name, setName] = useState("");
   const [category, setCategory] = useState<ProductCategory>("Vinyl Plank");
   const [sku, setSku] = useState("");
+  const [barcode, setBarcode] = useState("");
   const [supplier, setSupplier] = useState("");
   const [color, setColor] = useState("");
   const [unit, setUnit] = useState<ProductUnit>("sqft");
@@ -76,6 +79,7 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
     name,
     category,
     sku,
+    barcode,
     supplier,
     color,
     unit,
@@ -95,6 +99,7 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
     name: product?.name ?? "",
     category: product?.category ?? "Vinyl Plank",
     sku: product?.sku ?? "",
+    barcode: product?.barcode ?? "",
     supplier: product?.supplier ?? "",
     color: product?.color ?? "",
     unit: product?.unit ?? "sqft",
@@ -116,19 +121,17 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
       onOpenChange(next);
   };
 
-  const { uploadFile, isUploading } = useUpload({
-    onError: (err: Error) =>
-      toast({
-        title: "Image upload failed",
-        description: err.message,
-        variant: "destructive",
-      }),
-  });
+  const { uploadFile, isUploading } = useStoredFileUpload((err) => toast({
+    title: "Image upload failed",
+    description: err.message,
+    variant: "destructive",
+  }));
 
   useEffect(() => {
     if (!open) return;
     guard.reset(initialValues);
     setError("");
+    setBarcode(product?.barcode ?? "");
     setCoverage(product?.coveragePerUnit ?? null);
     setMultiple(product?.orderMultiple ?? 1);
     setMinimum(product?.minimumOrderQty ?? 0);
@@ -167,11 +170,10 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
   const handleImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const result = await uploadFile(file);
-    if (result) {
-      setImageUrl(result.objectPath);
+    await uploadFile(file, "product-image", null, (objectPath) => {
+      setImageUrl(objectPath);
       toast({ title: "Photo uploaded" });
-    }
+    });
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
@@ -182,6 +184,11 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
     setError("");
     if (name.trim() === "") {
       setError("Product name is required.");
+      return;
+    }
+    const barcodeError = productBarcodeError(barcode);
+    if (barcodeError) {
+      setError(barcodeError);
       return;
     }
     if (
@@ -223,11 +230,15 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
     };
     setSaving(true);
     try {
+      const normalizedBarcode = barcode.trim() || null;
       if (product) {
-        await updateProduct(product.id, payload);
+        const barcodeChange = normalizedBarcode !== (product.barcode ?? null)
+          ? { barcode: normalizedBarcode, revision: product.revision }
+          : {};
+        await updateProduct(product.id, { ...payload, ...barcodeChange });
         toast({ title: "Product updated" });
       } else {
-        await addProduct(payload);
+        await addProduct({ ...payload, barcode: normalizedBarcode });
         toast({ title: "Product added" });
       }
       onOpenChange(false);
@@ -244,7 +255,7 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>{isEdit ? "Edit Product" : "Add Product"}</DialogTitle>
         </DialogHeader>
@@ -298,7 +309,7 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                  accept={supportedImageTypes}
                 className="hidden"
                 onChange={handleImageFile}
               />
@@ -335,13 +346,51 @@ export function ProductDialog({ open, onOpenChange, product }: Props) {
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="product-sku">SKU / Style #</Label>
-              <Input
-                id="product-sku"
-                placeholder="e.g. CP-7OAK-NAT"
-                value={sku}
-                onChange={(e) => setSku(e.target.value)}
-              />
+              <Label htmlFor="product-sku">Internal SKU</Label>
+              <div className="flex gap-2">
+                <Input
+                  id="product-sku"
+                  placeholder="e.g. CP-7OAK-NAT"
+                  value={sku}
+                  onChange={(e) => setSku(e.target.value)}
+                />
+                {!sku.trim() && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      setSku(
+                        `SKU-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+                      )
+                    }
+                  >
+                    Generate SKU
+                  </Button>
+                )}
+              </div>
+            </div>
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="product-barcode">Product barcode (optional)</Label>
+              <div className="flex flex-wrap gap-2 sm:flex-nowrap">
+                <Input
+                  id="product-barcode"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-describedby="product-barcode-help"
+                  value={barcode}
+                  onChange={(event) => setBarcode(event.target.value)}
+                />
+                <CameraScanButton
+                  onScan={setBarcode}
+                  disabled={saving || isUploading}
+                  buttonLabel="Scan barcode"
+                  dialogTitle="Scan a product barcode"
+                  confirmationLabel="Use barcode"
+                />
+              </div>
+              <p id="product-barcode-help" className="text-xs text-muted-foreground">
+                Enter or scan the code printed on the product. Your internal SKU stays the same.
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="product-supplier">Supplier / Manufacturer</Label>

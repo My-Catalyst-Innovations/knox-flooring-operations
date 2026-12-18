@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "@/hooks/use-store";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { SelectOrOther } from "@/components/ui/select-or-other";
 import { OWNER_ROLES } from "@/lib/options";
 import { Label } from "@/components/ui/label";
@@ -18,9 +19,13 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { resolveStages } from "@/lib/lead-links";
 import { WON_STAGE, LOST_STAGE, type CommissionBasis } from "@/lib/types";
 import { QuickBooksSettings } from "@/components/settings/QuickBooksSettings";
+import { OutlookSettings } from "@/components/settings/OutlookSettings";
+import { MicrosoftFilesSettings } from "@/components/settings/MicrosoftFilesSettings";
 import { DemoSettings } from "@/components/settings/DemoSettings";
 import { useAuth } from "@/contexts/auth";
 import { OperatingSettings } from "@/components/settings/OperatingSettings";
+import { StaffAccess } from "@/components/settings/StaffAccess";
+import { CompanySetup } from "@/components/settings/CompanySetup";
 
 export default function Settings() {
   const { settings, updateSettings } = useStore();
@@ -167,6 +172,7 @@ export default function Settings() {
         <p className="text-muted-foreground mt-1">Manage your company profile and estimator defaults.</p>
       </div>
 
+      <CompanySetup />
       <Card>
         <CardHeader>
           <CardTitle>Owner Profile</CardTitle>
@@ -201,20 +207,23 @@ export default function Settings() {
       <Card>
         <CardHeader>
           <CardTitle>Owner Password</CardTitle>
-          <CardDescription>Change the demo owner password without changing any business or accounting data.</CardDescription>
+          <CardDescription>Change your account password.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-4 md:grid-cols-3">
-            <div className="space-y-2"><Label htmlFor="current-password">Current password</Label><Input id="current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></div>
-            <div className="space-y-2"><Label htmlFor="new-password">New password</Label><Input id="new-password" type="password" autoComplete="new-password" minLength={12} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></div>
-            <div className="space-y-2"><Label htmlFor="confirm-password">Confirm new password</Label><Input id="confirm-password" type="password" autoComplete="new-password" minLength={12} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></div>
+            <div className="space-y-2"><Label htmlFor="current-password">Current password</Label><PasswordInput id="current-password" passwordLabel="current password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></div>
+            <div className="space-y-2"><Label htmlFor="new-password">New password</Label><PasswordInput id="new-password" passwordLabel="new password" autoComplete="new-password" minLength={12} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></div>
+            <div className="space-y-2"><Label htmlFor="confirm-password">Confirm new password</Label><PasswordInput id="confirm-password" passwordLabel="new password confirmation" autoComplete="new-password" minLength={12} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></div>
           </div>
           <Button disabled={passwordBusy || !currentPassword || !newPassword || !confirmPassword} onClick={savePassword}>{passwordBusy ? "Updating…" : "Update Password"}</Button>
         </CardContent>
       </Card>
 
       {saveError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-900">{saveError}</p>}
+      <StaffAccess />
       <QuickBooksSettings />
+      <OutlookSettings />
+      <MicrosoftFilesSettings />
       <DemoSettings />
       <OperatingSettings />
 

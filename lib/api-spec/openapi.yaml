@@ -382,7 +382,7 @@ paths:
               $ref: "#/components/schemas/SendEmailRequest"
       responses:
         "201":
-          description: Sent and logged communication
+          description: Logged communication with submission, capture, or failure status
           content:
             application/json:
               schema:
@@ -393,14 +393,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "502":
-          description: Email provider error
+        "200":
+          description: Existing communication for the same send request
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
-        "503":
-          description: Email provider not configured
+                $ref: "#/components/schemas/Communication"
+        "409":
+          description: Send request identifier already used for a different message
           content:
             application/json:
               schema:
@@ -418,7 +418,7 @@ paths:
               $ref: "#/components/schemas/SendSmsRequest"
       responses:
         "201":
-          description: Sent and logged communication
+          description: Logged communication with submission, capture, or failure status
           content:
             application/json:
               schema:
@@ -429,18 +429,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "502":
-          description: SMS provider error
+        "200":
+          description: Existing communication for the same send request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Communication"
+        "409":
+          description: Send request identifier already used for a different message
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-        "503":
-          description: SMS provider not configured
+  /communications/email/status:
+    get:
+      operationId: getEmailDeliveryStatus
+      tags: [communications]
+      summary: Determine whether company email senders are available
+      responses:
+        "200":
+          description: Email delivery mode and connected mailbox status
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/EmailDeliveryStatus"
+  /communications/sms/status:
+    get:
+      operationId: getSmsDeliveryStatus
+      tags: [communications]
+      summary: Determine whether company SMS submission is available
+      responses:
+        "200":
+          description: The active messaging mode and provider status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SmsDeliveryStatus"
   /measurements:
     get:
       operationId: listMeasurements
@@ -2492,6 +2516,57 @@ paths:
           description: Not authorized
         "409":
           description: Revision conflict or unmet requirements
+  /jobs/{id}/committed-completion:
+    put:
+      operationId: updateCompletionCommitment
+      tags: [operations]
+      summary: Record the agreed completion date for an open job
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date, revision]
+              properties:
+                date:
+                  type: string
+                  nullable: true
+                  description: Agreed completion day in YYYY-MM-DD format. Null clears the commitment before completion.
+                revision:
+                  type: integer
+                  minimum: 1
+      responses:
+        "200":
+          description: Saved completion commitment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompletionCommitment"
+        "400":
+          description: Invalid date or revision
+        "403":
+          description: Not authorized
+        "404":
+          description: Job not found
+        "409":
+          description: Job changed or its commitment is locked after completion
+  /metrics/stagnant-inventory:
+    get:
+      operationId: getStagnantInventory
+      tags: [operations]
+      summary: Value current stock by days since its last stock-changing movement
+      responses:
+        "200":
+          description: Inventory values and aging coverage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StagnantInventoryReport"
+        "403":
+          description: Not authorized
   /metrics:
     get:
       operationId: getOperationalMetrics
@@ -2584,6 +2659,119 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/JobEntryContext"
+  /quickbooks/customer-settlements:
+    get:
+      tags: [invoices]
+      operationId: listQuickBooksCustomerSettlements
+      summary: Owner-only recorded customer refunds and credits
+      description: Requires the actual effective Owner outside role preview. This is not bank-clearance or all-history proof.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
+        - { name: realmId, in: query, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string, enum: [sandbox, production] } }
+      responses:
+        "200":
+          description: Current or explicitly selected company records
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QuickBooksSettlementList" }
+        "403": { description: Actual effective Owner outside preview required }
+  /quickbooks/customer-settlements/import-source:
+    post:
+      tags: [invoices]
+      operationId: importQuickBooksCustomerSettlement
+      summary: Owner imports one exact source using provider reads only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [connectionId, entityType, providerId]
+              properties:
+                connectionId: { type: string, format: uuid }
+                entityType: { type: string, enum: [RefundReceipt, CreditMemo] }
+                providerId: { type: string, pattern: "^[0-9]{1,30}$" }
+      responses:
+        "200":
+          description: Imported source; no money issued or invoice allocation inferred
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QuickBooksSettlementSource" }
+        "403": { description: Owner outside preview and CSRF required }
+        "409": { description: Source or company could not be verified }
+  /quickbooks/customer-settlements/{id}:
+    get:
+      tags: [invoices]
+      operationId: getQuickBooksCustomerSettlement
+      summary: Owner-only immutable source and review history
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: invoiceSearch, in: query, schema: { type: string, maxLength: 80 } }
+      responses:
+        "200":
+          description: Accounting source with bounded history and invoice choices
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QuickBooksSettlementDetail" }
+        "403": { description: Actual effective Owner outside preview required }
+  /quickbooks/customer-settlements/{id}/review-preview:
+    post:
+      tags: [invoices]
+      operationId: previewQuickBooksRefundReview
+      summary: Fresh source comparison for an explicit local invoice association
+      description: Provider reads occur outside database locks. Fresh cached source observations may be saved. Does not issue money or change debt.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QuickBooksRefundReviewInput" }
+      responses:
+        "200":
+          description: Version-bound review and authoritative source amount due
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QuickBooksRefundReviewPreview" }
+        "403": { description: Owner outside preview and CSRF required }
+        "409": { description: "Company, source, allocation or invoice needs review" }
+  /quickbooks/customer-settlements/{id}/reviews:
+    post:
+      tags: [invoices]
+      operationId: saveQuickBooksRefundReview
+      summary: Save one immutable reviewed local association or revoke it
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QuickBooksRefundReviewSave" }
+      responses:
+        "200":
+          description: Durable idempotent review receipt; not a native QuickBooks invoice link
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QuickBooksRefundReviewReceipt" }
+        "403": { description: Owner outside preview and CSRF required }
+        "409": { description: Retain draft and explicitly refresh a changed review }
+  /invoices/{id}/settlement-history:
+    get:
+      tags: [invoices]
+      operationId: getInvoiceSettlementHistory
+      summary: Owner-only recorded cash credit and refund history
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Safe source references and local refund reviews
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoiceSettlementHistory" }
+        "403": { description: Actual effective Owner outside preview required }
 components:
   parameters:
     IdParam:
@@ -2593,6 +2781,157 @@ components:
       schema:
         type: string
   schemas:
+    QuickBooksSettlementSource:
+      type: object
+      required: [id, environment, realmId, entityType, providerId, revision, version, allocatedCents, unallocatedCents, reviewRequired, notice]
+      properties:
+        id: { type: string, format: uuid }
+        environment: { type: string }
+        realmId: { type: string }
+        entityType: { type: string, enum: [RefundReceipt, CreditMemo] }
+        providerId: { type: string }
+        revision: { type: integer }
+        allocatedCents: { type: integer, minimum: 0 }
+        unallocatedCents: { type: integer, minimum: 0, nullable: true }
+        reviewRequired: { type: boolean }
+        notice: { type: string }
+        version:
+          type: object
+          required: [id, fingerprint, totalCents, currency, customerId, status, transactionDate, reference, observedAt]
+          properties:
+            id: { type: string, format: uuid }
+            fingerprint: { type: string }
+            syncToken: { type: string, nullable: true }
+            customerId: { type: string, nullable: true }
+            currency: { type: string, nullable: true }
+            totalCents: { type: integer, minimum: 0, maximum: 9007199254740991 }
+            status: { type: string, enum: [recorded, zero, voided, deleted, needs_review] }
+            transactionDate: { type: string, nullable: true }
+            reference: { type: string }
+            observedAt: { type: string }
+            sourceModifiedAt: { type: string, nullable: true }
+            financialEvidence: { type: object, additionalProperties: true }
+    QuickBooksSettlementList:
+      type: object
+      required: [connection, rows, hasMore, coverageSince]
+      properties:
+        connection:
+          type: object
+          nullable: true
+          required: [id, realmId, environment, connected]
+          properties:
+            id: { type: string }
+            realmId: { type: string }
+            environment: { type: string }
+            connected: { type: boolean }
+        rows:
+          type: array
+          items: { $ref: "#/components/schemas/QuickBooksSettlementSource" }
+        hasMore: { type: boolean }
+        coverageSince: { type: string, nullable: true }
+        coverageNotice: { type: string }
+    QuickBooksSettlementDetail:
+      allOf:
+        - $ref: "#/components/schemas/QuickBooksSettlementSource"
+        - type: object
+          required: [versions, versionsHasMore, reviews, invoiceChoices, invoiceChoicesHasMore]
+          properties:
+            versions: { type: array, items: { type: object, additionalProperties: true } }
+            versionsHasMore: { type: boolean }
+            reviews: { type: array, items: { type: object, additionalProperties: true } }
+            invoiceChoicesHasMore: { type: boolean }
+            invoiceChoices:
+              type: array
+              items:
+                type: object
+                required: [id, invoiceNumber, jobNumber, customerName, balanceAmount]
+                properties:
+                  id: { type: string }
+                  invoiceNumber: { type: string }
+                  jobNumber: { type: string }
+                  customerName: { type: string }
+                  balanceAmount: { type: number }
+                  previouslyAssociated: { type: boolean }
+    QuickBooksRefundReviewInput:
+      type: object
+      additionalProperties: false
+      required: [connectionId, invoiceId, amountCents, decision, reason, requestKey]
+      properties:
+        connectionId: { type: string, format: uuid }
+        invoiceId: { type: string, format: uuid }
+        amountCents: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        decision: { type: string, enum: [associate, revoke] }
+        reason: { type: string, minLength: 10, maxLength: 2000 }
+        requestKey: { type: string, format: uuid }
+    QuickBooksRefundReviewSave:
+      type: object
+      additionalProperties: false
+      required: [connectionId, invoiceId, amountCents, decision, reason, requestKey, fingerprint]
+      properties:
+        connectionId: { type: string, format: uuid }
+        invoiceId: { type: string, format: uuid }
+        amountCents: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        decision: { type: string, enum: [associate, revoke] }
+        reason: { type: string, minLength: 10, maxLength: 2000 }
+        requestKey: { type: string, format: uuid }
+        fingerprint: { type: string, pattern: "^[a-f0-9]{64}$" }
+    QuickBooksRefundReviewPreview:
+      allOf:
+        - type: object
+          required: [connectionId, invoiceId, amountCents, decision, reason, requestKey]
+          properties:
+            connectionId: { type: string, format: uuid }
+            invoiceId: { type: string, format: uuid }
+            amountCents: { type: integer }
+            decision: { type: string, enum: [associate, revoke] }
+            reason: { type: string }
+            requestKey: { type: string, format: uuid }
+        - type: object
+          required: [fingerprint, sourceId, sourceVersionId, sourceRevision, invoiceEditVersion, sourceBalanceCents, invoiceGrossCashCents, invoiceTotalCents, depositCents, cashReceivedCents, creditedCents, previousRefundCents, nextRefundCents, notice, source, invoiceNumber]
+          properties:
+            fingerprint: { type: string }
+            sourceId: { type: string }
+            sourceVersionId: { type: string }
+            sourceRevision: { type: integer }
+            invoiceEditVersion: { type: string }
+            sourceBalanceCents: { type: integer }
+            invoiceGrossCashCents: { type: integer }
+            invoiceTotalCents: { type: integer }
+            depositCents: { type: integer }
+            cashReceivedCents: { type: integer }
+            creditedCents: { type: integer, nullable: true }
+            previousRefundCents: { type: integer }
+            nextRefundCents: { type: integer }
+            notice: { type: string }
+            invoiceNumber: { type: string }
+            source: { $ref: "#/components/schemas/QuickBooksSettlementSource" }
+    QuickBooksRefundReviewReceipt:
+      type: object
+      required: [id, sourceId, sourceVersionId, sourceRevision, invoiceId, amountCents, decision, reason, requestKey, reviewedBy, reviewedAt, replayed, currentlyEffective, notice]
+      properties:
+        id: { type: string }
+        sourceId: { type: string }
+        sourceVersionId: { type: string }
+        sourceRevision: { type: integer }
+        invoiceId: { type: string }
+        amountCents: { type: integer }
+        decision: { type: string, enum: [associate, revoke] }
+        reason: { type: string }
+        requestKey: { type: string, format: uuid }
+        reviewedBy: { type: string }
+        reviewedAt: { type: string }
+        replayed: { type: boolean }
+        currentlyEffective: { type: boolean }
+        notice: { type: string }
+    InvoiceSettlementHistory:
+      type: object
+      required: [invoiceId, paymentHistory, refundReviews, hasMore, notice]
+      properties:
+        invoiceId: { type: string }
+        paymentHistory: { type: array, items: { type: object, additionalProperties: true } }
+        refundReviews: { type: array, items: { type: object, additionalProperties: true } }
+        hasMore: { type: boolean }
+        notice: { type: string }
     HealthStatus:
       type: object
       properties:
@@ -3067,6 +3406,7 @@ components:
         - total
         - depositAmount
         - paidAmount
+        - creditedAmount
         - balanceAmount
         - refundedAmount
         - taxCode
@@ -3083,7 +3423,7 @@ components:
         lineItems:
           type: array
           items:
-            $ref: "#/components/schemas/InvoiceLineItem"
+            $ref: "#/components/schemas/PublicInvoiceLineItem"
         subtotal:
           type: number
         taxableAmount:
@@ -3098,6 +3438,10 @@ components:
           type: number
         paidAmount:
           type: number
+        creditedAmount:
+          type: number
+          minimum: 0
+          readOnly: true
         balanceAmount:
           type: number
         refundedAmount:
@@ -3127,6 +3471,15 @@ components:
           type: number
         paidTotal:
           type: number
+          description: "Net cash collected includes cash payments and invoice deposits once, less verified refunds. Applied credits are reported separately."
+        creditedTotal:
+          type: number
+          readOnly: true
+          description: Applied customer credits, separate from cash collected.
+        refundedTotal:
+          type: number
+          readOnly: true
+          description: Verified cash returned, already deducted from paidTotal.
         outstanding:
           type: number
     PublicPortalQuote:
@@ -3300,28 +3653,46 @@ components:
           type: string
         estCompletionDate:
           type: string
+        committedCompletionDate:
+          type: string
+          description: Agreed completion day recorded by the owner before job completion.
+        committedCompletionRecordedAt:
+          type: string
+          description: When the current agreed completion date was recorded.
         materialStatus:
           $ref: "#/components/schemas/MaterialStatusBadge"
         laborEstimate:
           type: number
+          nullable: true
         estLaborHours:
           type: number
         materialEstimate:
           type: number
+          nullable: true
         estRevenue:
           type: number
+          nullable: true
         estGrossProfit:
           type: number
+          nullable: true
         grossMarginPct:
           type: number
+          nullable: true
         actualRevenue:
           type: number
+          nullable: true
         actualLaborCost:
           type: number
+          nullable: true
         actualMaterialCost:
           type: number
+          nullable: true
+        trackedMaterialCost:
+          type: number
+          description: Net cost of material usage and returns recorded on this job. Present when material entries exist.
         actualAddOnCost:
           type: number
+          nullable: true
         notes:
           type: string
         priorityLevel:
@@ -3959,7 +4330,7 @@ components:
         color:
           type: string
           nullable: true
-    InvoiceLineItem:
+    PublicInvoiceLineItem:
       type: object
       required: [ id, description, category, quantity, unitPrice ]
       properties:
@@ -3973,9 +4344,19 @@ components:
           type: number
         unitPrice:
           type: number
+    InvoiceLineItem:
+      allOf:
+        - $ref: "#/components/schemas/PublicInvoiceLineItem"
+        - type: object
+          properties:
+            productId:
+              type: string
+            sku:
+              type: string
     Invoice:
       type: object
       required:
+        - editVersion
         - id
         - invoiceNumber
         - jobId
@@ -3989,6 +4370,7 @@ components:
         - total
         - depositAmount
         - paidAmount
+        - creditedAmount
         - balanceAmount
         - refundedAmount
         - taxCode
@@ -4000,6 +4382,14 @@ components:
         - createdAt
         - updatedAt
       properties:
+        editVersion:
+          type: string
+          readOnly: true
+          description: Server version of the saved invoice; includes financial and source changes.
+        accountingReviewWarning:
+          type: string
+          readOnly: true
+          description: Retained accounting exception; confirmed cash and credit amounts were preserved.
         id:
           type: string
         invoiceNumber:
@@ -4028,6 +4418,10 @@ components:
           type: number
         paidAmount:
           type: number
+        creditedAmount:
+          type: number
+          minimum: 0
+          readOnly: true
         balanceAmount:
           type: number
         refundedAmount:
@@ -4409,6 +4803,9 @@ components:
     InvoiceUpdate:
       type: object
       properties:
+        expectedEditVersion:
+          type: string
+          description: Exact editVersion read when the edit began. A stale supplied version is rejected without saving.
         customerName:
           type: string
         lineItems:
@@ -4461,6 +4858,10 @@ components:
           $ref: "#/components/schemas/ProductCategory"
         sku:
           type: string
+        barcode:
+          type: string
+          nullable: true
+          description: Optional product barcode, stored as text independently of the internal SKU.
         supplier:
           type: string
         color:
@@ -4524,6 +4925,10 @@ components:
           $ref: "#/components/schemas/ProductCategory"
         sku:
           type: string
+        barcode:
+          type: string
+          nullable: true
+          description: Optional product barcode, stored as text independently of the internal SKU.
         supplier:
           type: string
         color:
@@ -4576,6 +4981,10 @@ components:
           $ref: "#/components/schemas/ProductCategory"
         sku:
           type: string
+        barcode:
+          type: string
+          nullable: true
+          description: Optional product barcode, stored as text independently of the internal SKU.
         supplier:
           type: string
         color:
@@ -5059,6 +5468,41 @@ components:
         message:
           type: string
           nullable: true
+    EmailDeliveryStatus:
+      type: object
+      required: [mode, resend, outlook]
+      properties:
+        mode:
+          type: string
+          enum: [capture, allowlist, live]
+        resend:
+          type: object
+          required: [configured]
+          properties:
+            configured:
+              type: boolean
+        outlook:
+          type: object
+          required: [connected, mailboxEmail]
+          properties:
+            connected:
+              type: boolean
+            mailboxEmail:
+              type: string
+              nullable: true
+    SmsDeliveryStatus:
+      type: object
+      required: [mode, provider, serverSendAvailable]
+      properties:
+        mode:
+          type: string
+          enum: [capture, allowlist, live]
+        provider:
+          type: string
+          enum: [signalwire, twilio]
+          nullable: true
+        serverSendAvailable:
+          type: boolean
     CommunicationChannel:
       type: string
       enum: [ email, sms ]
@@ -5067,7 +5511,7 @@ components:
       enum: [ outbound, inbound ]
     CommunicationStatus:
       type: string
-      enum: [ queued, sent, delivered, failed, received ]
+      enum: [ captured, queued, sent, delivered, failed, unknown, received ]
     Communication:
       type: object
       required:
@@ -5108,6 +5552,10 @@ components:
         providerMessageId:
           type: string
           nullable: true
+        emailProvider:
+          type: string
+          enum: [resend, outlook]
+          nullable: true
         errorMessage:
           type: string
           nullable: true
@@ -5120,6 +5568,13 @@ components:
         - subject
         - body
       properties:
+        provider:
+          type: string
+          enum: [resend, outlook]
+          description: Sender selected for this message. Defaults to the company Resend sender.
+        idempotencyKey:
+          type: string
+          description: Reuse for retries of one immutable message. Required for external delivery.
         to:
           type: string
         subject:
@@ -5138,6 +5593,9 @@ components:
         - to
         - body
       properties:
+        idempotencyKey:
+          type: string
+          description: Reuse for retries of one immutable message. Required for external delivery.
         to:
           type: string
         body:
@@ -5745,6 +6203,13 @@ components:
         - completedRevenue
         - invoicedRevenue
         - outstanding
+        - asOfDate
+        - invoiceAging
+        - inventoryActivity
+        - completionTimeliness
+        - stockAudit
+        - materialUsageReport
+        - installationReadiness
         - capacityHours
         - plannedLaborHours
         - actualLaborHours
@@ -5768,6 +6233,27 @@ components:
         completedRevenue: *a2
         invoicedRevenue: *a2
         outstanding: *a2
+        asOfDate:
+          type: string
+          description: Business date used for current aging and rolling inventory activity.
+        invoiceAging:
+          type: array
+          items:
+            $ref: "#/components/schemas/InvoiceAgingBucket"
+        inventoryActivity:
+          type: array
+          items:
+            $ref: "#/components/schemas/InventoryActivityWindow"
+        completionTimeliness:
+          $ref: "#/components/schemas/CompletionTimeliness"
+        stockAudit:
+          $ref: "#/components/schemas/StockAuditMetrics"
+        materialUsageReport:
+          $ref: "#/components/schemas/CompletedJobMaterialUsage"
+        installationReadiness:
+          $ref: "#/components/schemas/InstallationReadinessMetrics"
+        sourceRecords:
+          $ref: "#/components/schemas/OperationalMetricSources"
         capacityHours: &a3
           type: number
           nullable: true
@@ -5784,6 +6270,263 @@ components:
           type: array
           items: *a1
         definition: *a1
+    InvoiceAgingBucket:
+      type: object
+      required: [band, invoiceCount, balance]
+      properties:
+        band:
+          type: string
+          enum: [current, pastDue1To30, pastDue31To60, pastDue61To90, pastDue91Plus, unknown]
+        invoiceCount:
+          type: integer
+        balance:
+          type: number
+    OperationalMetricSources:
+      type: object
+      required: [invoices, completions, installations, postedCounts]
+      properties:
+        invoices:
+          type: array
+          items:
+            type: object
+            required: [invoiceId, invoiceNumber, customerName, band, balance, dueDate]
+            properties:
+              invoiceId: *a1
+              invoiceNumber: *a1
+              customerName: *a1
+              band:
+                type: string
+                enum: [current, pastDue1To30, pastDue31To60, pastDue61To90, pastDue91Plus, unknown]
+              balance: *a2
+              dueDate: &nullableReportText
+                type: string
+                nullable: true
+        completions:
+          type: array
+          items:
+            type: object
+            required: [jobId, jobNumber, customerName, completedOn, targetOn, basis, outcome]
+            properties:
+              jobId: *a1
+              jobNumber: *a1
+              customerName: *a1
+              completedOn: *a1
+              targetOn: *nullableReportText
+              basis:
+                type: string
+                enum: [committed, estimated, unknown]
+              outcome:
+                type: string
+                enum: [onTime, late, unknown]
+        installations:
+          type: array
+          items:
+            type: object
+            required: [jobId, jobNumber, customerName, scheduledOn, status, issues]
+            properties:
+              jobId: *a1
+              jobNumber: *a1
+              customerName: *a1
+              scheduledOn: *nullableReportText
+              status:
+                type: string
+                enum: [ready, materialsNeedAttention, needsCrew]
+              issues:
+                type: array
+                items: *a1
+        postedCounts:
+          type: array
+          items:
+            type: object
+            required: [id, sku, productName, unit, warehouseId, warehouseName, binCode, postedAt, bookedQuantity, countedQuantity]
+            properties:
+              id: *a1
+              sku: *a1
+              productName: *a1
+              unit: *a1
+              warehouseId: *a1
+              warehouseName: *a1
+              binCode: *nullableReportText
+              postedAt: *nullableReportText
+              bookedQuantity: *a2
+              countedQuantity: *a2
+    InventoryActivityWindow:
+      type: object
+      required: [days, movements, receipts, issued, returns, transfers, binMoves, adjustments, other]
+      properties:
+        days:
+          type: integer
+          description: One of the 30, 60, or 90 day rolling windows.
+        movements: &movementCount
+          type: integer
+        receipts: *movementCount
+        issued: *movementCount
+        returns: *movementCount
+        transfers: *movementCount
+        binMoves: *movementCount
+        adjustments: *movementCount
+        other: *movementCount
+    CompletionTimeliness:
+      type: object
+      required: [committed, estimated, unknown]
+      properties:
+        committed: &completionOutcomes
+          type: object
+          required: [onTime, late]
+          properties:
+            onTime:
+              type: integer
+            late:
+              type: integer
+        estimated: *completionOutcomes
+        unknown:
+          type: integer
+    CompletionCommitment:
+      type: object
+      required: [date, recordedAt, revision]
+      properties:
+        date:
+          type: string
+          nullable: true
+        recordedAt:
+          type: string
+          nullable: true
+        revision:
+          type: integer
+    StagnantInventoryReport:
+      type: object
+      required: [asOfDate, unknownMovementLocations, windows]
+      properties:
+        asOfDate:
+          type: string
+        unknownMovementLocations:
+          type: integer
+        records:
+          type: array
+          items:
+            type: object
+            required: [productId, sku, productName, unit, active, warehouseId, warehouseName, onHand, inactiveDays, lastMovedOn, receiptValue, estimatedValue, incompleteValue]
+            properties:
+              productId: *a1
+              sku: *a1
+              productName: *a1
+              unit: *a1
+              active:
+                type: boolean
+              warehouseId: *nullableReportText
+              warehouseName: *nullableReportText
+              onHand: *a2
+              inactiveDays:
+                type: integer
+              lastMovedOn: *a1
+              receiptValue: *a2
+              estimatedValue: *a2
+              incompleteValue:
+                type: boolean
+        windows:
+          type: array
+          items:
+            type: object
+            required: [days, locations, receiptValue, estimatedValue, unvaluedLocations]
+            properties:
+              days:
+                type: integer
+              locations:
+                type: integer
+              receiptValue:
+                type: number
+              estimatedValue:
+                type: number
+              unvaluedLocations:
+                type: integer
+    StockAuditMetrics:
+      type: object
+      required: [checked, matched, waste, wasteByJob]
+      properties:
+        checked:
+          type: integer
+        matched:
+          type: integer
+        waste:
+          type: array
+          items:
+            type: object
+            required: [productId, sku, productName, unit, entries, quantity]
+            properties:
+              productId:
+                type: string
+              sku:
+                type: string
+              productName:
+                type: string
+              unit:
+                type: string
+              entries:
+                type: integer
+              quantity:
+                type: number
+        wasteByJob:
+          type: array
+          items:
+            type: object
+            required: [jobId, jobNumber, crewId, crewName, unit, entries, quantity]
+            properties:
+              jobId:
+                type: string
+                nullable: true
+              jobNumber:
+                type: string
+                nullable: true
+              crewId:
+                type: string
+                nullable: true
+              crewName:
+                type: string
+                nullable: true
+              unit:
+                type: string
+              entries:
+                type: integer
+              quantity:
+                type: number
+    CompletedJobMaterialUsage:
+      type: object
+      required: [comparableJobs, unknownJobs, rows]
+      properties:
+        comparableJobs:
+          type: integer
+        unknownJobs:
+          type: integer
+        rows:
+          type: array
+          items:
+            type: object
+            required: [productId, sku, productName, unit, approvedQuantity, netIssuedQuantity]
+            properties:
+              productId:
+                type: string
+              sku:
+                type: string
+              productName:
+                type: string
+              unit:
+                type: string
+              approvedQuantity:
+                type: number
+              netIssuedQuantity:
+                type: number
+    InstallationReadinessMetrics:
+      type: object
+      required: [through, ready, materialsNeedAttention, needsCrew]
+      properties:
+        through:
+          type: string
+        ready:
+          type: integer
+        materialsNeedAttention:
+          type: integer
+        needsCrew:
+          type: integer
     DraftConversion:
       type: object
       required:

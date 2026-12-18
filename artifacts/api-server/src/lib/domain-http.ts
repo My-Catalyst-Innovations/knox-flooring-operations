@@ -1,3 +1,4 @@
+import { safeDiagnostic } from "./safe-logging";
 import type { Request, Response, RequestHandler } from "express";
 import { z } from "zod";
 import { DomainError } from "./operations-rules";
@@ -32,7 +33,7 @@ export function domainRoute(
       const databaseCode =
         (error as { code?: string; cause?: { code?: string } })?.cause?.code ??
         (error as { code?: string })?.code;
-      if (databaseCode === "40P01" || databaseCode === "40001") {
+      if (databaseCode === "40P01" || databaseCode === "40001" || databaseCode === "55P03") {
         res.status(409).json({
           error:
             "Another change occurred at the same time. Refresh this record and retry; this attempt was rolled back.",
@@ -55,7 +56,7 @@ export function domainRoute(
           });
         return;
       }
-      req.log.error({ err: error }, "Domain request failed");
+      req.log.error(safeDiagnostic("domain_request_failed", error), "Domain request failed");
       res.status(500).json({
         error:
           "The change could not be completed. Your saved records have been preserved.",

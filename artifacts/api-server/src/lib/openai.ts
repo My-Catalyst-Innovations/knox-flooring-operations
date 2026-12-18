@@ -1,3 +1,4 @@
+import { workspaceEnvironment } from "@workspace/db/workspace";
 import { createHash } from "node:crypto";
 import { aiRequestAuditsTable, db } from "@workspace/db";
 
@@ -11,20 +12,32 @@ type StructuredResponseOptions = {
   maxOutputTokens?: number;
 };
 
-type OpenAIUsage = {
+export type OpenAIUsage = {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
 };
 
-export const hasOpenAI = () => Boolean(process.env.OPENAI_API_KEY);
-export const getOpenAIModel = () => process.env.OPENAI_ESTIMATOR_MODEL ?? "gpt-5.5";
+export class InvalidStructuredResponseError extends Error {
+  constructor(readonly usage: OpenAIUsage, readonly model: string) {
+    super("OpenAI returned unusable advice. Review the rule-based guidance or try again.");
+    this.name = "InvalidStructuredResponseError";
+  }
+}
+
+const tokenCount = (value: unknown) => {
+  const count = Number(value ?? 0);
+  return Number.isSafeInteger(count) && count >= 0 ? count : 0;
+};
+
+export const hasOpenAI = () => Boolean(workspaceEnvironment().OPENAI_API_KEY);
+export const getOpenAIModel = () => workspaceEnvironment().OPENAI_ESTIMATOR_MODEL ?? "gpt-5.5";
 
 export async function getOpenAIUsageToday() {
   const today = new Date().toISOString().slice(0, 10);
   const rows = (await db.select().from(aiRequestAuditsTable)).filter((row) => row.createdAt.startsWith(today));
   const successfulRequests = rows.filter((row) => row.status === "success").length;
-  const limit = Math.max(1, Number(process.env.OPENAI_DAILY_REQUEST_LIMIT ?? 100) || 100);
+  const limit = Math.max(1, Number(workspaceEnvironment().OPENAI_DAILY_REQUEST_LIMIT ?? 100) || 100);
   return {
     successfulRequests,
     attempts: rows.length,
@@ -46,13 +59,13 @@ function outputText(payload: any) {
 }
 
 export async function createStructuredResponse<T>(options: StructuredResponseOptions): Promise<{ value: T; model: string; usage: OpenAIUsage }> {
-  if (!process.env.OPENAI_API_KEY) throw new Error("OpenAI is not configured");
+  if (!workspaceEnvironment().OPENAI_API_KEY) throw new Error("OpenAI is not configured");
   const model = getOpenAIModel();
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
     signal: AbortSignal.timeout(30_000),
     headers: {
-      Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+      Authorization: `Bearer ${workspaceEnvironment().OPENAI_API_KEY}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
@@ -76,17 +89,21 @@ export async function createStructuredResponse<T>(options: StructuredResponseOpt
     }),
   });
   const payload: any = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const detail = payload?.error?.message ? `: ${payload.error.message}` : "";
-    throw new Error(`OpenAI returned ${response.status}${detail}`);
-  }
-  return {
-    value: JSON.parse(outputText(payload)) as T,
-    model: String(payload.model ?? model),
-    usage: {
-      inputTokens: Number(payload.usage?.input_tokens ?? 0),
-      outputTokens: Number(payload.usage?.output_tokens ?? 0),
-      cachedInputTokens: Number(payload.usage?.input_tokens_details?.cached_tokens ?? 0),
-    },
+  if (!response.ok) throw new Error(`OpenAI returned ${response.status}`);
+  const responseModel = typeof payload?.model === "string" && payload.model.trim() ? payload.model : model;
+  const usage: OpenAIUsage = {
+    inputTokens: tokenCount(payload?.usage?.input_tokens),
+    outputTokens: tokenCount(payload?.usage?.output_tokens),
+    cachedInputTokens: tokenCount(payload?.usage?.input_tokens_details?.cached_tokens),
   };
+  try {
+    if (payload?.status && payload.status !== "completed") throw new Error("Incomplete response");
+    // Consumers validate and ground this parsed value in their own routes
+    // before they can mark advice Live or audit success.
+    const value = JSON.parse(outputText(payload)) as T;
+    return { value, model: responseModel, usage };
+  } catch {
+    // Retain billed usage while keeping rejected content/diagnostics private.
+    throw new InvalidStructuredResponseError(usage, responseModel);
+  }
 }

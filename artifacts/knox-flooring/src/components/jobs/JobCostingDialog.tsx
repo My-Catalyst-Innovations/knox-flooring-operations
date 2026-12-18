@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
-import { fmtMoney } from "@/lib/costing";
+import { computeCosting, fmtMoney, fmtPercent, jobCostingGaps } from "@/lib/costing";
 import type { Job } from "@/lib/types";
 
 interface Props {
@@ -57,13 +57,12 @@ export function JobCostingDialog({ open, onOpenChange, job }: Props) {
     setActualAddOnCost(job.actualAddOnCost || 0);
   }, [open, job.id]);
 
-  const actualCost = actualLaborCost + actualMaterialCost + actualAddOnCost;
-  const actualProfit = actualRevenue - actualCost;
-  const actualMargin =
-    actualRevenue > 0 ? (actualProfit / actualRevenue) * 100 : 0;
+  const previewJob = { ...job, actualRevenue, actualLaborCost, actualMaterialCost, actualAddOnCost };
+  const { actualCost, actualGrossProfit: actualProfit, hasActualProfit: showProfit, actualMarginPct: actualMargin } = computeCosting(previewJob);
+  const gaps = jobCostingGaps(previewJob);
 
   const handleSave = async () => {
-    if (saving) return;
+    if (saving || job.migrationCutover) return;
     setError("");
     if (
       ![
@@ -98,12 +97,14 @@ export function JobCostingDialog({ open, onOpenChange, job }: Props) {
   };
 
   const prefillFromEstimate = () => {
+    if (job.migrationCutover) return;
     setActualRevenue(job.estRevenue || 0);
-    setActualLaborCost(job.laborEstimate || 0);
-    setActualMaterialCost(job.materialEstimate || 0);
+    if (job.trackedLaborCost === undefined || job.trackedLaborCost === null) setActualLaborCost(job.laborEstimate || 0);
+    if (job.trackedMaterialCost === undefined) setActualMaterialCost(job.materialEstimate || 0);
     setActualAddOnCost(0);
   };
 
+  if (job.migrationCutover) return <Dialog open={open} onOpenChange={close}><DialogContent><DialogHeader><DialogTitle>Legacy actuals are unreconciled</DialogTitle><DialogDescription>Use this job’s cutover review for full-job forecast and remaining billing permissions. Works-recorded costs stay separate; they cannot establish historical revenue or profit.</DialogDescription></DialogHeader><Button onClick={() => close(false)}>Close</Button></DialogContent></Dialog>;
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent className="max-w-lg">
@@ -127,13 +128,17 @@ export function JobCostingDialog({ open, onOpenChange, job }: Props) {
               label="Actual Labor"
               value={actualLaborCost}
               onChange={setActualLaborCost}
-              hint={`Est: ${fmtMoney(job.laborEstimate || 0)}`}
+              hint={job.trackedLaborCost === undefined || job.trackedLaborCost === null
+                ? `Estimated: ${fmtMoney(job.laborEstimate || 0)}`
+                : `Reviewed labor: ${fmtMoney(job.trackedLaborCost)}. Enter zero to use the reviewed total; a positive amount overrides it.`}
             />
             <NumberField
               label="Actual Materials"
               value={actualMaterialCost}
               onChange={setActualMaterialCost}
-              hint={`Est: ${fmtMoney(job.materialEstimate || 0)}`}
+              hint={job.trackedMaterialCost === undefined
+                ? `Estimated: ${fmtMoney(job.materialEstimate || 0)}`
+                : `Material log: ${fmtMoney(job.trackedMaterialCost)}. Enter zero to use the log total.`}
             />
           </div>
           <NumberField
@@ -142,6 +147,9 @@ export function JobCostingDialog({ open, onOpenChange, job }: Props) {
             onChange={setActualAddOnCost}
             hint="Disposal, repairs, change orders, etc."
           />
+          {job.trackedExpenseCost !== undefined && <p className="rounded-md border p-3 text-sm">
+            Receipt-backed expenses: <strong>{fmtMoney(job.trackedExpenseCost)}</strong>. Included separately in actual cost. Record manual miscellaneous costs only when they are not already in the expense log.
+          </p>}
 
           <div className="rounded-md border bg-muted/30 p-3 grid grid-cols-3 gap-2 text-center">
             <div>
@@ -153,17 +161,22 @@ export function JobCostingDialog({ open, onOpenChange, job }: Props) {
               <div
                 className={
                   "font-semibold " +
-                  (actualProfit >= 0 ? "text-primary" : "text-destructive")
+                  (actualProfit !== null && actualProfit >= 0 ? "text-primary" : "text-destructive")
                 }
               >
-                {fmtMoney(actualProfit)}
+                {showProfit ? fmtMoney(actualProfit) : "—"}
               </div>
             </div>
             <div>
               <div className="text-xs text-muted-foreground">Margin</div>
-              <div className="font-semibold">{actualMargin.toFixed(1)}%</div>
+              <div className="font-semibold">
+                {showProfit ? fmtPercent(actualMargin) : "—"}
+              </div>
             </div>
           </div>
+          {gaps.length > 0 && <p className="text-xs text-muted-foreground">
+            {showProfit ? `Gross profit and margin are provisional pending ${gaps.join(", ")}.` : "Record revenue to calculate gross profit and margin."}
+          </p>}
 
           <Button
             type="button"

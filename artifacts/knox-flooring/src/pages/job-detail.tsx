@@ -9,6 +9,7 @@ import {
   MapPin,
   Phone,
   Mail,
+  MessageSquare,
   Calendar,
   Ruler,
   Share2,
@@ -39,19 +40,27 @@ import {
 } from "@/components/jobs/JobOperations";
 import { StageTimeline } from "@/components/jobs/StageTimeline";
 import { StagePhotos } from "@/components/jobs/StagePhotos";
+import { JobFiles } from "@/components/jobs/JobFiles";
 import { InvoiceDialog } from "@/components/invoices/InvoiceDialog";
 import { JobCostingDialog } from "@/components/jobs/JobCostingDialog";
 import { invoiceBalance, invoiceStatusVariant } from "@/lib/invoices";
+import { portalInvoiceStatus } from "@/lib/portal-invoice-status";
 import { RoomsScopeEditor } from "@/components/jobs/RoomsScopeEditor";
 import { MaterialsNeeded } from "@/components/jobs/MaterialsNeeded";
 import { MeasurementsPanel } from "@/components/measurements/measurements-panel";
 import { JobActuals } from "@/components/jobs/JobActuals";
+import { JobMigrationCutover } from "@/components/jobs/JobMigrationCutover";
+import { JobUpdates } from "@/components/jobs/JobUpdates";
+import { JobInstallationAction } from "@/components/jobs/JobInstallationAction";
+import { JobCompletionCommitment } from "@/components/jobs/JobCompletionCommitment";
+import { SmsComposeDialog } from "@/components/communications";
 import { STAGE_ORDER } from "@/lib/stages";
 import {
   computeCosting,
+  jobCostingGaps,
   computeCommission,
   commissionRateFor,
-  fmtMoney,
+  fmtMoney, fmtPercent, moneyDifference,
 } from "@/lib/costing";
 import { useToast } from "@/hooks/use-toast";
 import { useState } from "react";
@@ -72,6 +81,7 @@ export default function JobDetail() {
   const { user } = useAuth();
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
+  const [smsPortalJobId, setSmsPortalJobId] = useState<string | null>(null);
   const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false);
   const [costingOpen, setCostingOpen] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
@@ -113,14 +123,30 @@ export default function JobDetail() {
     .filter((inv) => inv.status !== "Draft" && inv.status !== "Voided")
     .reduce((sum, inv) => sum + invoiceBalance(inv), 0);
   const paidTotal = Math.max(0, invoicedTotal - outstanding);
+  const portalInvoices = portalInvoiceStatus({
+    invoices: jobInvoices,
+    outstanding,
+    historyUnreconciled: Boolean(job.migrationCutover),
+  });
 
   const costing = computeCosting(job);
+  const costingGaps = jobCostingGaps(job);
   const salesperson =
     salespeople.find((s) => s.id === job.salespersonId) ?? null;
   const commission = computeCommission(job, salesperson, settings);
   const commissionRate = commissionRateFor(salesperson, settings);
 
+  let estimatedSchedule = "TBD";
+  if (job.estStartDate && job.estCompletionDate) {
+    estimatedSchedule = `${job.estStartDate} - ${job.estCompletionDate}`;
+  } else if (job.estStartDate) {
+    estimatedSchedule = `${job.estStartDate} (end date not set)`;
+  } else if (job.estCompletionDate) {
+    estimatedSchedule = `${job.estCompletionDate} (start date not set)`;
+  }
+
   const shareUrl = `${window.location.origin}${import.meta.env.BASE_URL}p/${job.shareToken}`;
+  const canTextPortal = Boolean(job.shareToken && (user?.role === "owner" || user?.role === "sales"));
 
   const copyShareLink = async () => {
     try {
@@ -160,7 +186,9 @@ export default function JobDetail() {
           </h1>
           <p className="text-muted-foreground mt-1">{job.customerName}</p>
         </div>
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap gap-2">
+          <JobInstallationAction job={job} />
+          <Button variant="outline" asChild><Link href={`/jobs/${encodeURIComponent(job.id)}/work-order`}>Work order</Link></Button>
           <Button variant="outline" onClick={copyShareLink}>
             {copied ? (
               <Check className="w-4 h-4 mr-2" />
@@ -172,6 +200,8 @@ export default function JobDetail() {
         </div>
       </div>
 
+      <JobUpdates key={job.id} jobId={job.id} />
+      <JobFiles key={`files-${job.id}`} jobId={job.id} />
       <JobReadiness key={job.id} job={job} />
       <Card className="border-primary/30 bg-primary/5">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-4 space-y-0">
@@ -179,6 +209,9 @@ export default function JobDetail() {
             <ExternalLink className="w-4 h-4 text-primary" /> Customer Portal
           </CardTitle>
           <div className="flex flex-wrap gap-2">
+            {canTextPortal && <Button variant="outline" size="sm" onClick={() => setSmsPortalJobId(job.id)}>
+              <MessageSquare className="mr-1 h-4 w-4" /> Text portal link
+            </Button>}
             <Button variant="outline" size="sm" onClick={copyShareLink}>
               {copied ? (
                 <Check className="w-4 h-4 mr-1" />
@@ -236,14 +269,12 @@ export default function JobDetail() {
                     ? "Unable to load invoices"
                     : queryState.invoices.isLoading
                       ? "Loading invoices…"
-                      : jobInvoices.length === 0
-                        ? "No invoices yet"
-                        : outstanding > 0
-                          ? `${fmtMoney(outstanding)} outstanding`
-                          : "Paid in full"
+                      : portalInvoices.kind === "outstanding"
+                        ? `${fmtMoney(outstanding)} outstanding`
+                        : portalInvoices.label
               }
-              active={jobInvoices.length > 0}
-              highlight={outstanding > 0}
+              active={user?.role !== "owner" || portalInvoices.active}
+              highlight={user?.role === "owner" && portalInvoices.highlight}
             />
             <PortalTab
               icon={<ImageIcon className="w-4 h-4" />}
@@ -313,11 +344,10 @@ export default function JobDetail() {
                   </div>
                   <div className="font-medium text-base flex items-center gap-1">
                     <Calendar className="w-4 h-4 text-muted-foreground" />
-                    {job.estStartDate
-                      ? `${job.estStartDate} - ${job.estCompletionDate}`
-                      : "TBD"}
+                    {estimatedSchedule}
                   </div>
                 </div>
+                <JobCompletionCommitment key={job.id} job={job} />
               </div>
 
               {job.notes && (
@@ -334,7 +364,8 @@ export default function JobDetail() {
             </CardContent>
           </Card>
 
-          {user?.role !== "installer" && (
+          {user?.role !== "installer" && <JobMigrationCutover key={job.id} job={job} />}
+          {user?.role !== "installer" && !job.migrationCutover && (
             <>
               {" "}
               <Card>
@@ -360,6 +391,7 @@ export default function JobDetail() {
                         actual: fmtMoney(costing.actualRevenue),
                         variance: costing.revenueVariance,
                         better: true,
+                        showActual: costing.hasActualProfit,
                       },
                       {
                         label: "Cost",
@@ -367,6 +399,7 @@ export default function JobDetail() {
                         actual: fmtMoney(costing.actualCost),
                         variance: costing.costVariance,
                         better: false,
+                        showActual: costing.hasActuals,
                       },
                       {
                         label: "Gross profit",
@@ -377,17 +410,19 @@ export default function JobDetail() {
                         actual: fmtMoney(costing.actualGrossProfit),
                         variance: costing.profitVariance,
                         better: true,
+                        showActual: costing.hasActualProfit,
                       },
                       {
                         label: "Margin",
                         estimate:
                           !job.estimateSnapshot && costing.estCost === 0
                             ? "—"
-                            : `${costing.estMarginPct.toFixed(1)}%`,
-                        actual: `${costing.actualMarginPct.toFixed(1)}%`,
+                            : fmtPercent(costing.estMarginPct),
+                        actual: fmtPercent(costing.actualMarginPct),
                         variance:
-                          costing.actualMarginPct - costing.estMarginPct,
+                          moneyDifference(costing.actualMarginPct, costing.estMarginPct),
                         better: true,
+                        showActual: costing.hasActualProfit,
                         suffix: "pts",
                       },
                     ].map((row) => (
@@ -403,12 +438,12 @@ export default function JobDetail() {
                           </div>
                           <div className="flex flex-wrap justify-between gap-2">
                             <dt className="text-muted-foreground">Actual</dt>
-                            <dd>{costing.hasActuals ? row.actual : "—"}</dd>
+                            <dd>{row.showActual ? row.actual : "—"}</dd>
                           </div>
                           <div className="flex flex-wrap justify-between gap-2">
                             <dt className="text-muted-foreground">Variance</dt>
                             <dd>
-                              {costing.hasActuals ? (
+                              {row.showActual ? (
                                 <VarianceTag
                                   value={row.variance}
                                   higherIsBetter={row.better}
@@ -445,7 +480,7 @@ export default function JobDetail() {
                           est={costing.estRevenue}
                           actual={costing.actualRevenue}
                           variance={costing.revenueVariance}
-                          hasActuals={costing.hasActuals}
+                          hasActuals={costing.hasActualProfit}
                           higherIsBetter
                         />
                         <CostRow
@@ -464,12 +499,12 @@ export default function JobDetail() {
                               : fmtMoney(costing.estGrossProfit)}
                           </td>
                           <td className="px-4 py-2.5 text-right">
-                            {costing.hasActuals
+                            {costing.hasActualProfit
                               ? fmtMoney(costing.actualGrossProfit)
                               : "—"}
                           </td>
                           <td className="px-4 py-2.5 text-right">
-                            {costing.hasActuals ? (
+                            {costing.hasActualProfit ? (
                               <VarianceTag
                                 value={costing.profitVariance}
                                 higherIsBetter
@@ -486,18 +521,18 @@ export default function JobDetail() {
                           <td className="px-4 py-2.5 text-right">
                             {!job.estimateSnapshot && costing.estCost === 0
                               ? "—"
-                              : `${costing.estMarginPct.toFixed(1)}%`}
+                              : fmtPercent(costing.estMarginPct)}
                           </td>
                           <td className="px-4 py-2.5 text-right">
-                            {costing.hasActuals
-                              ? `${costing.actualMarginPct.toFixed(1)}%`
+                            {costing.hasActualProfit
+                              ? fmtPercent(costing.actualMarginPct)
                               : "—"}
                           </td>
                           <td className="px-4 py-2.5 text-right">
-                            {costing.hasActuals ? (
+                            {costing.hasActualProfit ? (
                               <VarianceTag
                                 value={
-                                  costing.actualMarginPct - costing.estMarginPct
+                                  moneyDifference(costing.actualMarginPct, costing.estMarginPct)
                                 }
                                 higherIsBetter
                                 suffix="pts"
@@ -510,6 +545,14 @@ export default function JobDetail() {
                       </tbody>
                     </table>
                   </div>
+                  {costing.hasActuals && !costing.hasActualProfit && (
+                    <p className="text-xs text-muted-foreground">
+                      Record actual revenue to calculate gross profit and margin.
+                    </p>
+                  )}
+                  {costing.hasActualProfit && costingGaps.length > 0 && (
+                    <p className="text-xs text-muted-foreground">Gross profit and margin are provisional pending {costingGaps.join(", ")}.</p>
+                  )}
                   {!costing.hasActuals && (
                     <p className="text-xs text-muted-foreground">
                       No actuals recorded yet — figures above reflect the
@@ -521,7 +564,7 @@ export default function JobDetail() {
               </Card>
             </>
           )}
-          {user?.role === "owner" && (
+          {user?.role === "owner" && !job.migrationCutover && (
             <>
               {" "}
               <Card>
@@ -741,6 +784,16 @@ export default function JobDetail() {
         </div>
       </div>
 
+      {canTextPortal && (
+        <SmsComposeDialog
+          key={job.id}
+          open={smsPortalJobId === job.id}
+          onOpenChange={(open) => { if (!open) setSmsPortalJobId(null); }}
+          toNumber={job.phone}
+          customerName={job.customerName}
+          defaultBody={`Hi ${job.customerName}, you can follow your flooring project here.\n\n${shareUrl}`}
+        />
+      )}
       <InvoiceDialog
         open={invoiceDialogOpen}
         onOpenChange={setInvoiceDialogOpen}
@@ -799,9 +852,9 @@ function CostRow({
   higherIsBetter,
 }: {
   label: string;
-  est: number;
-  actual: number;
-  variance: number;
+  est: number | null;
+  actual: number | null;
+  variance: number | null;
   hasActuals: boolean;
   higherIsBetter: boolean;
 }) {
@@ -828,10 +881,11 @@ function VarianceTag({
   higherIsBetter,
   suffix,
 }: {
-  value: number;
+  value: number | null;
   higherIsBetter: boolean;
   suffix?: string;
 }) {
+  if (value === null) return <span>Unreconciled</span>;
   const isZero = Math.abs(value) < 0.5;
   const isGood = higherIsBetter ? value >= 0 : value <= 0;
   const color = isZero

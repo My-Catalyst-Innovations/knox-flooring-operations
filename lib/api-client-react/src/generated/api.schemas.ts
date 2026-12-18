@@ -5,6 +5,213 @@
  * API specification
  * OpenAPI spec version: 0.1.0
  */
+export type QuickBooksSettlementSourceEntityType = typeof QuickBooksSettlementSourceEntityType[keyof typeof QuickBooksSettlementSourceEntityType];
+
+
+export const QuickBooksSettlementSourceEntityType = {
+  RefundReceipt: 'RefundReceipt',
+  CreditMemo: 'CreditMemo',
+} as const;
+
+export type QuickBooksSettlementSourceVersionStatus = typeof QuickBooksSettlementSourceVersionStatus[keyof typeof QuickBooksSettlementSourceVersionStatus];
+
+
+export const QuickBooksSettlementSourceVersionStatus = {
+  recorded: 'recorded',
+  zero: 'zero',
+  voided: 'voided',
+  deleted: 'deleted',
+  needs_review: 'needs_review',
+} as const;
+
+export type QuickBooksSettlementSourceVersionFinancialEvidence = { [key: string]: unknown };
+
+export type QuickBooksSettlementSourceVersion = {
+  id: string;
+  fingerprint: string;
+  syncToken?: string | null;
+  customerId: string | null;
+  currency: string | null;
+  /**
+     * @minimum 0
+     * @maximum 9007199254740991
+     */
+  totalCents: number;
+  status: QuickBooksSettlementSourceVersionStatus;
+  transactionDate: string | null;
+  reference: string;
+  observedAt: string;
+  sourceModifiedAt?: string | null;
+  financialEvidence?: QuickBooksSettlementSourceVersionFinancialEvidence;
+};
+
+export interface QuickBooksSettlementSource {
+  id: string;
+  environment: string;
+  realmId: string;
+  entityType: QuickBooksSettlementSourceEntityType;
+  providerId: string;
+  revision: number;
+  /** @minimum 0 */
+  allocatedCents: number;
+  /** @minimum 0 */
+  unallocatedCents: number | null;
+  reviewRequired: boolean;
+  notice: string;
+  version: QuickBooksSettlementSourceVersion;
+}
+
+export type QuickBooksSettlementListConnection = {
+  id: string;
+  realmId: string;
+  environment: string;
+  connected: boolean;
+} | null;
+
+export interface QuickBooksSettlementList {
+  connection: QuickBooksSettlementListConnection;
+  rows: QuickBooksSettlementSource[];
+  hasMore: boolean;
+  coverageSince: string | null;
+  coverageNotice?: string;
+}
+
+export type QuickBooksSettlementDetailVersionsItem = { [key: string]: unknown };
+
+export type QuickBooksSettlementDetailReviewsItem = { [key: string]: unknown };
+
+export type QuickBooksSettlementDetailInvoiceChoicesItem = {
+  id: string;
+  invoiceNumber: string;
+  jobNumber: string;
+  customerName: string;
+  balanceAmount: number;
+  previouslyAssociated?: boolean;
+};
+
+export type QuickBooksSettlementDetail = QuickBooksSettlementSource & {
+  versions: QuickBooksSettlementDetailVersionsItem[];
+  versionsHasMore: boolean;
+  reviews: QuickBooksSettlementDetailReviewsItem[];
+  invoiceChoicesHasMore: boolean;
+  invoiceChoices: QuickBooksSettlementDetailInvoiceChoicesItem[];
+};
+
+export type QuickBooksRefundReviewInputDecision = typeof QuickBooksRefundReviewInputDecision[keyof typeof QuickBooksRefundReviewInputDecision];
+
+
+export const QuickBooksRefundReviewInputDecision = {
+  associate: 'associate',
+  revoke: 'revoke',
+} as const;
+
+export interface QuickBooksRefundReviewInput {
+  connectionId: string;
+  invoiceId: string;
+  /**
+     * @minimum 0
+     * @maximum 9007199254740991
+     */
+  amountCents: number;
+  decision: QuickBooksRefundReviewInputDecision;
+  /**
+     * @minLength 10
+     * @maxLength 2000
+     */
+  reason: string;
+  requestKey: string;
+}
+
+export type QuickBooksRefundReviewSaveDecision = typeof QuickBooksRefundReviewSaveDecision[keyof typeof QuickBooksRefundReviewSaveDecision];
+
+
+export const QuickBooksRefundReviewSaveDecision = {
+  associate: 'associate',
+  revoke: 'revoke',
+} as const;
+
+export interface QuickBooksRefundReviewSave {
+  connectionId: string;
+  invoiceId: string;
+  /**
+     * @minimum 0
+     * @maximum 9007199254740991
+     */
+  amountCents: number;
+  decision: QuickBooksRefundReviewSaveDecision;
+  /**
+     * @minLength 10
+     * @maxLength 2000
+     */
+  reason: string;
+  requestKey: string;
+  /** @pattern ^[a-f0-9]{64}$ */
+  fingerprint: string;
+}
+
+export type QuickBooksRefundReviewPreview = ({
+  connectionId: string;
+  invoiceId: string;
+  amountCents: number;
+  decision: 'associate' | 'revoke';
+  reason: string;
+  requestKey: string;
+}) & ({
+  fingerprint: string;
+  sourceId: string;
+  sourceVersionId: string;
+  sourceRevision: number;
+  invoiceEditVersion: string;
+  sourceBalanceCents: number;
+  invoiceGrossCashCents: number;
+  invoiceTotalCents: number;
+  depositCents: number;
+  cashReceivedCents: number;
+  creditedCents: number | null;
+  previousRefundCents: number;
+  nextRefundCents: number;
+  notice: string;
+  invoiceNumber: string;
+  source: QuickBooksSettlementSource;
+});
+
+export type QuickBooksRefundReviewReceiptDecision = typeof QuickBooksRefundReviewReceiptDecision[keyof typeof QuickBooksRefundReviewReceiptDecision];
+
+
+export const QuickBooksRefundReviewReceiptDecision = {
+  associate: 'associate',
+  revoke: 'revoke',
+} as const;
+
+export interface QuickBooksRefundReviewReceipt {
+  id: string;
+  sourceId: string;
+  sourceVersionId: string;
+  sourceRevision: number;
+  invoiceId: string;
+  amountCents: number;
+  decision: QuickBooksRefundReviewReceiptDecision;
+  reason: string;
+  requestKey: string;
+  reviewedBy: string;
+  reviewedAt: string;
+  replayed: boolean;
+  currentlyEffective: boolean;
+  notice: string;
+}
+
+export type InvoiceSettlementHistoryPaymentHistoryItem = { [key: string]: unknown };
+
+export type InvoiceSettlementHistoryRefundReviewsItem = { [key: string]: unknown };
+
+export interface InvoiceSettlementHistory {
+  invoiceId: string;
+  paymentHistory: InvoiceSettlementHistoryPaymentHistoryItem[];
+  refundReviews: InvoiceSettlementHistoryRefundReviewsItem[];
+  hasMore: boolean;
+  notice: string;
+}
+
 export interface HealthStatus {
   status: string;
 }
@@ -396,7 +603,7 @@ export interface PublicPortalQuote {
   lineItems?: ProposalLineItem[];
 }
 
-export interface InvoiceLineItem {
+export interface PublicInvoiceLineItem {
   id: string;
   description: string;
   category: InvoiceLineCategory;
@@ -407,7 +614,7 @@ export interface InvoiceLineItem {
 export interface PublicInvoice {
   id: string;
   invoiceNumber: string;
-  lineItems: InvoiceLineItem[];
+  lineItems: PublicInvoiceLineItem[];
   subtotal: number;
   taxableAmount: number;
   taxAmount: number;
@@ -415,6 +622,8 @@ export interface PublicInvoice {
   total: number;
   depositAmount: number;
   paidAmount: number;
+  /** @minimum 0 */
+  readonly creditedAmount: number;
   balanceAmount: number;
   refundedAmount: number;
   taxCode: string;
@@ -428,7 +637,12 @@ export interface PublicInvoice {
 
 export interface PublicBalance {
   invoicedTotal: number;
+  /** Net cash collected includes cash payments and invoice deposits once, less verified refunds. Applied credits are reported separately. */
   paidTotal: number;
+  /** Applied customer credits, separate from cash collected. */
+  readonly creditedTotal?: number;
+  /** Verified cash returned, already deducted from paidTotal. */
+  readonly refundedTotal?: number;
   outstanding: number;
 }
 
@@ -501,17 +715,23 @@ export interface Job {
   salespersonId?: string | null;
   estStartDate?: string;
   estCompletionDate?: string;
+  /** Agreed completion day recorded by the owner before job completion. */
+  committedCompletionDate?: string;
+  /** When the current agreed completion date was recorded. */
+  committedCompletionRecordedAt?: string;
   materialStatus: MaterialStatusBadge;
-  laborEstimate: number;
+  laborEstimate: number | null;
   estLaborHours: number;
-  materialEstimate: number;
-  estRevenue: number;
-  estGrossProfit: number;
-  grossMarginPct: number;
-  actualRevenue?: number;
-  actualLaborCost?: number;
-  actualMaterialCost?: number;
-  actualAddOnCost?: number;
+  materialEstimate: number | null;
+  estRevenue: number | null;
+  estGrossProfit: number | null;
+  grossMarginPct: number | null;
+  actualRevenue?: number | null;
+  actualLaborCost?: number | null;
+  actualMaterialCost?: number | null;
+  /** Net cost of material usage and returns recorded on this job. Present when material entries exist. */
+  trackedMaterialCost?: number;
+  actualAddOnCost?: number | null;
   notes: string;
   priorityLevel: PriorityLevel;
   riskLevel: RiskLevel;
@@ -739,7 +959,16 @@ export interface QuoteResponseInput {
   revision: number;
 }
 
+export type InvoiceLineItem = PublicInvoiceLineItem & {
+  productId?: string;
+  sku?: string;
+};
+
 export interface Invoice {
+  /** Server version of the saved invoice; includes financial and source changes. */
+  readonly editVersion: string;
+  /** Retained accounting exception; confirmed cash and credit amounts were preserved. */
+  readonly accountingReviewWarning?: string;
   id: string;
   invoiceNumber: string;
   jobId: string;
@@ -753,6 +982,8 @@ export interface Invoice {
   total: number;
   depositAmount: number;
   paidAmount: number;
+  /** @minimum 0 */
+  readonly creditedAmount: number;
   balanceAmount: number;
   refundedAmount: number;
   taxCode: string;
@@ -997,6 +1228,8 @@ export interface InvoiceInput {
 }
 
 export interface InvoiceUpdate {
+  /** Exact editVersion read when the edit began. A stale supplied version is rejected without saving. */
+  expectedEditVersion?: string;
   customerName?: string;
   lineItems?: InvoiceLineItem[];
   depositAmount?: number;
@@ -1015,6 +1248,8 @@ export interface Product {
   name: string;
   category: ProductCategory;
   sku: string;
+  /** Optional product barcode, stored as text independently of the internal SKU. */
+  barcode?: string | null;
   supplier: string;
   color: string;
   unit: ProductUnit;
@@ -1047,6 +1282,8 @@ export interface ProductInput {
   name: string;
   category: ProductCategory;
   sku?: string;
+  /** Optional product barcode, stored as text independently of the internal SKU. */
+  barcode?: string | null;
   supplier?: string;
   color?: string;
   unit: ProductUnit;
@@ -1075,6 +1312,8 @@ export interface ProductUpdate {
   name?: string;
   category?: ProductCategory;
   sku?: string;
+  /** Optional product barcode, stored as text independently of the internal SKU. */
+  barcode?: string | null;
   supplier?: string;
   color?: string;
   unit?: ProductUnit;
@@ -1296,6 +1535,53 @@ export interface GoogleSyncResult {
   message?: string | null;
 }
 
+export type EmailDeliveryStatusMode = typeof EmailDeliveryStatusMode[keyof typeof EmailDeliveryStatusMode];
+
+
+export const EmailDeliveryStatusMode = {
+  capture: 'capture',
+  allowlist: 'allowlist',
+  live: 'live',
+} as const;
+
+export type EmailDeliveryStatusResend = {
+  configured: boolean;
+};
+
+export type EmailDeliveryStatusOutlook = {
+  connected: boolean;
+  mailboxEmail: string | null;
+};
+
+export interface EmailDeliveryStatus {
+  mode: EmailDeliveryStatusMode;
+  resend: EmailDeliveryStatusResend;
+  outlook: EmailDeliveryStatusOutlook;
+}
+
+export type SmsDeliveryStatusMode = typeof SmsDeliveryStatusMode[keyof typeof SmsDeliveryStatusMode];
+
+
+export const SmsDeliveryStatusMode = {
+  capture: 'capture',
+  allowlist: 'allowlist',
+  live: 'live',
+} as const;
+
+export type SmsDeliveryStatusProvider = typeof SmsDeliveryStatusProvider[keyof typeof SmsDeliveryStatusProvider] | null;
+
+
+export const SmsDeliveryStatusProvider = {
+  signalwire: 'signalwire',
+  twilio: 'twilio',
+} as const;
+
+export interface SmsDeliveryStatus {
+  mode: SmsDeliveryStatusMode;
+  provider: SmsDeliveryStatusProvider;
+  serverSendAvailable: boolean;
+}
+
 export type CommunicationChannel = typeof CommunicationChannel[keyof typeof CommunicationChannel];
 
 
@@ -1316,11 +1602,21 @@ export type CommunicationStatus = typeof CommunicationStatus[keyof typeof Commun
 
 
 export const CommunicationStatus = {
+  captured: 'captured',
   queued: 'queued',
   sent: 'sent',
   delivered: 'delivered',
   failed: 'failed',
+  unknown: 'unknown',
   received: 'received',
+} as const;
+
+export type CommunicationEmailProvider = typeof CommunicationEmailProvider[keyof typeof CommunicationEmailProvider] | null;
+
+
+export const CommunicationEmailProvider = {
+  resend: 'resend',
+  outlook: 'outlook',
 } as const;
 
 export interface Communication {
@@ -1336,11 +1632,27 @@ export interface Communication {
   body: string;
   status: CommunicationStatus;
   providerMessageId?: string | null;
+  emailProvider?: CommunicationEmailProvider;
   errorMessage?: string | null;
   createdAt: string;
 }
 
+/**
+ * Sender selected for this message. Defaults to the company Resend sender.
+ */
+export type SendEmailRequestProvider = typeof SendEmailRequestProvider[keyof typeof SendEmailRequestProvider];
+
+
+export const SendEmailRequestProvider = {
+  resend: 'resend',
+  outlook: 'outlook',
+} as const;
+
 export interface SendEmailRequest {
+  /** Sender selected for this message. Defaults to the company Resend sender. */
+  provider?: SendEmailRequestProvider;
+  /** Reuse for retries of one immutable message. Required for external delivery. */
+  idempotencyKey?: string;
   to: string;
   subject: string;
   body: string;
@@ -1350,6 +1662,8 @@ export interface SendEmailRequest {
 }
 
 export interface SendSmsRequest {
+  /** Reuse for retries of one immutable message. Required for external delivery. */
+  idempotencyKey?: string;
   to: string;
   body: string;
   leadId?: string;
@@ -1670,6 +1984,188 @@ export interface WorkspaceBrand {
   address: string;
 }
 
+export type InvoiceAgingBucketBand = typeof InvoiceAgingBucketBand[keyof typeof InvoiceAgingBucketBand];
+
+
+export const InvoiceAgingBucketBand = {
+  current: 'current',
+  pastDue1To30: 'pastDue1To30',
+  pastDue31To60: 'pastDue31To60',
+  pastDue61To90: 'pastDue61To90',
+  pastDue91Plus: 'pastDue91Plus',
+  unknown: 'unknown',
+} as const;
+
+export interface InvoiceAgingBucket {
+  band: InvoiceAgingBucketBand;
+  invoiceCount: number;
+  balance: number;
+}
+
+export interface InventoryActivityWindow {
+  /** One of the 30, 60, or 90 day rolling windows. */
+  days: number;
+  movements: number;
+  receipts: number;
+  issued: number;
+  returns: number;
+  transfers: number;
+  binMoves: number;
+  adjustments: number;
+  other: number;
+}
+
+export type CompletionTimelinessCommitted = {
+  onTime: number;
+  late: number;
+};
+
+export type CompletionTimelinessEstimated = {
+  onTime: number;
+  late: number;
+};
+
+export interface CompletionTimeliness {
+  committed: CompletionTimelinessCommitted;
+  estimated: CompletionTimelinessEstimated;
+  unknown: number;
+}
+
+export type StockAuditMetricsWasteItem = {
+  productId: string;
+  sku: string;
+  productName: string;
+  unit: string;
+  entries: number;
+  quantity: number;
+};
+
+export type StockAuditMetricsWasteByJobItem = {
+  jobId: string | null;
+  jobNumber: string | null;
+  crewId: string | null;
+  crewName: string | null;
+  unit: string;
+  entries: number;
+  quantity: number;
+};
+
+export interface StockAuditMetrics {
+  checked: number;
+  matched: number;
+  waste: StockAuditMetricsWasteItem[];
+  wasteByJob: StockAuditMetricsWasteByJobItem[];
+}
+
+export type CompletedJobMaterialUsageRowsItem = {
+  productId: string;
+  sku: string;
+  productName: string;
+  unit: string;
+  approvedQuantity: number;
+  netIssuedQuantity: number;
+};
+
+export interface CompletedJobMaterialUsage {
+  comparableJobs: number;
+  unknownJobs: number;
+  rows: CompletedJobMaterialUsageRowsItem[];
+}
+
+export interface InstallationReadinessMetrics {
+  through: string;
+  ready: number;
+  materialsNeedAttention: number;
+  needsCrew: number;
+}
+
+export type OperationalMetricSourcesInvoicesItemBand = typeof OperationalMetricSourcesInvoicesItemBand[keyof typeof OperationalMetricSourcesInvoicesItemBand];
+
+
+export const OperationalMetricSourcesInvoicesItemBand = {
+  current: 'current',
+  pastDue1To30: 'pastDue1To30',
+  pastDue31To60: 'pastDue31To60',
+  pastDue61To90: 'pastDue61To90',
+  pastDue91Plus: 'pastDue91Plus',
+  unknown: 'unknown',
+} as const;
+
+export type OperationalMetricSourcesCompletionsItemBasis = typeof OperationalMetricSourcesCompletionsItemBasis[keyof typeof OperationalMetricSourcesCompletionsItemBasis];
+
+
+export const OperationalMetricSourcesCompletionsItemBasis = {
+  committed: 'committed',
+  estimated: 'estimated',
+  unknown: 'unknown',
+} as const;
+
+export type OperationalMetricSourcesCompletionsItemOutcome = typeof OperationalMetricSourcesCompletionsItemOutcome[keyof typeof OperationalMetricSourcesCompletionsItemOutcome];
+
+
+export const OperationalMetricSourcesCompletionsItemOutcome = {
+  onTime: 'onTime',
+  late: 'late',
+  unknown: 'unknown',
+} as const;
+
+export type OperationalMetricSourcesInstallationsItemStatus = typeof OperationalMetricSourcesInstallationsItemStatus[keyof typeof OperationalMetricSourcesInstallationsItemStatus];
+
+
+export const OperationalMetricSourcesInstallationsItemStatus = {
+  ready: 'ready',
+  materialsNeedAttention: 'materialsNeedAttention',
+  needsCrew: 'needsCrew',
+} as const;
+
+export type OperationalMetricSourcesInvoicesItem = {
+  invoiceId: string;
+  invoiceNumber: string;
+  customerName: string;
+  band: OperationalMetricSourcesInvoicesItemBand;
+  balance: number;
+  dueDate: string | null;
+};
+
+export type OperationalMetricSourcesCompletionsItem = {
+  jobId: string;
+  jobNumber: string;
+  customerName: string;
+  completedOn: string;
+  targetOn: string | null;
+  basis: OperationalMetricSourcesCompletionsItemBasis;
+  outcome: OperationalMetricSourcesCompletionsItemOutcome;
+};
+
+export type OperationalMetricSourcesInstallationsItem = {
+  jobId: string;
+  jobNumber: string;
+  customerName: string;
+  scheduledOn: string | null;
+  status: OperationalMetricSourcesInstallationsItemStatus;
+  issues: string[];
+};
+
+export type OperationalMetricSourcesPostedCountsItem = {
+  id: string;
+  sku: string;
+  productName: string;
+  unit: string;
+  warehouseId: string;
+  warehouseName: string;
+  binCode: string | null;
+  postedAt: string | null;
+  bookedQuantity: number;
+  countedQuantity: number;
+};
+
+export interface OperationalMetricSources {
+  invoices: OperationalMetricSourcesInvoicesItem[];
+  completions: OperationalMetricSourcesCompletionsItem[];
+  installations: OperationalMetricSourcesInstallationsItem[];
+  postedCounts: OperationalMetricSourcesPostedCountsItem[];
+}
+
 export interface OperationalMetrics {
   from: string;
   to: string;
@@ -1679,6 +2175,15 @@ export interface OperationalMetrics {
   completedRevenue: number;
   invoicedRevenue: number;
   outstanding: number;
+  /** Business date used for current aging and rolling inventory activity. */
+  asOfDate: string;
+  invoiceAging: InvoiceAgingBucket[];
+  inventoryActivity: InventoryActivityWindow[];
+  completionTimeliness: CompletionTimeliness;
+  stockAudit: StockAuditMetrics;
+  materialUsageReport: CompletedJobMaterialUsage;
+  installationReadiness: InstallationReadinessMetrics;
+  sourceRecords?: OperationalMetricSources;
   capacityHours: number | null;
   plannedLaborHours: number;
   actualLaborHours: number;
@@ -1691,6 +2196,43 @@ export interface OperationalMetrics {
   unassignedLaborEntries: number;
   sourceJobIds: string[];
   definition: string;
+}
+
+export interface CompletionCommitment {
+  date: string | null;
+  recordedAt: string | null;
+  revision: number;
+}
+
+export type StagnantInventoryReportRecordsItem = {
+  productId: string;
+  sku: string;
+  productName: string;
+  unit: string;
+  active: boolean;
+  warehouseId: string | null;
+  warehouseName: string | null;
+  onHand: number;
+  inactiveDays: number;
+  lastMovedOn: string;
+  receiptValue: number;
+  estimatedValue: number;
+  incompleteValue: boolean;
+};
+
+export type StagnantInventoryReportWindowsItem = {
+  days: number;
+  locations: number;
+  receiptValue: number;
+  estimatedValue: number;
+  unvaluedLocations: number;
+};
+
+export interface StagnantInventoryReport {
+  asOfDate: string;
+  unknownMovementLocations: number;
+  records?: StagnantInventoryReportRecordsItem[];
+  windows: StagnantInventoryReportWindowsItem[];
 }
 
 export interface DraftConversion {
@@ -1938,8 +2480,60 @@ export type TransitionJobBody = {
   completionChecklist?: TransitionJobBodyCompletionChecklist;
 };
 
+export type UpdateCompletionCommitmentBody = {
+  /** Agreed completion day in YYYY-MM-DD format. Null clears the commitment before completion. */
+  date: string | null;
+  /** @minimum 1 */
+  revision: number;
+};
+
 export type GetOperationalMetricsParams = {
 from?: string;
 to?: string;
+};
+
+export type ListQuickBooksCustomerSettlementsParams = {
+/**
+ * @minimum 1
+ * @maximum 100
+ */
+limit?: number;
+/**
+ * @minimum 0
+ * @maximum 10000
+ */
+offset?: number;
+realmId?: string;
+environment?: ListQuickBooksCustomerSettlementsEnvironment;
+};
+
+export type ListQuickBooksCustomerSettlementsEnvironment = typeof ListQuickBooksCustomerSettlementsEnvironment[keyof typeof ListQuickBooksCustomerSettlementsEnvironment];
+
+
+export const ListQuickBooksCustomerSettlementsEnvironment = {
+  sandbox: 'sandbox',
+  production: 'production',
+} as const;
+
+export type ImportQuickBooksCustomerSettlementBodyEntityType = typeof ImportQuickBooksCustomerSettlementBodyEntityType[keyof typeof ImportQuickBooksCustomerSettlementBodyEntityType];
+
+
+export const ImportQuickBooksCustomerSettlementBodyEntityType = {
+  RefundReceipt: 'RefundReceipt',
+  CreditMemo: 'CreditMemo',
+} as const;
+
+export type ImportQuickBooksCustomerSettlementBody = {
+  connectionId: string;
+  entityType: ImportQuickBooksCustomerSettlementBodyEntityType;
+  /** @pattern ^[0-9]{1,30}$ */
+  providerId: string;
+};
+
+export type GetQuickBooksCustomerSettlementParams = {
+/**
+ * @maxLength 80
+ */
+invoiceSearch?: string;
 };
 
