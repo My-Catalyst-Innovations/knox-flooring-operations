@@ -2,7 +2,7 @@ import express from "express";
 import request from "supertest";
 import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { CommunicationInsert } from "@workspace/db";
+import type { AppRole, CommunicationInsert } from "@workspace/db";
 
 const state = vi.hoisted(() => ({
   row: undefined as CommunicationInsert | undefined,
@@ -12,6 +12,10 @@ const state = vi.hoisted(() => ({
   >,
   inbound: new Map<string, CommunicationInsert>(),
   capture: vi.fn(),
+  portalJob: null as { id: string; phone: string; shareToken: string; customerName: string } | null,
+  portalOutbox: new Map<string, Record<string, unknown>>(),
+  role: "owner" as AppRole,
+  preview: null as AppRole | null,
   outlookSend: vi.fn(),
   outlookCapability: vi.fn(),
   authorizeSms: vi.fn(),
@@ -38,12 +42,16 @@ vi.mock("@workspace/db", async () => {
     await import("../../../../lib/db/src/schema/communications");
   const { demoOutboxTable } =
     await import("../../../../lib/db/src/schema/demo");
+  const { jobsTable } = await import("../../../../lib/db/src/schema/jobs");
   const { PgDialect } = await import("drizzle-orm/pg-core");
   const dialect = new PgDialect();
   const client = {
     insert: (table: unknown) => ({
       values: (values: CommunicationInsert) => {
-        if (table === demoOutboxTable) return state.capture(values);
+        if (table === demoOutboxTable) {
+          state.portalOutbox.set(values.id, values);
+          return state.capture(values);
+        }
         return {
           onConflictDoNothing: () => {
             if (values.direction === "inbound") {
@@ -62,10 +70,18 @@ vi.mock("@workspace/db", async () => {
       },
     }),
     select: (projection?: unknown) => ({
-      from: () => ({
+      from: (table: unknown) => ({
         where: (condition: Parameters<typeof dialect.sqlToQuery>[0]) => {
           const query = dialect.sqlToQuery(condition);
-          const matches = [state.row];
+          if (table === jobsTable) {
+            const job = state.portalJob;
+            return { for: async () => job && query.params.includes(job.id) ? [job] : [] };
+          }
+          if (table === demoOutboxTable) {
+            const outbox = state.portalOutbox.get(String(query.params[0]));
+            return Promise.resolve(outbox ? [outbox] : []);
+          }
+          const matches = query.params.length === 1 && query.sql.includes('"communications"."id"') && state.row?.id !== query.params[0] ? [] : [state.row];
           return Object.assign(Promise.resolve(matches), {
             limit: async () => {
               const inbound = state.inbound.get(String(query.params[0]));
@@ -137,7 +153,7 @@ vi.mock("@workspace/db", async () => {
     ...client,
     transaction: (fn: (tx: typeof client) => Promise<unknown>) => fn(client),
   };
-  return { db, communicationsTable, demoOutboxTable };
+  return { db, communicationsTable, demoOutboxTable, jobsTable };
 });
 
 import communicationsRouter from "./communications";
@@ -159,9 +175,9 @@ const app = express()
         userId: "user-id",
         email: "staff@example.com",
         name: "Staff",
-        role: "owner",
+        role: state.role,
         actualRole: "owner",
-        previewRole: null,
+        previewRole: state.preview,
         csrfToken: "unused",
       };
       next();
@@ -218,6 +234,10 @@ beforeEach(() => {
   state.candidates = [];
   state.inbound.clear();
   state.capture.mockReset();
+  state.portalJob = null;
+  state.portalOutbox.clear();
+  state.role = "owner";
+  state.preview = null;
   fetch.mockReset();
   state.outlookSend.mockReset();
   state.outlookCapability.mockReset();
@@ -262,6 +282,82 @@ it("captures demo messages once, even with externally enabled delivery settings"
   expect(state.capture).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ status: "captured", externalDelivery: false }),
   );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+const portal = { id: "fixture-job", phone: "+18655550122", shareToken: "fictional-portal-token", customerName: "Fictional customer" };
+const portalEndpoint = "/communications/sms/capture-portal";
+const portalDraft = () => ({ jobId: portal.id, to: portal.phone, body: `Follow your project here.\n\n${origin}/p/${portal.shareToken}`, idempotencyKey: "portal-draft-exact-01" });
+
+it("captures the current portal recipient and link exactly once even with live company texting enabled", async () => {
+  signalWire();
+  state.portalJob = { ...portal };
+  const draft = portalDraft();
+  const first = await request(app).post(portalEndpoint).send(draft).expect(201);
+  const replay = await request(app).post(portalEndpoint).send(draft).expect(200);
+  expect(replay.body).toEqual(first.body);
+  expect(first.body).toMatchObject({ status: "captured", body: draft.body, customerKey: `job:${portal.id}`, customerName: portal.customerName, fromAddress: "Demo Outbox", toAddress: portal.phone });
+  expect(state.capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: first.body.id, body: draft.body, status: "captured", externalDelivery: false }));
+  await request(app).post(portalEndpoint).send({ ...draft, body: `${draft.body} changed` }).expect(409);
+  await request(app).post(portalEndpoint).send({ ...draft, jobId: "another-job" }).expect(409);
+  expect(state.capture).toHaveBeenCalledTimes(1);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(state.authorizeSms).not.toHaveBeenCalled();
+  expect(state.recheckSms).not.toHaveBeenCalled();
+});
+
+it("allows a deliberately entered number for a blank saved phone but rejects different or malformed saved contacts", async () => {
+  signalWire();
+  const draft = portalDraft();
+  state.portalJob = { ...portal, phone: "+18655550123" };
+  await request(app).post(portalEndpoint).send(draft).expect(409);
+  state.portalJob.phone = "invalid saved contact";
+  await request(app).post(portalEndpoint).send(draft).expect(409);
+  state.portalJob.phone = "";
+  await request(app).post(portalEndpoint).send({ ...draft, to: "bad-number" }).expect(400);
+  expect(state.capture).not.toHaveBeenCalled();
+  const saved = await request(app).post(portalEndpoint).send(draft).expect(201);
+  expect(saved.body.toAddress).toBe(portal.phone);
+  expect(state.portalJob.phone).toBe("");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("holds wrong job or stale portal links and preserves an exact earlier receipt after the portal changes", async () => {
+  signalWire();
+  state.portalJob = { ...portal };
+  const draft = portalDraft();
+  await request(app).post(portalEndpoint).send({ ...draft, jobId: "other-job" }).expect(404);
+  await request(app).post(portalEndpoint).send({ ...draft, body: `Follow https://other.example/p/${portal.shareToken}` }).expect(409);
+  await request(app).post(portalEndpoint).send({ ...draft, body: `${origin}/p/wrong-job` }).expect(409);
+  await request(app).post(portalEndpoint).send({ ...draft, body: `${origin}/p/${portal.shareToken}-wrong` }).expect(409);
+  expect(state.capture).not.toHaveBeenCalled();
+  const saved = await request(app).post(portalEndpoint).send(draft).expect(201);
+  state.portalJob.shareToken = "new-token";
+  await request(app).post(portalEndpoint).send({ ...draft, idempotencyKey: "new-portal-draft" }).expect(409);
+  const replay = await request(app).post(portalEndpoint).send(draft).expect(200);
+  expect(replay.body).toEqual(saved.body);
+  expect(fetch).not.toHaveBeenCalled();
+  state.portalOutbox.clear();
+  await request(app).post(portalEndpoint).send(draft).expect(409);
+  expect(state.capture).toHaveBeenCalledTimes(1);
+});
+
+it("denies installer, operations, owner role preview, and malformed capture requests", async () => {
+  signalWire();
+  state.portalJob = { ...portal };
+  const draft = portalDraft();
+  for (const role of ["operations", "installer"] as const) {
+    state.role = role;
+    await request(app).post(portalEndpoint).send(draft).expect(403);
+  }
+  state.role = "sales";
+  state.preview = "sales";
+  await request(app).post(portalEndpoint).send(draft).expect(403);
+  state.preview = null;
+  await request(app).post(portalEndpoint).send({ ...draft, idempotencyKey: undefined }).expect(400);
+  await request(app).post(portalEndpoint).send({ ...draft, customerName: "Wrong" }).expect(400);
+  expect(state.capture).not.toHaveBeenCalled();
+  await request(app).post(portalEndpoint).send(draft).expect(201);
   expect(fetch).not.toHaveBeenCalled();
 });
 

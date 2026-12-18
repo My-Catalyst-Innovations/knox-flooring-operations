@@ -7,10 +7,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SmsComposeDialog } from "./sms-compose-dialog";
+import { webcrypto } from "node:crypto";
 
-const { toast, useOperation, auth } = vi.hoisted(() => ({
+const { toast, useOperation, customFetch, auth } = vi.hoisted(() => ({
   toast: vi.fn(),
   useOperation: vi.fn(),
+  customFetch: vi.fn(),
   auth: {
     user: {
       role: "owner",
@@ -22,6 +24,7 @@ const { toast, useOperation, auth } = vi.hoisted(() => ({
 vi.mock("@/contexts/auth", () => ({ useAuth: () => auth }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/lib/operations", () => ({ useOperation }));
+vi.mock("@workspace/api-client-react", () => ({ customFetch }));
 vi.mock("./sms-preference-panel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./sms-preference-panel")>()),
   SmsPreferencePanel: () => null,
@@ -64,11 +67,13 @@ beforeEach(() => {
   setCapability("share", undefined);
   setCapability("clipboard", undefined);
   queryWithProvider(undefined);
+  sessionStorage.clear();
 });
 
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
   for (const [key, descriptor] of [
     ["share", shareDescriptor],
     ["clipboard", clipboardDescriptor],
@@ -93,6 +98,95 @@ function composer(
     />,
   );
 }
+
+const portalContext = { jobId: "fictional-job", url: "https://works.example.test/p/fictional-token" };
+const portalMessage = `Follow your project here.\n\n${portalContext.url}`;
+const portalProps = { onOpenChange: vi.fn(), toNumber: "(865) 555-0123", customerName: "Test customer", defaultBody: portalMessage, portalCapture: portalContext, onSend: vi.fn() };
+function confirmedCapture(_url: string, options: { body: string }) {
+  const payload = JSON.parse(options.body);
+  return Promise.resolve({ id: "saved-draft", status: "captured", channel: "sms", direction: "outbound", customerKey: `job:${payload.jobId}`, fromAddress: "Demo Outbox", toAddress: payload.to, body: payload.body, providerMessageId: "demo:saved-draft" });
+}
+
+it("captures the exact portal draft without using company send and recovers the original uncertain request", async () => {
+  queryWithProvider({ mode: "live", serverSendAvailable: true });
+  customFetch.mockRejectedValueOnce(new Error("Connection interrupted")).mockImplementation(confirmedCapture);
+  const view = render(<SmsComposeDialog {...portalProps} open />);
+  const save = screen.getByRole("button", { name: "Save draft to Demo Outbox" });
+  expect(screen.queryByRole("button", { name: "Send from company number" })).not.toBeInTheDocument();
+  fireEvent.click(save);
+  expect(await screen.findByText(/Retry to check the same draft/)).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeDisabled();
+  view.rerender(<SmsComposeDialog {...portalProps} open={false} />);
+  view.rerender(<SmsComposeDialog {...portalProps} open />);
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(portalMessage);
+  fireEvent.click(screen.getByRole("button", { name: "Save draft to Demo Outbox" }));
+  expect(await screen.findByText("Draft saved in Demo Outbox. No text was sent.")).toBeVisible();
+  const [[endpoint, first], [, second]] = customFetch.mock.calls;
+  expect(endpoint).toBe("/api/communications/sms/capture-portal");
+  expect(JSON.parse(first.body)).toMatchObject({ jobId: portalContext.jobId, to: "+18655550123", body: portalMessage });
+  expect(second.body).toBe(first.body);
+  expect(screen.getByRole("button", { name: "Draft saved" })).toBeDisabled();
+  expect(portalProps.onSend).not.toHaveBeenCalled();
+});
+
+it("retains only an opaque request key across remounts and recovers the identical portal draft", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  customFetch.mockRejectedValueOnce(new Error("Response lost")).mockImplementation(confirmedCapture);
+  const view = render(<SmsComposeDialog {...portalProps} open />);
+  fireEvent.click(screen.getByRole("button", { name: "Save draft to Demo Outbox" }));
+  expect(await screen.findByText(/Retry to check the same draft/)).toBeVisible();
+  expect(sessionStorage.length).toBe(1);
+  const storedName = sessionStorage.key(0)!;
+  expect(storedName).toMatch(/^works:portal-draft:[a-f0-9]{64}$/);
+  expect(sessionStorage.getItem(storedName)).toMatch(/^[a-f0-9-]{36}$/);
+  expect(JSON.stringify({ [storedName]: sessionStorage.getItem(storedName) })).not.toMatch(/fictional-token|Test customer|8655550123/);
+  view.unmount();
+  render(<SmsComposeDialog {...portalProps} open />);
+  fireEvent.click(screen.getByRole("button", { name: "Save draft to Demo Outbox" }));
+  expect(await screen.findByText("Draft saved in Demo Outbox. No text was sent.")).toBeVisible();
+  expect(customFetch.mock.calls[1][1].body).toBe(customFetch.mock.calls[0][1].body);
+});
+
+it("allows an explicit recipient for a blank job phone but does not offer capture for a mismatched saved phone or missing link", async () => {
+  customFetch.mockImplementation(confirmedCapture);
+  const view = render(<SmsComposeDialog {...portalProps} open />);
+  const to = screen.getByRole("textbox", { name: "To" });
+  fireEvent.change(to, { target: { value: "+18655550101" } });
+  expect(screen.getByRole("button", { name: "Save draft to Demo Outbox" })).toBeDisabled();
+  expect(screen.getByText(/Use the saved job phone number/)).toBeVisible();
+  view.rerender(<SmsComposeDialog {...portalProps} toNumber="" open />);
+  fireEvent.change(screen.getByRole("textbox", { name: "To" }), { target: { value: "+18655550101" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Wrong link" } });
+  expect(screen.getByRole("button", { name: "Save draft to Demo Outbox" })).toBeDisabled();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: portalMessage } });
+  fireEvent.click(screen.getByRole("button", { name: "Save draft to Demo Outbox" }));
+  expect(await screen.findByText("Draft saved in Demo Outbox. No text was sent.")).toBeVisible();
+  expect(JSON.parse(customFetch.mock.calls[0][1].body).to).toBe("+18655550101");
+});
+
+it("does not save in role preview and keeps an unverified capture result held", async () => {
+  auth.user.previewRole = "sales";
+  const view = render(<SmsComposeDialog {...portalProps} open />);
+  expect(screen.getByRole("button", { name: "Save draft to Demo Outbox" })).toBeDisabled();
+  expect(screen.getByText(/Exit role preview before saving/)).toBeVisible();
+  auth.user.previewRole = null;
+  view.rerender(<SmsComposeDialog {...portalProps} open />);
+  customFetch.mockResolvedValue({ status: "captured" });
+  fireEvent.click(screen.getByRole("button", { name: "Save draft to Demo Outbox" }));
+  expect(await screen.findByText(/Retry to check the same draft/)).toBeVisible();
+  expect(screen.queryByText("Draft saved in Demo Outbox. No text was sent.")).not.toBeInTheDocument();
+});
+
+it("explains a held portal draft without discarding its original request or allowing edits", async () => {
+  customFetch.mockRejectedValue({ status: 409 });
+  render(<SmsComposeDialog {...portalProps} open />);
+  fireEvent.click(screen.getByRole("button", { name: "Save draft to Demo Outbox" }));
+  expect(await screen.findByText(/Refresh the job or review Demo Outbox/)).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Save draft to Demo Outbox" }));
+  await waitFor(() => expect(customFetch).toHaveBeenCalledTimes(2));
+  expect(customFetch.mock.calls[1][1].body).toBe(customFetch.mock.calls[0][1].body);
+});
 
 it("shares a prepared message with the device without submitting it to Catalyst Works", async () => {
   const share = vi.fn().mockResolvedValue(undefined);

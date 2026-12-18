@@ -1,14 +1,17 @@
 import { Router, type IRouter, type Request } from "express";
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
+import { z } from "zod";
 import {
   db,
   communicationsTable,
   demoOutboxTable,
+  jobsTable,
   type CommunicationChannel,
   type CommunicationInsert,
   type CommunicationRow,
 } from "@workspace/db";
+import { workspaceEnvironment } from "@workspace/db/workspace";
 import {
   ListCommunicationsQueryParams,
   ListCommunicationsResponse,
@@ -44,6 +47,7 @@ import {
   sendOutlookEmail,
 } from "../lib/outlook-calendar";
 import { OutlookError } from "../lib/outlook-graph";
+import { requireRole } from "../middlewares/auth";
 
 const router: IRouter = Router();
 
@@ -214,6 +218,72 @@ function matchesFields(
       (fields.emailProvider ?? null)
   );
 }
+
+const portalCaptureInput = z.object({
+  jobId: z.string().min(1).max(128),
+  to: z.string().min(1).max(64),
+  body: z.string().min(1).max(1600),
+  idempotencyKey: z.string().regex(/^[a-zA-Z0-9._:-]{8,128}$/),
+}).strict();
+
+function currentPortalUrl(token: string) {
+  try {
+    const base = new URL(workspaceEnvironment().APP_BASE_URL ?? "");
+    if (!token || !["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== "/") throw new Error();
+    return new URL(`/p/${encodeURIComponent(token)}`, base).href;
+  } catch {
+    throw new DomainError(409, "This job's current portal link could not be verified. Reopen the job and try again.");
+  }
+}
+
+// This endpoint only captures a portal draft in the two local tables. It
+// never enters the provider-delivery path, even with live SMS configured.
+router.post("/communications/sms/capture-portal", requireRole("owner", "sales"), domainRoute(async (req, res) => {
+  if (req.auth!.previewRole) throw new DomainError(403, "Exit role preview before saving a portal text draft.");
+  const input = parse(portalCaptureInput, req.body);
+  const recipient = smsNumber(input.to);
+  if (!recipient || !input.body.trim()) throw new DomainError(400, "Enter a valid recipient and a portal message.");
+  const jobKey = `job:${input.jobId}`;
+  const userId = req.auth!.userId;
+  const id = createHash("sha256").update(JSON.stringify([userId, "sms:portal-capture", input.idempotencyKey])).digest("hex");
+  const saved = await db.transaction(async tx => {
+    async function readPrior() {
+      const [row] = await tx.select().from(communicationsTable).where(eq(communicationsTable.id, id));
+      if (!row) return null;
+      if (row.customerKey !== jobKey || row.toAddress !== recipient || row.body !== input.body || row.channel !== "sms" || row.direction !== "outbound" || row.status !== "captured" || row.fromAddress !== "Demo Outbox" || row.providerMessageId !== `demo:${id}`)
+        throw new DomainError(409, "This draft request was already used for different portal details. Reopen the job to prepare a new draft.");
+      const [outbox] = await tx.select().from(demoOutboxTable).where(eq(demoOutboxTable.id, id));
+      if (!outbox || outbox.recipient !== recipient || outbox.body !== input.body || outbox.channel !== "sms" || outbox.status !== "captured" || outbox.externalDelivery !== false || outbox.createdBy !== userId)
+        throw new DomainError(409, "The original draft receipt could not be verified. Review Demo Outbox before trying again.");
+      return { row, created: false };
+    }
+    const existing = await readPrior();
+    if (existing) return existing;
+    const [job] = await tx.select().from(jobsTable).where(eq(jobsTable.id, input.jobId)).for("update");
+    const concurrent = await readPrior();
+    if (concurrent) return concurrent;
+    if (!job) throw new DomainError(404, "The linked job is not available in this workspace.");
+    if (job.phone.trim() && smsNumber(job.phone) !== recipient)
+      throw new DomainError(409, "Use the saved job phone number for this portal draft.");
+    const portalUrl = currentPortalUrl(job.shareToken);
+    if (!input.body.split(/\s+/).includes(portalUrl))
+      throw new DomainError(409, "Keep this job's current portal link in the message. Reopen the job before capturing a changed link.");
+    const now = new Date().toISOString();
+    const [row] = await tx.insert(communicationsTable).values({
+      id, leadId: null, customerKey: jobKey, customerName: job.customerName, channel: "sms", direction: "outbound",
+      toAddress: recipient, fromAddress: "Demo Outbox", subject: "", body: input.body, status: "captured",
+      providerMessageId: `demo:${id}`, emailProvider: null, createdAt: now,
+    }).onConflictDoNothing({ target: communicationsTable.id }).returning();
+    if (!row) {
+      const prior = await readPrior();
+      if (prior) return prior;
+      throw new DomainError(409, "The original draft receipt could not be verified. Review Demo Outbox before trying again.");
+    }
+    await tx.insert(demoOutboxTable).values({ id, channel: "sms", recipient, subject: "", body: input.body, status: "captured", externalDelivery: false, createdBy: userId, createdAt: now });
+    return { row, created: true };
+  });
+  res.status(saved.created ? 201 : 200).json(ListCommunicationsResponseItem.parse(stripNulls(saved.row)));
+}));
 
 function submit(channel: CommunicationChannel) {
   return domainRoute(async (req, res) => {
