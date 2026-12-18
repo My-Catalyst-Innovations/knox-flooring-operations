@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { JobCostExportReview } from "./JobCostExportReview";
 import type {
+  AccountingLabor,
   JobExpense,
   JobAccountingOptions,
   JobCostSelection,
@@ -147,6 +148,101 @@ it("requires explicit verified accounting choices and owner approval of the froz
   );
   expect(screen.queryByText(/Confirmed in QuickBooks/)).not.toBeInTheDocument();
 });
+
+const reviewedLabor: AccountingLabor = {
+  id: "labor-1",
+  jobId: "job-1",
+  date: "2026-11-29",
+  hours: 0.5,
+  crew: "Crew Alpha",
+  notes: "Test worker time",
+  revision: 2,
+  workerType: "Employee",
+  workerExternalId: "worker-1",
+  workerName: "Reviewed worker",
+  serviceItemExternalId: "service-1",
+  hourlyCost: 37.5,
+  costReviewed: true,
+  singleWorkerConfirmed: true,
+  exportState: "unreviewed",
+};
+const missingCustomer =
+  "Reconcile this job's customer in the intended QuickBooks company first.";
+
+function chooseLabor() {
+  fireEvent.change(screen.getByLabelText("Job attribution"), {
+    target: { value: "customer" },
+  });
+  fireEvent.click(screen.getByLabelText(/I confirm this individual's time/));
+}
+
+it("guides a missing customer link to reconciliation in a new tab without approving any export", async () => {
+  api.operation.mockImplementationOnce(async (_path, _method, body) =>
+    preview(body, {
+      kind: "labor",
+      sourceId: reviewedLabor.id,
+      sourceRevision: reviewedLabor.revision,
+    }),
+  );
+  api.operation.mockRejectedValueOnce(
+    Object.assign(new Error(`HTTP 409 Conflict: ${missingCustomer}`), {
+      name: "ApiError",
+      status: 409,
+      data: { error: missingCustomer },
+    }),
+  );
+  render(
+    <JobCostExportReview
+      kind="labor"
+      source={reviewedLabor}
+      options={options}
+      onChanged={api.changed}
+    />,
+  );
+  chooseLabor();
+  const prepare = screen.getByRole("button", { name: "Prepare exact accounting review" });
+  fireEvent.click(prepare);
+  await screen.findByRole("button", { name: "Approve frozen export" });
+  fireEvent.click(screen.getByLabelText(/I approve this exact source/));
+  fireEvent.click(prepare);
+  const guidance = await screen.findByRole("alert");
+  expect(guidance).toHaveTextContent("Link this job to the correct customer");
+  expect(guidance).toHaveTextContent("Import & reconcile");
+  expect(guidance).not.toHaveTextContent("HTTP 409");
+  const link = screen.getByRole("link", { name: "Open QuickBooks settings (new tab)" });
+  expect(link).toHaveAttribute("href", "/settings#quickbooks-online");
+  expect(link).toHaveAttribute("target", "_blank");
+  expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  expect(screen.getByLabelText("Job attribution")).toHaveValue("customer");
+  expect(screen.getByLabelText(/I confirm this individual's time/)).toBeChecked();
+  expect(screen.queryByRole("button", { name: "Approve frozen export" })).not.toBeInTheDocument();
+  expect(api.operation).toHaveBeenCalledTimes(2);
+  expect(api.operation.mock.calls.every(([path]) => path.endsWith("/review"))).toBe(true);
+});
+
+it.each([
+  { status: 409, error: "This worker's cost has changed." },
+  { status: 403, error: missingCustomer },
+])("preserves unrelated API errors without offering customer reconciliation", async ({ status, error }) => {
+  const original = `HTTP ${status}: ${error}`;
+  api.operation.mockRejectedValueOnce(
+    Object.assign(new Error(original), { name: "ApiError", status, data: { error } }),
+  );
+  render(
+    <JobCostExportReview
+      kind="labor"
+      source={reviewedLabor}
+      options={options}
+      onChanged={api.changed}
+    />,
+  );
+  chooseLabor();
+  fireEvent.click(screen.getByRole("button", { name: "Prepare exact accounting review" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(original);
+  expect(screen.queryByRole("link", { name: "Open QuickBooks settings (new tab)" })).not.toBeInTheDocument();
+  expect(api.operation).toHaveBeenCalledTimes(1);
+});
+
 it("invalidates a review when an accounting choice changes and resets payment-account selection", async () => {
   api.operation.mockImplementation(
     async (_path: string, _method: string, body: JobCostSelection) =>

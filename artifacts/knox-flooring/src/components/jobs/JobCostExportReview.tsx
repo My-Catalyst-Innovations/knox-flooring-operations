@@ -12,6 +12,23 @@ import {
   type JobCostSelection,
 } from "@/lib/job-accounting";
 
+const customerLinkError =
+  "Reconcile this job's customer in the intended QuickBooks company first.";
+
+function needsCustomerLink(cause: unknown) {
+  return (
+    cause instanceof Error &&
+    cause.name === "ApiError" &&
+    "status" in cause &&
+    cause.status === 409 &&
+    "data" in cause &&
+    typeof cause.data === "object" &&
+    cause.data !== null &&
+    "error" in cause.data &&
+    cause.data.error === customerLinkError
+  );
+}
+
 export function JobCostExportReview({
   kind,
   source,
@@ -32,7 +49,10 @@ export function JobCostExportReview({
   const [confirmed, setConfirmed] = useState(false);
   const [preview, setPreview] = useState<JobCostPreview>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{
+    message: string;
+    customerLinkRequired: boolean;
+  }>();
   const [message, setMessage] = useState("");
   const company = options.company;
   const originalRealmMatches =
@@ -95,22 +115,30 @@ export function JobCostExportReview({
   function clear() {
     setPreview(undefined);
     setConfirmed(false);
-    setError("");
+    setError(undefined);
     setMessage("");
   }
   async function run(task: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
-    setError("");
+    setError(undefined);
     setMessage("");
     try {
       await task();
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "The export could not be reviewed.",
-      );
+      const customerLinkRequired = needsCustomerLink(cause);
+      if (customerLinkRequired) {
+        setPreview(undefined);
+        setConfirmed(false);
+      }
+      setError({
+        customerLinkRequired,
+        message: customerLinkRequired
+          ? "Link this job to the correct customer in the connected QuickBooks company before preparing another accounting review."
+          : cause instanceof Error
+            ? cause.message
+            : "The export could not be reviewed.",
+      });
       await onChanged();
     } finally {
       setBusy(false);
@@ -409,9 +437,23 @@ export function JobCostExportReview({
         </fieldset>
       )}
       {error && (
-        <p role="alert" className="text-destructive">
-          {error}
-        </p>
+        <div role="alert" className="space-y-1 text-destructive">
+          <p>{error.message}</p>
+          {error.customerLinkRequired && (
+            <p>
+              <a
+                href="/settings#quickbooks-online"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline"
+              >
+                Open QuickBooks settings (new tab)
+              </a>{" "}
+              and use Import &amp; reconcile to review this job's customer link.
+              Then return here to prepare the accounting review again.
+            </p>
+          )}
+        </div>
       )}
       {message && <p role="status">{message}</p>}
     </div>
