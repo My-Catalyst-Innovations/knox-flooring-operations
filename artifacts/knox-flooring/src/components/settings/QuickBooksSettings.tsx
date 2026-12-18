@@ -14,6 +14,7 @@ import { QuickBooksInvoiceReview } from "./QuickBooksInvoiceReview";
 import { QuickBooksStockReconciliation } from "./QuickBooksStockReconciliation";
 import { QuickBooksProjectsCapability } from "./QuickBooksProjectsCapability";
 import { QuickBooksCustomerSettlements } from "./QuickBooksCustomerSettlements";
+import { QuickBooksConflictReview, QuickBooksRetryControls, type QuickBooksConflict, type RetryPolicy } from "./QuickBooksRecovery";
 import { useOperation } from "@/lib/operations";
 import { quickBooksAuthorizationDestination } from "@/lib/quickbooks-entry";
 
@@ -30,10 +31,14 @@ type QueueItem = {
   localId: string;
   action: string;
   status: string;
+  nextAttemptAt?: string | null;
+  retryPolicy?: RetryPolicy;
   warnings: string[];
   lastError?: string;
   createdAt: string;
   accountingReviewRequired?: boolean;
+  conflictReviewRequired?: boolean;
+  conflictReviewReady?: boolean;
   payload?: {
     demoSimulation?: boolean;
     flowStep?: number;
@@ -72,6 +77,8 @@ export function QuickBooksSettings() {
   const jobIdentities = useOperation<ReconciliationJob[]>("/jobs", ["owner"]);
   const [status, setStatus] = useState<Status>();
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [conflicts, setConflicts] = useState<QuickBooksConflict[]>([]);
+  const [conflictsUnavailable, setConflictsUnavailable] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [estimateCategories, setEstimateCategories] = useState<Record<string, string>>({});
   const [selectedDemo, setSelectedDemo] = useState<string[]>([]);
@@ -89,12 +96,15 @@ export function QuickBooksSettings() {
   const [manualItem, setManualItem] = useState({ productId: "", itemId: "" });
   const [busy, setBusy] = useState("");
   const load = async () => {
-    const [s, q] = await Promise.all([
+    const [s, q, accountingConflicts] = await Promise.all([
       customFetch<Status>("/api/quickbooks/status", { responseType: "json" }),
       customFetch<QueueItem[]>("/api/quickbooks/queue", { responseType: "json" }),
+      customFetch<QuickBooksConflict[]>("/api/quickbooks/conflicts", { responseType: "json" }).catch(() => undefined),
     ]);
     setStatus(s);
     setQueue(q);
+    setConflicts(Array.isArray(accountingConflicts) ? accountingConflicts : []);
+    setConflictsUnavailable(!Array.isArray(accountingConflicts));
   };
   useEffect(() => { load().catch(() => undefined); }, []);
   const run = async (name: string, task: () => Promise<unknown>, success: string) => {
@@ -215,16 +225,18 @@ export function QuickBooksSettings() {
   const demoQueue = queue.filter((item) => item.payload?.demoSimulation).sort((a, b) => Number(a.payload?.flowStep ?? 0) - Number(b.payload?.flowStep ?? 0));
   const liveQueue = queue.filter((item) => !item.payload?.demoSimulation && !["vendor_bill", "sandbox_stock_item", "production_stock_item", "stock_return_adjustment", "labor_time", "job_expense_purchase", "job_expense_bill", "project"].includes(item.entityType));
   const pending = liveQueue.filter((item) => item.status === "pending_approval");
-  const failures = liveQueue.filter((item) => item.status === "failed");
+  const failures = liveQueue.filter((item) => ["failed", "retry"].includes(item.status));
   const needsInvoiceReview = (item: QueueItem) => item.accountingReviewRequired;
   const accountingEnabled = status?.connection.connected && invoiceAccounting.data?.enabled
     && invoiceAccounting.data.realmId === status.connection.realmId
     && invoiceAccounting.data.environment === status.connection.environment;
   const legacyJobCost = (item: QueueItem) => ["labor", "expense", "time"].includes(item.entityType);
   const selectable = pending.filter((item) => !needsInvoiceReview(item) && !legacyJobCost(item));
-  const reviewedInvoice = (item: QueueItem) => accountingEnabled
-    ? <QuickBooksInvoiceReview jobId={item.id} accounts={accounts} onApproved={async () => { toast({ title: "Invoice accounting approved" }); await load(); }} />
-    : <p className="text-sm text-muted-foreground">This invoice requires accounting review in the connected QuickBooks company before export.</p>;
+  const reviewedInvoice = (item: QueueItem) => item.conflictReviewRequired && !item.conflictReviewReady
+    ? <p className="text-sm text-muted-foreground">This older export is held. Record the conflict review decision, correct the invoice terms, and save the fresh invoice source before opening a new exact existing-invoice review.</p>
+    : accountingEnabled
+      ? <QuickBooksInvoiceReview jobId={item.id} accounts={accounts} onApproved={async () => { toast({ title: "Invoice accounting approved" }); await load(); }} />
+      : <p className="text-sm text-muted-foreground">This invoice requires accounting review in the connected QuickBooks company before export.</p>;
   const estimateChoice = (item: QueueItem) => item.entityType === "estimate" && <label className="block text-sm">
     Estimate sales category
     <select aria-label={`Estimate sales category for ${item.localId}`} className="ml-2 rounded border bg-background p-2" value={estimateCategories[item.id] ?? ""} onChange={(event) => setEstimateCategories((value) => ({ ...value, [item.id]: event.target.value }))}>
@@ -339,6 +351,18 @@ export function QuickBooksSettings() {
       {pending.length === 0 ? <p className="text-sm text-muted-foreground">No real-company records are awaiting approval.</p> : pending.map((item) => <div key={item.id} className="space-y-3 rounded-lg border p-3"><label className="flex items-start gap-3">{!needsInvoiceReview(item) && !legacyJobCost(item) && <input className="mt-1" type="checkbox" checked={selected.includes(item.id)} disabled={!status?.connection.connected} onChange={(event) => setSelected((value) => event.target.checked ? [...value, item.id] : value.filter((id) => id !== item.id))} />}<div className="min-w-0 flex-1"><div className="font-medium capitalize">{item.entityType} · {item.action}</div><div className="text-xs text-muted-foreground">Local record {item.localId}</div>{item.warnings?.map((warning) => <div key={warning} className="mt-1 text-xs text-amber-600">{warning}</div>)}</div></label>{estimateChoice(item)}{needsInvoiceReview(item) && reviewedInvoice(item)}{legacyJobCost(item) && <p className="text-sm text-muted-foreground">Open this job's actuals to review an individual time entry or receipt-backed expense. Generic approval cannot export this legacy request.</p>}</div>)}
       {selectable.length > 0 && <Button disabled={!status?.connection.connected || !selected.some((id) => selectable.some((item) => item.id === id)) || selected.some((id) => queue.find((item) => item.id === id)?.entityType === "estimate" && !estimateCategories[id]) || busy !== ""} onClick={() => { const ids = selectable.filter((item) => selected.includes(item.id)).map((item) => item.id); void run("approve", () => customFetch("/api/quickbooks/queue/approve", { method: "POST", body: JSON.stringify({ ids, ...(ids.some((id) => queue.find((item) => item.id === id)?.entityType === "estimate") ? { estimateCategories: Object.fromEntries(ids.filter((id) => queue.find((item) => item.id === id)?.entityType === "estimate").map((id) => [id, estimateCategories[id]])) } : {}) }), responseType: "json" }), `${ids.length} record(s) approved`).then(() => setSelected([])); }}>Approve selected for real QuickBooks</Button>}
     </CardContent></Card>
-    {failures.length > 0 && <Card><CardHeader><CardTitle>Exceptions</CardTitle><CardDescription>Validation errors stay paused until corrected. Retry transient failures here.</CardDescription></CardHeader><CardContent className="space-y-2">{failures.map((item) => <div key={item.id} className="space-y-3 rounded-lg border border-destructive/30 p-3"><div className="flex items-center justify-between gap-3"><div><div className="font-medium capitalize">{item.entityType}</div><div className="text-xs text-destructive">{item.lastError}</div></div>{!needsInvoiceReview(item) && !legacyJobCost(item) && <Button size="sm" variant="outline" onClick={() => run(`retry-${item.id}`, () => customFetch(`/api/quickbooks/queue/${item.id}/retry`, { method: "POST", responseType: "json" }), "Retry scheduled")}>Retry</Button>}</div>{needsInvoiceReview(item) && reviewedInvoice(item)}{legacyJobCost(item) && <p className="text-sm text-muted-foreground">Use the job's reviewed time or receipt expense workflow before exporting.</p>}</div>)}</CardContent></Card>}
+    {(failures.length > 0 || conflicts.length > 0 || conflictsUnavailable) && <Card><CardHeader><CardTitle>Exceptions</CardTitle><CardDescription>Correct validation errors, review uncertain exports, and wait for scheduled transient retries.</CardDescription></CardHeader><CardContent className="space-y-3">
+      <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => void run("refresh-exceptions", async () => undefined, "Exceptions refreshed")}>Refresh exceptions</Button>
+      {failures.map((item) => <div key={`${item.id}-${item.status}-${item.retryPolicy?.mode}-${item.nextAttemptAt}`} className="space-y-3 rounded-lg border border-destructive/30 p-3">
+        <div><div className="font-medium capitalize">{item.entityType} · {item.localId}</div><div className="text-xs text-destructive">{item.lastError}</div></div>
+        {!needsInvoiceReview(item) && !legacyJobCost(item) && <QuickBooksRetryControls policy={item.retryPolicy} nextAttemptAt={item.nextAttemptAt} disabled={busy !== "" || !status?.connection.connected} onRetry={confirmCorrection => run(`retry-${item.id}`, () => customFetch(`/api/quickbooks/queue/${item.id}/retry`, { method: "POST", responseType: "json", headers: { "Content-Type": "application/json" }, body: JSON.stringify(confirmCorrection ? { confirmCorrection: true } : {}) }), "Retry scheduled")} />}
+        {item.status === "failed" && needsInvoiceReview(item) && reviewedInvoice(item)}
+        {legacyJobCost(item) && <p className="text-sm text-muted-foreground">Use the job's reviewed time or receipt expense workflow before exporting.</p>}
+      </div>)}
+      {conflictsUnavailable && <p role="alert">Accounting conflicts could not be loaded. Refresh exceptions before recording a decision.</p>}
+      {conflicts.length > 0 && <section aria-label="Accounting conflicts" className="space-y-3"><h3 className="font-semibold">Accounting conflicts</h3>
+        {conflicts.map(conflict => <QuickBooksConflictReview key={`${conflict.id}-${conflict.version}`} conflict={conflict} disabled={busy !== "" || !status?.connection.connected} onResolve={(resolution, expectedVersion) => run(`conflict-${conflict.id}`, () => customFetch(`/api/quickbooks/conflicts/${conflict.id}/resolve`, { method: "POST", responseType: "json", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resolution, expectedVersion, confirmReviewed: true }) }), "Review decision recorded; accounting reconciliation remains separate")} />)}
+      </section>}
+    </CardContent></Card>}
   </div>;
 }
