@@ -9,6 +9,7 @@ import {
   crewsTable,
   crewBookingsTable,
   type LaborEntryInsert,
+  type LaborEntryRow,
 } from "@workspace/db";
 import {
   ListLaborEntriesParams,
@@ -28,6 +29,16 @@ import {
 } from "../lib/job-accounting";
 const router: IRouter = Router();
 
+function genericLaborEntry(row: LaborEntryRow) {
+  const workerType =
+    row.workerType === "Employee"
+      ? "employee"
+      : row.workerType === "Vendor"
+        ? "contractor"
+        : row.workerType;
+  return { ...row, workerType };
+}
+
 router.get("/jobs/:id/labor", async (req, res): Promise<void> => {
   const params = ListLaborEntriesParams.safeParse(req.params);
   if (!params.success) {
@@ -40,7 +51,11 @@ router.get("/jobs/:id/labor", async (req, res): Promise<void> => {
     .from(laborEntriesTable)
     .where(eq(laborEntriesTable.jobId, params.data.id));
 
-  res.json(ListLaborEntriesResponse.parse(rows.map(stripNulls)));
+  res.json(
+    ListLaborEntriesResponse.parse(
+      rows.map((row) => stripNulls(genericLaborEntry(row))),
+    ),
+  );
 });
 
 router.post(
@@ -87,7 +102,7 @@ router.post(
     };
 
     const [row] = await db.insert(laborEntriesTable).values(values).returning();
-    res.status(201).json(row);
+    res.status(201).json(genericLaborEntry(row));
   }),
 );
 
@@ -155,7 +170,7 @@ router.patch(
 
       return row;
     });
-    if (result) res.json(result);
+    if (result) res.json(genericLaborEntry(result));
   }),
 );
 

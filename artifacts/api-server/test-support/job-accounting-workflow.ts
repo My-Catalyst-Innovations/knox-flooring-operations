@@ -297,6 +297,28 @@ try {
     ).status,
     403,
   );
+  const genericLabor = async (id: string) => {
+    const rows = await call("get", `/jobs/${jobId}/labor`);
+    const row = rows.find((entry: any) => entry.id === id);
+    assert.ok(row, "Generic labor list must retain the exact entry");
+    return row;
+  };
+  const unreconciled = await genericLabor(laborIds[0]);
+  const storedUnreviewed = (await db.select().from(laborEntriesTable).where(eq(laborEntriesTable.id, unreconciled.id)))[0];
+  assert.equal(unreconciled.workerType, "unmapped");
+  assert.equal(unreconciled.hourlyCost, 0);
+  assert.equal(storedUnreviewed.costReviewed, false);
+  await call("post", `/quickbooks/job-costs/labor/${unreconciled.id}/review`, selection(storedUnreviewed.revision), 409);
+  const unreviewedChoice = {
+    revision: storedUnreviewed.revision, singleWorkerConfirmed: false,
+    workerType: "Employee", workerExternalId: "5", workerName: "Pat Installer",
+    serviceItemExternalId: "8", hourlyCost: 40,
+  };
+  await call("patch", `/jobs/${jobId}/labor/${unreconciled.id}/accounting`, unreviewedChoice, 400);
+  await call("patch", `/jobs/${jobId}/labor/${unreconciled.id}/accounting`, { ...unreviewedChoice, singleWorkerConfirmed: true, hourlyCost: undefined }, 400);
+  assert.deepEqual(await genericLabor(unreconciled.id), unreconciled);
+  assert.deepEqual((await db.select().from(laborEntriesTable).where(eq(laborEntriesTable.id, unreconciled.id)))[0], storedUnreviewed);
+  assert.equal(writes.length, 0);
   // A pre-existing aggregate crew record may retain fractional hours. It must
   // not become reviewed individual time by silently rounding those hours.
   await call("patch", `/jobs/${jobId}/labor/${laborIds[3]}`, { hours: 1.001 });
@@ -352,9 +374,24 @@ try {
       .trackedLaborCost,
     35.04,
   );
-  await call("patch", `/jobs/${jobId}/labor/${rounded.id}`, { hours: 1.5 });
+  const unreviewedAgain = await call("patch", `/jobs/${jobId}/labor/${rounded.id}`, { hours: 1.5 });
+  assert.equal(unreviewedAgain.workerType, "employee");
+  assert.equal(unreviewedAgain.costReviewed, false);
+  assert.equal(unreviewedAgain.singleWorkerConfirmed, false);
+  assert.equal((await db.select().from(laborEntriesTable).where(eq(laborEntriesTable.id, rounded.id)))[0].workerType, "Employee");
   const configured = await configure(laborIds[0]);
   assert.equal(configured.revision, 2);
+  assert.equal(configured.workerType, "Employee");
+  assert.equal(configured.workerName, "Pat Installer");
+  assert.equal(configured.serviceItemExternalId, "8");
+  assert.equal(configured.costReviewed, true);
+  const genericEmployee = await genericLabor(configured.id);
+  assert.equal(genericEmployee.workerType, "employee");
+  assert.equal(genericEmployee.workerExternalId, "5");
+  assert.equal(genericEmployee.hours, 1.5);
+  assert.equal(genericEmployee.hourlyCost, 40);
+  assert.equal(genericEmployee.accountingStatus, "review_required");
+  assert.equal((await db.select().from(laborEntriesTable).where(eq(laborEntriesTable.id, configured.id)))[0].workerType, "Employee");
   const choice = selection(configured.revision);
   const preview = await call(
     "post",
@@ -467,6 +504,17 @@ try {
     409,
   );
   const vendor = await configure(laborIds[1], "Vendor");
+  assert.equal(vendor.workerType, "Vendor");
+  assert.equal(vendor.workerName, "Sam Contracting");
+  assert.equal(vendor.serviceItemExternalId, "8");
+  assert.equal(vendor.costReviewed, true);
+  const genericVendor = await genericLabor(vendor.id);
+  assert.equal(genericVendor.workerType, "contractor");
+  assert.equal(genericVendor.workerExternalId, "20");
+  assert.equal(genericVendor.hours, 1.5);
+  assert.equal(genericVendor.hourlyCost, 40);
+  assert.equal(genericVendor.accountingStatus, "review_required");
+  assert.equal((await db.select().from(laborEntriesTable).where(eq(laborEntriesTable.id, vendor.id)))[0].workerType, "Vendor");
   const paid = await receipt(0),
     paidChoice = selection(paid.revision, {
       vendorId: "20",
@@ -489,6 +537,9 @@ try {
   });
   assert.equal(posted.outcome, "confirmed");
   assert.equal(writes[1].entity, "Purchase");
+  const beforeLinkedBill = await call("get", `/jobs/${jobId}/accounting-costs`);
+  assert.equal(beforeLinkedBill.totals.trackedLaborCost, 120);
+  assert.equal(beforeLinkedBill.totals.trackedExpenseCost, 10.83);
   const bill = await receipt(1, {
     kind: "contractor_bill",
     category: "labor",
@@ -497,6 +548,10 @@ try {
     dueDate: "2026-12-01",
     relatedLaborEntryId: vendor.id,
   });
+  const afterLinkedBill = await call("get", `/jobs/${jobId}/accounting-costs`);
+  assert.equal(afterLinkedBill.totals.trackedLaborCost, 60);
+  assert.equal(afterLinkedBill.totals.trackedExpenseCost, 110.83);
+  assert.equal(writes.length, 2);
   await call(
     "post",
     `/quickbooks/job-costs/labor/${vendor.id}/review`,
