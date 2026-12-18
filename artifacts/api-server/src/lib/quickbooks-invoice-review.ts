@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { workspaceEnvironment } from "@workspace/db/workspace";
 import { invoicesTable, jobCutoversTable, type InvoiceRow } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { invoiceLineAmount } from "@workspace/domain";
 import { z } from "zod";
 import {
@@ -52,8 +52,10 @@ export function reviewedInvoicesAvailable(
   );
 }
 
+// Keep the comparison nested: single-table SELECT projections otherwise omit
+// column qualifiers and turn this correlated check into a match on any cutover.
 export const invoiceHasMigrationCutover = () => sql<boolean>`exists (
-  select 1 from ${jobCutoversTable} where ${jobCutoversTable.jobId} = ${invoicesTable.jobId}
+  select 1 from ${jobCutoversTable} where ${eq(jobCutoversTable.jobId, invoicesTable.jobId)}
 )`;
 
 export const requiresInvoiceReview = (

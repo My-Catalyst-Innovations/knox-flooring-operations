@@ -1,10 +1,13 @@
 import { expect, it, vi } from "vitest";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { invoicesTable } from "@workspace/db";
 import {
   prepareQuickBooksInvoiceCreate,
   reconcileQuickBooksInvoiceCreate,
 } from "./quickbooks-invoice-create";
 import { quickBooksInvoiceLines } from "./quickbooks-invoice";
 import {
+  invoiceHasMigrationCutover,
   reviewedInvoicesAvailable,
   requiresInvoiceReview,
   verifyClassicInvoiceTax,
@@ -13,7 +16,7 @@ import {
   verifyNontaxableInvoiceCode,
 } from "./quickbooks-invoice-review";
 
-vi.mock("@workspace/db", () => ({ db: {}, quickbooksConnectionsTable: {} }));
+vi.mock("@workspace/db", async () => ({ ...(await import("@workspace/db/schema")), db: {} }));
 
 const company = {
   id: "connection",
@@ -128,6 +131,15 @@ it("requires owner accounting review for a zero-tax migrated invoice", () => {
   const invoice = { taxAmount: 0, discountAmount: 0, depositAmount: 0, paidAmount: 0 };
   expect(requiresInvoiceReview(invoice, false)).toBe(false);
   expect(requiresInvoiceReview(invoice, true)).toBe(true);
+});
+
+it("keeps the correlated cutover columns qualified in the worker and review's single-table select", () => {
+  const query = drizzle.mock().select({
+    source: invoicesTable,
+    hasMigrationCutover: invoiceHasMigrationCutover(),
+  }).from(invoicesTable).toSQL();
+  expect(query.sql).toContain('"job_cutovers"."job_id" = "invoices"."job_id"');
+  expect(query.sql).not.toContain('"job_id" = "job_id"');
 });
 
 const nontaxableCode = { Id: "NON", Taxable: false, TaxGroup: false } as const;
