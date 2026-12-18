@@ -159,17 +159,117 @@ it("claims provider revocation only after an explicit confirmed response", async
 
 function reconciliationCandidates() {
   return [
-    { entityType: "customer", localId: "job-new", localName: "MOCK — Catalyst Internal Test", matches: [{ id: "157", name: "MOCK — Catalyst Internal Test", confidence: "suggested" }] },
-    { entityType: "customer", localId: "job-old", localName: "MOCK — Catalyst Internal Test", matches: [{ id: "157", name: "MOCK — Catalyst Internal Test", confidence: "suggested" }] },
-    { entityType: "item", localId: "product-one", localName: "Catalog flooring", matches: [{ id: "19", name: "Existing inventory item", confidence: "exact" }] },
+    { ...unreviewed, entityType: "customer", localId: "job-new", localName: "MOCK — Catalyst Internal Test", matches: [{ id: "157", name: "MOCK — Catalyst Internal Test", confidence: "suggested" }] },
+    { ...unreviewed, entityType: "customer", localId: "job-old", localName: "MOCK — Catalyst Internal Test", matches: [{ id: "157", name: "MOCK — Catalyst Internal Test", confidence: "suggested" }] },
+    { ...unreviewed, entityType: "item", localId: "product-one", localName: "Catalog flooring", matches: [{ id: "19", name: "Existing inventory item", confidence: "exact" }] },
   ];
 }
+const unreviewed = { savedDecision: "unreviewed", expectedMappingVersion: "a".repeat(64), sourceFingerprint: "b".repeat(64), savedCompany: null };
+const testCompany = { realmId: "111", environment: "sandbox", name: "Reconciled sandbox" };
+const returnedDecision = (options: any, company = testCompany) => {
+  const input = JSON.parse(options.body);
+  const ignored = input.decision === "ignore";
+  return { quickbooksId: ignored ? "ignored" : input.quickbooksId, reconciliation: { ...unreviewed, savedDecision: ignored ? "ignored" : "linked", expectedMappingVersion: "c".repeat(64), savedCompany: { realmId: company.realmId, environment: company.environment } } };
+};
+const mappingCalls = () => state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/"));
+const reviewRequest = { expectedMappingVersion: unreviewed.expectedMappingVersion, sourceFingerprint: unreviewed.sourceFingerprint, requestKey: expect.stringMatching(/^[a-f0-9-]{36}$/) };
 function mockReconciliation() {
   const original = state.fetch.getMockImplementation()!;
-  state.fetch.mockImplementation(async (path: string, options?: unknown) => path === "/api/quickbooks/reconcile"
-    ? { connectionId: "connected-sandbox", candidates: reconciliationCandidates(), lists: { vendor: [], item: [], account: [] } }
-    : original(path, options));
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => {
+    if (path === "/api/quickbooks/reconcile") return { company: testCompany, connectionId: "connected-sandbox", candidates: reconciliationCandidates(), lists: { vendor: [], item: [], account: [] } };
+    if (path.includes("/entity-mappings/")) return returnedDecision(options);
+    return original(path, options);
+  });
 }
+
+it("retains a saved Ignore after reimport and reveals choices only for a deliberate review", async () => {
+  let ignored = false;
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => {
+    if (path === "/api/quickbooks/reconcile") return { company: testCompany, connectionId: "connected-sandbox", candidates: reconciliationCandidates().filter(row => row.entityType === "item").map(row => ({ ...row, ...(ignored ? { savedDecision: "ignored", expectedMappingVersion: "c".repeat(64), savedCompany: testCompany } : {}) })), lists: { vendor: [], item: [], account: [] } };
+    if (path.includes("/entity-mappings/")) { ignored = true; return returnedDecision(options); }
+    return original(path, options);
+  });
+  render(<QuickBooksSettings />);
+  const importRecords = await screen.findByRole("button", { name: "Import & reconcile" });
+  fireEvent.click(importRecords);
+  const card = within(await screen.findByRole("group", { name: "Product mapping for Catalog flooring" }));
+  await waitFor(() => expect(card.getByRole("button", { name: "Ignore" })).toBeEnabled());
+  fireEvent.click(card.getByRole("button", { name: "Ignore" }));
+  expect(await card.findByText("Saved: Ignored")).toBeVisible();
+  expect(card.queryByRole("button", { name: /Link to/ })).not.toBeInTheDocument();
+  await waitFor(() => expect(card.getByRole("button", { name: "Review ignored decision" })).toBeEnabled());
+  fireEvent.click(card.getByRole("button", { name: "Review ignored decision" }));
+  expect(card.getByRole("button", { name: /Link to Existing inventory item/ })).toBeEnabled();
+  expect(mappingCalls()).toHaveLength(1);
+  fireEvent.click(importRecords);
+  const refreshed = within(await screen.findByRole("group", { name: "Product mapping for Catalog flooring" }));
+  expect(refreshed.getByText("Saved: Ignored")).toBeVisible();
+  expect(refreshed.queryByRole("button", { name: /Link to/ })).not.toBeInTheDocument();
+  expect(mappingCalls()).toHaveLength(1);
+  expect(state.fetch.mock.calls.some(([path]) => path === "/api/quickbooks/queue/approve")).toBe(false);
+});
+
+it("keeps an uncertain save visible and requires reading the retained decision before retrying", async () => {
+  let stored = false;
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => {
+    if (path === "/api/quickbooks/reconcile") return { company: testCompany, connectionId: "connected-sandbox", candidates: reconciliationCandidates().filter(row => row.entityType === "item").map(row => ({ ...row, ...(stored ? { savedDecision: "ignored", expectedMappingVersion: "c".repeat(64), savedCompany: testCompany } : {}) })), lists: { vendor: [], item: [], account: [] } };
+    if (path.includes("/entity-mappings/")) { stored = true; throw new Error("Reply interrupted"); }
+    return original(path, options);
+  });
+  render(<QuickBooksSettings />);
+  const importRecords = await screen.findByRole("button", { name: "Import & reconcile" });
+  fireEvent.click(importRecords);
+  const row = within(await screen.findByRole("group", { name: "Product mapping for Catalog flooring" }));
+  await waitFor(() => expect(row.getByRole("button", { name: "Ignore" })).toBeEnabled());
+  fireEvent.click(row.getByRole("button", { name: "Ignore" }));
+  expect(await row.findByRole("alert")).toHaveTextContent(/Import & reconcile.*before trying again/);
+  expect(row.getByRole("button", { name: "Ignore" })).toBeDisabled();
+  await waitFor(() => expect(importRecords).toBeEnabled());
+  fireEvent.click(importRecords);
+  expect(await screen.findByText("Saved: Ignored")).toBeVisible();
+  expect(mappingCalls()).toHaveLength(1);
+});
+
+it("keeps a foreign decision distinct and requires explicit replacement confirmation", async () => {
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => {
+    if (path === "/api/quickbooks/reconcile") return { company: testCompany, connectionId: "connected-sandbox", candidates: reconciliationCandidates().filter(row => row.entityType === "item").map(row => ({ ...row, savedDecision: "other_company", savedCompany: { realmId: "999", environment: "production" } })), lists: { vendor: [], item: [], account: [] } };
+    if (path.includes("/entity-mappings/")) return returnedDecision(options);
+    return original(path, options);
+  });
+  render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const row = within(await screen.findByRole("group", { name: "Product mapping for Catalog flooring" }));
+  expect(row.getByText(/production company 999/)).toBeVisible();
+  expect(row.getByRole("button", { name: "Ignore" })).toBeDisabled();
+  const confirm = row.getByRole("checkbox", { name: /I reviewed the company/ });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+  expect(mappingCalls()).toHaveLength(0);
+  fireEvent.click(row.getByRole("button", { name: "Ignore" }));
+  await waitFor(() => expect(mappingCalls()).toHaveLength(1));
+  expect(JSON.parse(mappingCalls()[0][1].body)).toMatchObject({ decision: "ignore", confirmCompanyReplacement: true, ...reviewRequest });
+});
+
+it("explains an overlong item ID and retains leading zeroes in the reviewed request", async () => {
+  mockReconciliation();
+  render(<QuickBooksSettings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import & reconcile" }));
+  const row = within(await screen.findByRole("group", { name: "Product mapping for Catalog flooring" }));
+  await waitFor(() => expect(row.getByRole("button", { name: "Link by item ID" })).toBeEnabled());
+  fireEvent.click(row.getByRole("button", { name: "Link by item ID" }));
+  const field = row.getByRole("textbox", { name: "Item ID for Catalog flooring" });
+  const confirm = row.getByRole("button", { name: "Confirm item link" });
+  fireEvent.change(field, { target: { value: "1".repeat(31) } });
+  expect(field).toHaveAccessibleDescription(/1 to 30 digits/);
+  expect(confirm).toBeDisabled();
+  fireEvent.change(field, { target: { value: "00019" } });
+  fireEvent.click(confirm);
+  await waitFor(() => expect(mappingCalls()).toHaveLength(1));
+  expect(JSON.parse(mappingCalls()[0][1].body)).toMatchObject({ decision: "link", quickbooksId: "00019", ...reviewRequest });
+});
 
 it("identifies equal-name customer cards by exact job ID rather than either list order", async () => {
   mockReconciliation();
@@ -189,9 +289,9 @@ it("identifies equal-name customer cards by exact job ID rather than either list
   expect(details).toHaveAttribute("rel", "noopener noreferrer");
   expect(state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/") || path === "/api/quickbooks/queue/approve")).toEqual([]);
   fireEvent.click(within(current).getByRole("button", { name: "Link to MOCK — Catalyst Internal Test · suggested" }));
-  await waitFor(() => expect(state.fetch).toHaveBeenCalledWith("/api/quickbooks/entity-mappings/customer/job-new", {
-    method: "PUT", body: JSON.stringify({ decision: "link", quickbooksId: "157", connectionId: "connected-sandbox" }), responseType: "json",
-  }));
+  await waitFor(() => expect(mappingCalls()).toHaveLength(1));
+  expect(mappingCalls()[0][0]).toBe("/api/quickbooks/entity-mappings/customer/job-new");
+  expect(JSON.parse(mappingCalls()[0][1].body)).toEqual({ decision: "link", quickbooksId: "157", connectionId: "connected-sandbox", expectedQuickBooksName: "MOCK — Catalyst Internal Test", ...reviewRequest });
   expect(screen.getByRole("group", { name: "Customer mapping for J-1014" })).toBeVisible();
   expect(state.fetch.mock.calls.some(([path]) => path === "/api/quickbooks/queue/approve")).toBe(false);
 });
@@ -234,14 +334,15 @@ function mockExistingCustomerChoices(company = { realmId: "111", environment: "s
       connection: { connected: true, status: "connected", realmId: company.realmId, companyName: "Old status label",
         environment: company.environment, readinessStatus: "ready" },
     };
+    if (path.includes("/entity-mappings/")) return returnedDecision(options, company);
     if (path !== "/api/quickbooks/reconcile") return original(path, options);
     reconciled = true;
     return {
       company,
       connectionId: "connected-sandbox",
       candidates: [
-        { entityType: "customer", localId: "job-new", localName: "Imported customer", customerId: "50505c52-0bb6-4d79-807c-8d01c55b5196", matches: [] },
-        { entityType: "customer", localId: "job-existing", localName: "Imported customer", customerId: null, hasExistingLink: true, matches: [] },
+        { ...unreviewed, entityType: "customer", localId: "job-new", localName: "Imported customer", customerId: "50505c52-0bb6-4d79-807c-8d01c55b5196", matches: [] },
+        { ...unreviewed, savedDecision: "linked", entityType: "customer", localId: "job-existing", localName: "Imported customer", customerId: null, hasExistingLink: true, matches: [] },
       ],
       lists: {
         vendor: [], item: [], account: [],
@@ -283,16 +384,15 @@ it("links only a deliberately selected active QuickBooks customer to the exact i
   expect(card.getByText("Link J-1020 to Existing sandbox customer (ID 65) in Reconciled sandbox.")).toBeVisible();
   expect(state.fetch.mock.calls.some(([path]) => path.includes("/entity-mappings/"))).toBe(false);
   fireEvent.click(link);
-  await waitFor(() => expect(state.fetch.mock.calls.filter(([path]) => path.includes("/entity-mappings/"))).toEqual([
-    ["/api/quickbooks/entity-mappings/customer/job-new", {
-      method: "PUT", responseType: "json",
-      body: JSON.stringify({
+  await waitFor(() => expect(mappingCalls()).toHaveLength(1));
+  expect(mappingCalls()[0][0]).toBe("/api/quickbooks/entity-mappings/customer/job-new");
+  expect(JSON.parse(mappingCalls()[0][1].body)).toEqual({
         decision: "link", quickbooksId: "65", connectionId: "connected-sandbox",
         expectedCustomerName: "Imported customer", expectedCustomerId: "50505c52-0bb6-4d79-807c-8d01c55b5196",
         expectedQuickBooksName: "Existing sandbox customer", manualCustomerLink: true,
-      }),
-    }],
-  ]));
+        ...reviewRequest,
+  });
+  expect(await card.findByText("Saved: Linked")).toBeVisible();
   expect(state.fetch.mock.calls.some(([path]) => path === "/api/quickbooks/queue/approve")).toBe(false);
 });
 

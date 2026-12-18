@@ -49,7 +49,13 @@ type QueueItem = {
     demoResult?: { id: string; direction: string; completedAt: string };
   };
 };
-type Candidate = {
+type DecisionReview = {
+  savedDecision: "unreviewed" | "linked" | "ignored" | "other_company";
+  expectedMappingVersion: string;
+  sourceFingerprint: string;
+  savedCompany: { realmId: string | null; environment: string | null } | null;
+};
+type Candidate = DecisionReview & {
   entityType: string;
   localId: string;
   localName: string;
@@ -58,6 +64,9 @@ type Candidate = {
   hasExistingLink?: boolean;
   matches: { id: string; name: string; confidence: string }[];
 };
+const candidateKey = (candidate: Candidate) => `${candidate.entityType}:${candidate.localId}`;
+const reviewVerified = (review: DecisionReview) => ["unreviewed", "linked", "ignored", "other_company"].includes(review.savedDecision)
+  && /^[a-f0-9]{64}$/.test(review.expectedMappingVersion ?? "") && /^[a-f0-9]{64}$/.test(review.sourceFingerprint ?? "");
 type ReconciliationJob = { id: string; jobNumber: string; customerName: string };
 type QuickBooksCustomer = { Id: string; DisplayName?: string; Active?: boolean };
 type CustomerChoice = { id: string; name: string };
@@ -85,6 +94,10 @@ export function QuickBooksSettings() {
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [reconciledJobs, setReconciledJobs] = useState<ReconciliationJob[]>();
   const [reconciledConnection, setReconciledConnection] = useState("");
+  const [reconciledScope, setReconciledScope] = useState<ReconciledCompany>();
+  const [decisionMessages, setDecisionMessages] = useState<Record<string, string>>({});
+  const [reviewingIgnored, setReviewingIgnored] = useState<string[]>([]);
+  const [companyReplacements, setCompanyReplacements] = useState<string[]>([]);
   const [vendors, setVendors] = useState<SandboxVendor[]>([]);
   const [accounts, setAccounts] = useState<SandboxAccount[]>([]);
   const [catalog, setCatalog] = useState<QuickBooksCatalogItems>();
@@ -123,6 +136,7 @@ export function QuickBooksSettings() {
   };
   const connect = async () => {
     if (!status?.configured || unresolvedRevocation) throw new Error("Resolve the saved grant's revocation before reconnecting.");
+    resetDecisionReview();
     setCustomerCatalog(undefined);
     setCustomerCatalogNeedsRefresh(false);
     setManualCustomer(emptyCustomerChoice);
@@ -133,6 +147,7 @@ export function QuickBooksSettings() {
   };
   const disconnect = async (retryRevocation = false) => {
     setBusy("disconnect");
+    resetDecisionReview();
     setCustomerCatalog(undefined);
     setCustomerCatalogNeedsRefresh(false);
     setManualCustomer(emptyCustomerChoice);
@@ -146,9 +161,17 @@ export function QuickBooksSettings() {
       setBusy("");
     }
   };
-  const reconcile = async () => {
+  const resetDecisionReview = () => {
     setCandidates([]);
     setReconciledJobs(undefined);
+    setReconciledScope(undefined);
+    setDecisionMessages({});
+    setReviewingIgnored([]);
+    setCompanyReplacements([]);
+    setManualItem({ productId: "", itemId: "" });
+  };
+  const reconcile = async () => {
+    resetDecisionReview();
     setCustomerCatalog(undefined);
     setCustomerCatalogNeedsRefresh(false);
     setManualCustomer(emptyCustomerChoice);
@@ -165,20 +188,24 @@ export function QuickBooksSettings() {
     setVendors(result.lists.vendor);
     setAccounts(result.lists.account ?? []);
     setCatalog({ connectionId: result.connectionId, items: result.lists.item });
+    const company = result.company;
+    const companyMatches = !!company?.realmId && !!company.environment && !!status?.connection.connected
+      && company.realmId === status.connection.realmId && company.environment === status.connection.environment;
+    if (companyMatches) setReconciledScope(company);
     const customers = (result.lists.customer ?? []).flatMap((customer) =>
       customer.Active === true && /^\d{1,30}$/.test(customer.Id) && customer.DisplayName?.trim()
         ? [{ id: customer.Id, name: customer.DisplayName }]
         : [],
     );
-    const company = result.company;
     if (!customers.length) return;
-    if (!company?.realmId || !company.environment || !status?.connection.connected
-      || company.realmId !== status.connection.realmId || company.environment !== status.connection.environment) {
+    if (!companyMatches || !company) {
       setCustomerCatalogNeedsRefresh(true);
       return;
     }
     setCustomerCatalog({ connectionId: result.connectionId, company, customers });
   };
+  const scopeCurrent = !!status?.connection.connected && reconciledScope?.realmId === status.connection.realmId
+    && reconciledScope?.environment === status.connection.environment;
   const currentCustomerCatalog = customerCatalog
     && status?.connection.connected
     && customerCatalog.connectionId === reconciledConnection
@@ -195,6 +222,9 @@ export function QuickBooksSettings() {
   }, [customerCatalog, currentCustomerCatalog]);
   const currentCustomerChoices = currentCustomerCatalog?.customers ?? [];
   const decide = async (candidate: Candidate, decision: "link" | "ignore", quickbooksId = "", manualCustomerLink = false) => {
+    const key = candidateKey(candidate);
+    if (!scopeCurrent || decisionMessages[key] || !reviewVerified(candidate) ||
+      (candidate.savedDecision === "other_company" && !companyReplacements.includes(key))) return;
     if (candidate.entityType === "customer") {
       const job = reconciliationJob(candidate, reconciledJobs);
       if (!job || job.customerName !== candidate.localName) {
@@ -205,22 +235,40 @@ export function QuickBooksSettings() {
     const reviewedCustomer = manualCustomerLink ? currentCustomerChoices.find((customer) => customer.id === quickbooksId) : undefined;
     if (manualCustomerLink && (decision !== "link" || candidate.entityType !== "customer" || candidate.linkedQuickBooksId
       || candidate.hasExistingLink || candidate.customerId === undefined || manualCustomer.jobId !== candidate.localId || !reviewedCustomer)) return;
-    const saved = await run(`map-${candidate.localId}`, () => customFetch(`/api/quickbooks/entity-mappings/${candidate.entityType}/${candidate.localId}`, {
-      method: "PUT",
-      body: JSON.stringify({
-        decision, quickbooksId, connectionId: reconciledConnection,
-        ...(reviewedCustomer ? {
-          expectedCustomerName: candidate.localName, expectedCustomerId: candidate.customerId,
-          expectedQuickBooksName: reviewedCustomer.name, manualCustomerLink: true,
-        } : {}),
-      }),
-      responseType: "json",
-    }), `${candidate.localName} reconciled`);
-    if (saved) {
-      setCandidates((value) => value.filter((item) => item.localId !== candidate.localId || item.entityType !== candidate.entityType));
+    setBusy(`map-${candidate.localId}`);
+    try {
+      const reviewedName = reviewedCustomer?.name ?? candidate.matches.find(match => match.id === quickbooksId)?.name;
+      const saved = await customFetch<{ quickbooksId: string; reconciliation: DecisionReview }>(`/api/quickbooks/entity-mappings/${candidate.entityType}/${candidate.localId}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          decision, quickbooksId, connectionId: reconciledConnection,
+          expectedMappingVersion: candidate.expectedMappingVersion, sourceFingerprint: candidate.sourceFingerprint, requestKey: crypto.randomUUID(),
+          ...(companyReplacements.includes(key) ? { confirmCompanyReplacement: true } : {}),
+          ...(decision === "link" && reviewedName?.trim() ? { expectedQuickBooksName: reviewedName } : {}),
+          ...(reviewedCustomer ? { expectedCustomerName: candidate.localName, expectedCustomerId: candidate.customerId, manualCustomerLink: true } : {}),
+        }), responseType: "json",
+      });
+      const review = saved.reconciliation;
+      if (!review || !reviewVerified(review) || review.sourceFingerprint !== candidate.sourceFingerprint ||
+        review.savedDecision !== (decision === "ignore" ? "ignored" : "linked") ||
+        saved.quickbooksId !== (decision === "ignore" ? "ignored" : quickbooksId) ||
+        review.savedCompany?.realmId !== reconciledScope?.realmId || review.savedCompany?.environment !== reconciledScope?.environment)
+        throw new Error("The saved decision reply could not be verified.");
+      setCandidates(value => value.map(item => candidateKey(item) !== key ? item : {
+        ...item, ...review, linkedQuickBooksId: decision === "link" ? quickbooksId : null, hasExistingLink: decision === "link",
+        matches: decision === "link" ? [{ id: quickbooksId, name: reviewedName ?? `QuickBooks record ${quickbooksId}`, confidence: "exact" }] : item.matches,
+      }));
       setManualCustomer(emptyCustomerChoice);
       setManualItem({ productId: "", itemId: "" });
-    }
+      setReviewingIgnored(value => value.filter(item => item !== key));
+      setCompanyReplacements(value => value.filter(item => item !== key));
+      toast({ title: decision === "ignore" ? "Ignored decision saved" : "QuickBooks link saved" });
+      try { await load(); } catch { toast({ title: "Decision saved", description: "The separate status refresh did not finish. Import & reconcile to review current records." }); }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "The saved decision could not be confirmed.";
+      setDecisionMessages(value => ({ ...value, [key]: `Decision not confirmed. Import & reconcile to read the saved decision before trying again. ${detail}` }));
+      toast({ title: "Review the saved QuickBooks decision", description: detail, variant: "destructive" });
+    } finally { setBusy(""); }
   };
   const demoQueue = queue.filter((item) => item.payload?.demoSimulation).sort((a, b) => Number(a.payload?.flowStep ?? 0) - Number(b.payload?.flowStep ?? 0));
   const liveQueue = queue.filter((item) => !item.payload?.demoSimulation && !["vendor_bill", "sandbox_stock_item", "production_stock_item", "stock_return_adjustment", "labor_time", "job_expense_purchase", "job_expense_bill", "project"].includes(item.entityType));
@@ -266,7 +314,7 @@ export function QuickBooksSettings() {
     </Card>
 
     {status?.connection.realmId && status.connection.environment && <QuickBooksCustomerSettlements key={`customer-settlements:${status.connection.environment}:${status.connection.realmId}`} realmId={status.connection.realmId} environment={status.connection.environment} />}
-    {status?.connection.connected && <InvoiceServiceMappings key={`${status.connection.environment}:${status.connection.realmId}`} catalog={catalog} />}
+    {status?.connection.connected && <InvoiceServiceMappings key={`invoice-services:${status.connection.environment}:${status.connection.realmId}`} catalog={catalog} />}
     {status?.connection.connected && status.connection.environment === "sandbox" && reconciledConnection &&
       <SandboxStockItems key={reconciledConnection} connectionId={reconciledConnection} accounts={accounts} />}
     {status?.connection.connected && status.connection.environment === "production" && reconciledConnection &&
@@ -294,14 +342,19 @@ export function QuickBooksSettings() {
     {status && !status.demoAvailable && <VendorBillSandbox key="review" mode="review" vendors={[]} />}
     {status?.demoAvailable && !status.connection.connected && <VendorBillSandbox key="simulated" mode="simulated" vendors={[]} />}
 
-    {candidates.length > 0 && <Card><CardHeader><CardTitle>Reconcile existing records</CardTitle><CardDescription>Review each job's customer or catalog product before confirming its QuickBooks link.</CardDescription></CardHeader><CardContent className="space-y-2">
+    {candidates.length > 0 && <Card><CardHeader><CardTitle>Reconcile existing records</CardTitle><CardDescription>Saved decisions are retained for the reviewed QuickBooks company. Importing lists does not approve or send accounting work.</CardDescription></CardHeader><CardContent className="space-y-2">
+    {!scopeCurrent && <p role="status">The QuickBooks company changed. Import &amp; reconcile again before changing these saved decisions.</p>}
     {(customerCatalogNeedsRefresh || customerCatalog && !currentCustomerCatalog) &&
       <p role="status" className="text-sm text-amber-700">The connected QuickBooks company could not be confirmed for customer selection. Use Import &amp; reconcile again to load the current company's customers.</p>}
     {candidates.map((candidate) => {
+      const key = candidateKey(candidate);
       const isCustomer = candidate.entityType === "customer";
       const job = isCustomer ? reconciliationJob(candidate, reconciledJobs) : undefined;
       const identityReady = !isCustomer || !!job && job.customerName === candidate.localName;
-      const canChooseCustomer = isCustomer && !!job && identityReady && !candidate.hasExistingLink && !candidate.linkedQuickBooksId
+      const ignored = candidate.savedDecision === "ignored", reviewing = reviewingIgnored.includes(key), replacement = companyReplacements.includes(key);
+      const actionReady = identityReady && reviewVerified(candidate) && scopeCurrent && !decisionMessages[key] && (candidate.savedDecision !== "other_company" || replacement);
+      const showChoices = !ignored || reviewing;
+      const canChooseCustomer = showChoices && isCustomer && !!job && actionReady && !candidate.hasExistingLink && !candidate.linkedQuickBooksId
         && candidate.customerId !== undefined && currentCustomerChoices.length > 0;
       const choosingCustomer = canChooseCustomer && manualCustomer.jobId === candidate.localId;
       const customerSearch = manualCustomer.search.trim().toLowerCase();
@@ -309,15 +362,29 @@ export function QuickBooksSettings() {
         customer.id.includes(customerSearch) || customer.name.toLowerCase().includes(customerSearch),
       ) : [];
       const selectedCustomer = visibleCustomers.find((customer) => customer.id === manualCustomer.customerId);
-      return <div key={`${candidate.entityType}-${candidate.localId}`} role="group" aria-label={isCustomer ? `Customer mapping for ${job?.jobNumber ?? "unverified job"}` : `Product mapping for ${candidate.localName}`} className="rounded-lg border p-3">
+      const invalidItemId = manualItem.itemId.length > 0 && !/^\d{1,30}$/.test(manualItem.itemId);
+      const itemHelpId = `quickbooks-item-id-${candidate.localId}`;
+      return <div key={key} role="group" aria-label={isCustomer ? `Customer mapping for ${job?.jobNumber ?? "unverified job"}` : `Product mapping for ${candidate.localName}`} className="rounded-lg border p-3">
         <div className="font-medium">{job && <span>{job.jobNumber} · </span>}{candidate.localName} <span className="text-xs font-normal text-muted-foreground">({candidate.entityType})</span></div>
         {job && <a className="mt-1 inline-block text-sm underline" href={`/jobs/${encodeURIComponent(job.id)}`} target="_blank" rel="noopener noreferrer" aria-label={`Open ${job.jobNumber} in a new tab`}>Open job details (new tab)</a>}
         {isCustomer && !identityReady && <p role="status" className="mt-2 text-sm text-amber-700">{job ? "This job's customer changed after reconciliation." : "The exact job identity could not be verified."} Use Import &amp; reconcile again before changing its customer link.</p>}
-        <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}</Button>)}
-    {candidate.entityType === "item" && manualItem.productId !== candidate.localId && <Button size="sm" variant="ghost" disabled={busy !== ""} onClick={() => setManualItem({ productId: candidate.localId, itemId: "" })}>Link by item ID</Button>}
-    {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="flex gap-2"><Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} value={manualItem.itemId} inputMode="numeric" onChange={(event) => setManualItem({ productId: candidate.localId, itemId: event.target.value })} /><Button size="sm" variant="outline" disabled={busy !== "" || !/^\d+$/.test(manualItem.itemId)} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button></div>}
+        {!reviewVerified(candidate) && <p role="status">The saved decision version could not be verified. Import &amp; reconcile again before choosing a link or Ignore.</p>}
+        {candidate.savedDecision === "linked" && <p className="mt-2 text-sm font-medium">Saved: Linked</p>}
+        {ignored && <div className="mt-2 space-y-2 text-sm"><p className="font-medium">Saved: Ignored</p><p>Reimport keeps the saved Ignore for this QuickBooks company.</p><Button size="sm" variant="outline" disabled={busy !== "" || !actionReady} aria-expanded={reviewing} onClick={() => {
+          setReviewingIgnored(value => reviewing ? value.filter(item => item !== key) : [...value, key]);
+          setManualCustomer(emptyCustomerChoice);
+          setManualItem({ productId: "", itemId: "" });
+        }}>{reviewing ? "Keep ignored" : "Review ignored decision"}</Button></div>}
+        {candidate.savedDecision === "other_company" && <div className="mt-2 space-y-2 text-sm"><p>A saved decision belongs to {candidate.savedCompany?.environment ?? "another environment"} company {candidate.savedCompany?.realmId ?? "unknown"}. It has not been applied to the connected company. Works retains one current mapping per record.</p><label className="flex items-start gap-2"><input type="checkbox" checked={replacement} disabled={busy !== "" || !identityReady || !scopeCurrent || !reviewVerified(candidate) || !!decisionMessages[key]} onChange={event => {
+          setCompanyReplacements(value => event.target.checked ? [...value, key] : value.filter(item => item !== key));
+          if (!event.target.checked) { setManualCustomer(emptyCustomerChoice); setManualItem({ productId: "", itemId: "" }); }
+        }} />I reviewed the company and intend to replace this record's single saved decision.</label></div>}
+        {decisionMessages[key] && <p role="alert" className="mt-2 text-sm text-destructive">{decisionMessages[key]}</p>}
+        {showChoices && <div className="mt-2 flex flex-wrap gap-2">{candidate.matches.map((match) => <Button key={match.id} size="sm" variant="outline" disabled={busy !== "" || !actionReady} onClick={() => void decide(candidate, "link", match.id)}>Link to {match.name} · {match.confidence}</Button>)}
+    {candidate.entityType === "item" && manualItem.productId !== candidate.localId && <Button size="sm" variant="ghost" disabled={busy !== "" || !actionReady} onClick={() => setManualItem({ productId: candidate.localId, itemId: "" })}>Link by item ID</Button>}
+    {candidate.entityType === "item" && manualItem.productId === candidate.localId && <div className="space-y-1"><div className="flex flex-wrap gap-2"><Input className="h-8 w-36" aria-label={`Item ID for ${candidate.localName}`} aria-invalid={invalidItemId} aria-describedby={invalidItemId ? itemHelpId : undefined} value={manualItem.itemId} inputMode="numeric" disabled={busy !== "" || !actionReady} onChange={(event) => setManualItem({ productId: candidate.localId, itemId: event.target.value })} /><Button size="sm" variant="outline" disabled={busy !== "" || !actionReady || !/^\d{1,30}$/.test(manualItem.itemId)} onClick={() => void decide(candidate, "link", manualItem.itemId)}>Confirm item link</Button></div>{invalidItemId && <p id={itemHelpId} className="text-sm text-destructive">Enter the QuickBooks item ID using 1 to 30 digits.</p>}</div>}
     {canChooseCustomer && !choosingCustomer && <Button size="sm" variant="outline" disabled={busy !== ""} onClick={() => setManualCustomer({ ...emptyCustomerChoice, jobId: candidate.localId })}>Choose existing QuickBooks customer</Button>}
-    <Button size="sm" variant="ghost" disabled={busy !== "" || !identityReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>{candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div>
+    {!ignored && <Button size="sm" variant="ghost" disabled={busy !== "" || !actionReady} onClick={() => void decide(candidate, "ignore")}>Ignore</Button>}{candidate.matches.length === 0 && <span className="self-center text-xs text-muted-foreground">No suggested link</span>}</div>}
       {choosingCustomer && job && <div className="mt-3 space-y-2 rounded-md border p-3">
         <Input
           type="search"
