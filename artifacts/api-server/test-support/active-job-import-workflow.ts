@@ -1220,6 +1220,7 @@ try {
       );
   });
   let staleAtInvoiceLookup: { number: string; queueId: string } | undefined;
+  let ordinaryInvoice: { id: string; invoiceNumber: string } | undefined;
   let syntheticProviderReads = 0;
   const remoteInvoices: any[] = [];
   globalThis.fetch = (async (input: any, init?: RequestInit) => {
@@ -1286,11 +1287,17 @@ try {
     if (url.pathname.endsWith("/invoice") && init?.method === "POST") {
       const document = JSON.parse(String(init.body));
       assert.match(url.searchParams.get("requestid") ?? "", /^cwinv-[a-f0-9]{44}$/);
-      assert.equal(document.DocNumber, connectedInvoice.invoiceNumber);
+      const ordinary = document.DocNumber === ordinaryInvoice?.invoiceNumber;
+      assert.equal(document.DocNumber, ordinary ? ordinaryInvoice!.invoiceNumber : connectedInvoice.invoiceNumber);
       assert.deepEqual(document.CustomerRef, { value: "100" });
       assert.equal(document.Line.length, 1);
       assert.deepEqual(document.Line[0].SalesItemLineDetail.ItemRef, { value: "200" });
-      assert.deepEqual(document.Line[0].SalesItemLineDetail.TaxCodeRef, { value: "NON" });
+      if (ordinary) {
+        assert.equal(document.Line[0].Amount, 2);
+        assert.equal(document.Line[0].SalesItemLineDetail.TaxCodeRef, undefined);
+      } else {
+        assert.deepEqual(document.Line[0].SalesItemLineDetail.TaxCodeRef, { value: "NON" });
+      }
       assert.ok(!Object.hasOwn(document, "TxnTaxDetail"));
       const invoice = (
         await pool.query("SELECT id FROM invoices WHERE invoice_number=$1", [
@@ -1303,11 +1310,16 @@ try {
           [invoice.id],
         )
       ).rows[0];
-      assert.equal(claim.submission_locked, true);
-      await assert.rejects(
-        pool.query("UPDATE invoices SET total=0 WHERE id=$1", [invoice.id]),
-        /Submitted/,
-      );
+      if (ordinary) {
+        assert.equal(invoice.id, ordinaryInvoice!.id);
+        assert.equal(claim, undefined);
+      } else {
+        assert.equal(claim.submission_locked, true);
+        await assert.rejects(
+          pool.query("UPDATE invoices SET total=0 WHERE id=$1", [invoice.id]),
+          /Submitted/,
+        );
+      }
       simulatedInvoicePosts++;
       const total = document.Line.reduce(
         (sum: number, line: any) => sum + line.Amount,
@@ -1473,6 +1485,45 @@ try {
   checks.push(
     "scope changed between provider preparation and actual POST is refused with zero additional provider writes",
   );
+
+  // The same database still contains imported-job cutovers. An ordinary job
+  // must not inherit their review requirements in either the API or worker.
+  await context(0, async () => {
+    await pool.query(
+      "UPDATE quickbooks_sync_jobs SET status='pending_approval' WHERE id=$1 AND status='approved'",
+      [unrelatedQueueId],
+    );
+    assert.equal((await pool.query("SELECT count(*)::int n FROM quickbooks_sync_jobs WHERE status IN ('approved','retry','processing')")).rows[0].n, 0);
+    await pool.query(
+      "INSERT INTO quickbooks_entity_mappings(id,entity_type,local_id,quickbooks_id,realm_id,environment,status,created_at,updated_at) VALUES($1,'customer',$2,'100',$3,'sandbox','linked','2026-11-23','2026-11-23')",
+      [randomUUID(), nativeJobId, realm],
+    );
+    assert.equal((await pool.query("SELECT count(*)::int n FROM job_cutovers WHERE job_id=$1", [nativeJobId])).rows[0].n, 0);
+    assert.ok((await pool.query("SELECT count(*)::int n FROM job_cutovers")).rows[0].n > 0);
+  });
+  ordinaryInvoice = await call(owner, "POST", "/invoices", {
+    jobId: nativeJobId, customerName: "Retained customer", status: "Draft",
+    lineItems: [{ id: "ordinary-line", description: "Fictional ordinary labor", category: "Labor", quantity: 1, unitPrice: 2 }],
+    issueDate: "2026-11-23", dueDate: "2026-12-23", requestKey: randomUUID(),
+  }, 201);
+  const ordinaryQueue = await queueFor(ordinaryInvoice!.id);
+  assert.ok(ordinaryQueue);
+  const parity = await call(owner, "GET", "/quickbooks/queue");
+  assert.equal(parity.find((row: any) => row.id === ordinaryQueue.id)?.accountingReviewRequired, false);
+  assert.equal(parity.find((row: any) => row.id === driftQueue.id)?.accountingReviewRequired, true);
+  await call(owner, "GET", reviewPath(ordinaryQueue.id), undefined, 404);
+  assert.equal((await call(owner, "GET", reviewPath(driftQueue.id))).invoiceNumber, driftInvoice.invoiceNumber);
+  const ordinaryApproved = await call(owner, "POST", "/quickbooks/queue/approve", { ids: [ordinaryQueue.id] });
+  assert.deepEqual(ordinaryApproved.map((row: any) => row.id), [ordinaryQueue.id]);
+  await waitQueue(ordinaryQueue.id, "completed");
+  assert.equal(simulatedInvoicePosts, 2);
+  assert.equal(remoteInvoices[1].DocNumber, ordinaryInvoice!.invoiceNumber);
+  assert.equal(remoteInvoices[1].TotalAmt, 2);
+  assert.equal(remoteInvoices[1].Balance, 2);
+  assert.deepEqual(await invoiceLinks(ordinaryInvoice!.id), [{
+    quickbooks_id: remoteInvoices[1].Id, realm_id: realm, environment: "sandbox", status: "linked", sync_token: "0",
+  }]);
+  checks.push("ordinary zero-tax invoice in a database with cutovers agrees across queue, review and worker; generic approval exports exactly once without weakening migrated review");
   assert.equal(unexpectedProviderCalls, 0);
   console.log(
     JSON.stringify({
