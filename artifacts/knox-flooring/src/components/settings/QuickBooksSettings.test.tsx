@@ -36,6 +36,34 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
+it("does not offer blind retry for a retained provider mismatch with no safe recovery disposition", async () => {
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => path === "/api/quickbooks/queue" ? [{
+    id: "existing-uncertain", entityType: "invoice", localId: "INV-TEST", action: "create", status: "failed", accountingReviewRequired: false,
+    lastError: "QuickBooks returned an invoice that differs from the approved details. Review it in QuickBooks before retrying.",
+    retryPolicy: { mode: "held", available: false, message: "No safe retry is established for this exception. Review the original QuickBooks record and its accounting source first." },
+  }] : original(path, options));
+  render(<QuickBooksSettings />);
+  expect(await screen.findByText(/No safe retry is established/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Retry corrected export|Reconcile original export|Retry when due/ })).not.toBeInTheDocument();
+});
+
+it("keeps the older conflicted export held and only presents the new source for exact accounting review", async () => {
+  const original = state.fetch.getMockImplementation()!;
+  state.fetch.mockImplementation(async (path: string, options?: unknown) => {
+    if (path === "/api/quickbooks/queue") return [
+      { id: "old-held", entityType: "invoice", localId: "same-invoice", action: "update", status: "failed", accountingReviewRequired: true, conflictReviewRequired: true, conflictReviewReady: false, retryPolicy: { mode: "held", available: false, message: "Review original record first." }, lastError: "The original invoice changed." },
+      { id: "fresh-review", entityType: "invoice", localId: "same-invoice", action: "update", status: "pending_approval", accountingReviewRequired: true, conflictReviewRequired: true, conflictReviewReady: true },
+    ];
+    return original(path, options);
+  });
+  render(<QuickBooksSettings />);
+  expect(await screen.findByText(/This older export is held/)).toBeVisible();
+  expect(screen.getAllByText("Dedicated invoice accounting review")).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: /Retry corrected export|Reconcile original export|Retry when due/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Approve selected for real QuickBooks" })).not.toBeInTheDocument();
+});
+
 it("blocks new OAuth for a legacy stopped grant and offers only an available explicit retry", async () => {
   const original = state.fetch.getMockImplementation()!;
   state.fetch.mockImplementation(async (path: string, options?: unknown) => {

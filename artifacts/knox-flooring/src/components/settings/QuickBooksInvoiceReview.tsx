@@ -13,6 +13,8 @@ type Source = {
   discount: number;
   deposit: number;
   paid: number;
+  reconciliationOnly?: boolean;
+  existingInvoiceId?: string;
   lines: Array<{ id: string; description: string }>;
 };
 type Preview = {
@@ -71,7 +73,7 @@ export function QuickBooksInvoiceReview({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const path = `/quickbooks/queue/${jobId}/accounting`;
-  const needsExisting = (source?.deposit ?? 0) > 0 || (source?.paid ?? 0) > 0;
+  const needsExisting = Boolean(source?.reconciliationOnly) || (source?.deposit ?? 0) > 0 || (source?.paid ?? 0) > 0;
   const needsTaxCode = (source?.tax ?? 0) > 0 && !existingId && !needsExisting;
   const needsDiscountAccount =
     (source?.discount ?? 0) > 0 && !existingId && !needsExisting;
@@ -90,6 +92,7 @@ export function QuickBooksInvoiceReview({
   const validId = (id: string) => /^\d{1,30}$/.test(id);
   const ready =
     (existingId ? validId(existingId) : !needsExisting) &&
+    (!source?.reconciliationOnly || existingId === source.existingInvoiceId) &&
     (!needsDiscountAccount || validId(discountAccountId)) &&
     (!needsTaxCode || (validId(taxCodeId) && taxableLineIds.length > 0));
 
@@ -124,7 +127,11 @@ export function QuickBooksInvoiceReview({
           size="sm"
           disabled={busy}
           onClick={() =>
-            void run(async () => setSource(await operation<Source>(path)))
+            void run(async () => {
+              const loaded = await operation<Source>(path);
+              setSource(loaded);
+              if (loaded.reconciliationOnly) setExistingId(loaded.existingInvoiceId ?? "");
+            })
           }
         >
           Review invoice accounting
@@ -137,12 +144,15 @@ export function QuickBooksInvoiceReview({
           <p className="text-muted-foreground">
             {source.environment === "sandbox" ? "Intuit sandbox company" : "QuickBooks production company"}
           </p>
+          {source.reconciliationOnly && <p role="status">Verify the original linked invoice after correcting the accounting terms. This exact existing-invoice review reconciles the link without creating or changing a QuickBooks invoice.</p>}
           <label className="block max-w-64 space-y-1">
             Existing QuickBooks invoice ID{!needsExisting && " (optional)"}
             <Input
               inputMode="numeric"
               value={existingId}
+              readOnly={source.reconciliationOnly}
               onChange={(event) => {
+                if (source.reconciliationOnly) return;
                 setExistingId(event.target.value.trim());
                 clearReview();
               }}

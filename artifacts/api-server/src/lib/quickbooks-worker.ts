@@ -8,7 +8,7 @@ import { getConnection, qboQuery, qboRequest, QuickBooksRequestError, requireQui
 import { logger } from "./logger";
 import { assertQuickBooksCompanyLink, invoiceServiceEntity, invoiceServiceMappingKey, quickBooksInvoiceLines, quickBooksInvoicePaymentState } from "./quickbooks-invoice";
 import { quickBooksWebhookChanges } from "./quickbooks-webhooks";
-import { invoiceCreateAttempt, invoiceCreateRecord, prepareQuickBooksInvoiceCreate, QuickBooksInvoiceValidationError, reconcileQuickBooksInvoiceCreate } from "./quickbooks-invoice-create";
+import { invoiceCreateAttempt, invoiceCreateRecord, invoiceCreateStateRecord, invoiceRetryDispositionRecord, prepareQuickBooksInvoiceCreate, QuickBooksInvoiceRecoveryHold, QuickBooksInvoiceValidationError, reconcileQuickBooksInvoiceCreate, sameInvoice, type InvoiceRetryDisposition } from "./quickbooks-invoice-create";
 import { quickBooksCdcInvoiceChanges, quickBooksPaymentInvoiceIds } from "./quickbooks-cdc";
 import { invoiceHasMigrationCutover, invoiceReviewFingerprint, isReviewedInvoiceAmount, requiresInvoiceReview, reviewedInvoiceApproval, reviewedInvoiceRecord, reviewedInvoicesAvailable, verifyClassicInvoiceTax, verifyExistingInvoice, verifyInvoiceDiscountAccount, verifyInvoiceReviewCompany, verifyNontaxableInvoiceCode, type InvoiceReviewInput } from "./quickbooks-invoice-review";
 import { assertGenericExportCompany, genericExportAttempt, genericExportRecord, GenericExportReviewRequired, prepareGenericExport, reconcileGenericExport } from "./quickbooks-generic-export";
@@ -24,6 +24,17 @@ import { quickBooksSettlementCdcChanges } from "./quickbooks-refund-evidence";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type QueueJob = typeof quickbooksSyncJobsTable.$inferSelect;
+
+function sameQueueClaim(current: QueueJob | undefined, expected: QueueJob): current is QueueJob {
+  return current?.status === "processing" && typeof expected.startedAt === "string" &&
+    current.startedAt === expected.startedAt && current.attempts === expected.attempts;
+}
+
+function queueClaimCondition(job: QueueJob) {
+  const queue = quickbooksSyncJobsTable;
+  return and(eq(queue.id, job.id), eq(queue.status, "processing"),
+    eq(queue.startedAt, job.startedAt!), eq(queue.attempts, job.attempts));
+}
 
 export async function prepareGenericExportApproval(tx: Transaction, job: Pick<QueueJob, "id" | "entityType" | "localId" | "payload">, company: NonNullable<Awaited<ReturnType<typeof getConnection>>>) {
   const findLink = async (entity: string, localId: string) => {
@@ -60,6 +71,8 @@ export async function prepareGenericExportApproval(tx: Transaction, job: Pick<Qu
 }
 
 async function exportGenericJob(job: QueueJob) {
+  if(job.payload[invoiceRetryDispositionRecord]==="hold")
+    throw new GenericExportReviewRequired("This export remains held for review of the original QuickBooks document.");
   const parsed = genericExportAttempt.safeParse(job.payload[genericExportRecord]);
   if (!parsed.success || parsed.data.entityType !== job.entityType || parsed.data.localId !== job.localId)
     throw new GenericExportReviewRequired("This customer or estimate needs a fresh owner approval with a frozen QuickBooks document.", true);
@@ -69,49 +82,67 @@ async function exportGenericJob(job: QueueJob) {
   assertGenericExportCompany(attempt, connection);
   const provider = { query: (statement: string) => qboQuery(statement, attempt.connectionId),
     request: (path: string, init?: RequestInit) => qboRequest(path, init, attempt.connectionId) };
+  async function lockSource(tx:Transaction) {
+    if(job.entityType==="customer"){
+      const [source]=await tx.select({id:jobsTable.id}).from(jobsTable).where(eq(jobsTable.id,job.localId)).for("update");
+      if(!source)throw new GenericExportReviewRequired("The original customer job no longer exists. Review the approved export.");
+      await assertCutoverProviderJobAllowed(tx,job.localId);
+    }else{
+      const [source]=await tx.select({id:proposalsTable.id}).from(proposalsTable).where(eq(proposalsTable.id,job.localId)).for("update");
+      if(!source)throw new GenericExportReviewRequired("The original estimate no longer exists. Review the approved export.");
+    }
+  }
+  async function lockCompany(tx:Transaction) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
+    const [company]=await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id,attempt.connectionId)).for("share");
+    if(!company)throw new GenericExportReviewRequired("The approved QuickBooks connection changed. Review its original company.");
+    assertGenericExportCompany(attempt,company);
+    await lockSource(tx);
+  }
+  async function lockLink(tx:Transaction) {
+    const links=quickbooksEntityMappingsTable;
+    const [link]=await tx.select().from(links).where(and(eq(links.entityType,attempt.entityType),eq(links.localId,attempt.localId))).for("update");
+    return link;
+  }
   await reconcileGenericExport(attempt, provider, async () => {
     await db.transaction(async tx => {
-      if(job.entityType==="customer"){
-        await tx.select({id:jobsTable.id}).from(jobsTable).where(eq(jobsTable.id,job.localId)).for("update");
-        await assertCutoverProviderJobAllowed(tx,job.localId);
-      }
+      await lockCompany(tx);
+      const link=await lockLink(tx);
+      if(attempt.document.Id ? !link||link.quickbooksId!==String(attempt.document.Id)||link.syncToken!==String(attempt.document.SyncToken)||
+        link.realmId!==attempt.realmId||link.environment!==attempt.environment||link.status!=="linked" : Boolean(link))
+        throw new GenericExportReviewRequired("The existing accounting link changed before this approved submission.");
       const [current] = await tx.select().from(quickbooksSyncJobsTable).where(eq(quickbooksSyncJobsTable.id, job.id)).for("update");
       const saved = genericExportAttempt.safeParse(current?.payload[genericExportRecord]);
-      if (!saved.success || current?.status !== "processing" || saved.data.state !== "prepared" || JSON.stringify(saved.data) !== JSON.stringify(attempt))
+      if (!saved.success || !sameQueueClaim(current,job) || saved.data.state !== "prepared" || cutoverHash(saved.data) !== cutoverHash(attempt))
         throw new GenericExportReviewRequired("Another attempt already claimed this approved QuickBooks document. Reconcile it before retrying.");
-      await tx.update(quickbooksSyncJobsTable).set({ payload: { ...current.payload, [genericExportRecord]: { ...attempt, state: "submitting" } }, updatedAt: new Date().toISOString() }).where(eq(quickbooksSyncJobsTable.id, job.id));
+      await tx.update(quickbooksSyncJobsTable).set({ payload: { ...current.payload, [genericExportRecord]: { ...attempt, state: "submitting" } }, updatedAt: new Date().toISOString() }).where(queueClaimCondition(job));
     });
   }, async remote => {
     await db.transaction(async tx => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
-      const [company] = await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id, attempt.connectionId)).for("update");
-      if (!company) throw new GenericExportReviewRequired("The QuickBooks connection changed after submission. Reconcile the original company.");
-      assertGenericExportCompany(attempt, company);
+      await lockCompany(tx);
+      const link=await lockLink(tx);
       const [current] = await tx.select().from(quickbooksSyncJobsTable).where(eq(quickbooksSyncJobsTable.id, job.id)).for("update");
-      const saved = genericExportAttempt.parse(current?.payload[genericExportRecord]);
-      if (saved.requestId !== attempt.requestId || saved.connectionId !== attempt.connectionId)
+      const parsed=genericExportAttempt.safeParse(current?.payload[genericExportRecord]);
+      if(!sameQueueClaim(current,job)||!parsed.success)throw new GenericExportReviewRequired("A newer attempt owns this approved QuickBooks request. Its saved state was preserved.");
+      const saved=parsed.data;
+      if (saved.requestId !== attempt.requestId || saved.connectionId !== attempt.connectionId || cutoverHash(saved.document)!==cutoverHash(attempt.document))
         throw new GenericExportReviewRequired("The approved export changed during submission. Reconcile it before proceeding.");
-      const [link] = await tx.select().from(quickbooksEntityMappingsTable).where(and(eq(quickbooksEntityMappingsTable.entityType, attempt.entityType), eq(quickbooksEntityMappingsTable.localId, attempt.localId))).for("update");
-      if (link && (link.quickbooksId !== String(remote.Id) || link.realmId !== attempt.realmId || link.environment !== attempt.environment))
+      const token=String(remote.SyncToken??"0");
+      if((attempt.document.Id!==undefined&&(!link||String(attempt.document.Id)!==String(remote.Id)))||(attempt.remoteId&&attempt.remoteId!==String(remote.Id))||!/^\d{1,30}$/.test(token)||
+        link&&(link.quickbooksId!==String(remote.Id)||link.realmId!==attempt.realmId||link.environment!==attempt.environment||link.status!=="linked"||
+          !/^\d{1,30}$/.test(link.syncToken)||BigInt(token)<BigInt(link.syncToken)))
         throw new GenericExportReviewRequired("The local mapping changed after submission. Reconcile the original QuickBooks document.");
       const now = new Date().toISOString();
-      const fields = { quickbooksId: String(remote.Id), syncToken: String(remote.SyncToken ?? "0"), fingerprint: fingerprint(remote), realmId: attempt.realmId, environment: attempt.environment, status: "linked", lastSyncedAt: now, updatedAt: now };
+      const fields = { quickbooksId: String(remote.Id), syncToken: token, fingerprint: fingerprint(remote), realmId: attempt.realmId, environment: attempt.environment, status: "linked", lastSyncedAt: now, updatedAt: now };
       if (link) await tx.update(quickbooksEntityMappingsTable).set(fields).where(eq(quickbooksEntityMappingsTable.id, link.id));
       else await tx.insert(quickbooksEntityMappingsTable).values({ id: randomUUID(), entityType: attempt.entityType, localId: attempt.localId, createdAt: now, ...fields });
-      await tx.update(quickbooksSyncJobsTable).set({ payload: { ...current.payload, [genericExportRecord]: { ...saved, state: "confirmed", remoteId: String(remote.Id) } }, updatedAt: now }).where(eq(quickbooksSyncJobsTable.id, job.id));
+      await tx.update(quickbooksSyncJobsTable).set({ payload: { ...current.payload, [genericExportRecord]: { ...saved, state: "confirmed", remoteId: String(remote.Id) } }, updatedAt: now }).where(queueClaimCondition(job));
     });
   });
 }
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 async function mapping(entityType: string, localId: string) { const [row] = await db.select().from(quickbooksEntityMappingsTable).where(and(eq(quickbooksEntityMappingsTable.entityType, entityType), eq(quickbooksEntityMappingsTable.localId, localId))).limit(1); return row; }
-
-async function saveMapping(entityType: string, localId: string, entity: any, company?: Pick<typeof quickbooksConnectionsTable.$inferSelect, "realmId" | "environment">) {
-  const now = new Date().toISOString(); const existing = await mapping(entityType, localId);
-  const values = { quickbooksId: String(entity.Id), syncToken: String(entity.SyncToken ?? "0"), fingerprint: fingerprint(entity), status: "linked", lastSyncedAt: now, lastError: null, updatedAt: now, ...(company ? { realmId: company.realmId, environment: company.environment } : {}) };
-  if (existing) await db.update(quickbooksEntityMappingsTable).set(values).where(eq(quickbooksEntityMappingsTable.id, existing.id));
-  else await db.insert(quickbooksEntityMappingsTable).values({ id: randomUUID(), entityType, localId, ...values, createdAt: now });
-}
 
 async function holdInvoiceCreateAttempt(
   job: typeof quickbooksSyncJobsTable.$inferSelect,
@@ -120,42 +151,171 @@ async function holdInvoiceCreateAttempt(
 ) {
   return db.transaction(async (tx) => {
     await tx.select({id:jobsTable.id}).from(jobsTable).where(eq(jobsTable.id,source.jobId)).for("update");
-    const [current] = await tx.select({ updatedAt: invoicesTable.updatedAt }).from(invoicesTable)
+    const [current] = await tx.select().from(invoicesTable)
       .where(eq(invoicesTable.id, source.id)).for("update");
-    if (current?.updatedAt !== source.updatedAt) throw new Error("The invoice changed before export. Review it and retry.");
+    if (!current || cutoverHash(current) !== cutoverHash(source)) throw new Error("The invoice changed before export. Review it and retry.");
 
     const queue = quickbooksSyncJobsTable;
-    const [prior] = await tx.select({ payload: queue.payload }).from(queue).where(and(
+    const [claimed] = await tx.select().from(queue).where(eq(queue.id, job.id)).for("update");
+    if (!sameQueueClaim(claimed, job))
+      throw new QuickBooksInvoiceRecoveryHold("The invoice export is no longer being processed by this request. Review the queue and retry.");
+    const [prior] = await tx.select({ id: queue.id, payload: queue.payload }).from(queue).where(and(
       eq(queue.entityType, "invoice"), eq(queue.localId, source.id), sql`${queue.payload} ? ${invoiceCreateRecord}`,
     )).limit(1);
     if (prior) {
-      const attempt = invoiceCreateAttempt.parse(prior.payload[invoiceCreateRecord]);
-      if (attempt.requestId !== desired.requestId) throw new Error("The first invoice export belongs to a different QuickBooks company. Reconcile before exporting.");
-      return attempt;
+      const saved = invoiceCreateAttempt.safeParse(prior.payload[invoiceCreateRecord]);
+      if (!saved.success) throw new QuickBooksInvoiceRecoveryHold("The saved invoice export is incomplete. Reconcile it in QuickBooks before retrying; no invoice was sent.");
+      const attempt = saved.data;
+      if (attempt.requestId !== desired.requestId) throw new QuickBooksInvoiceRecoveryHold("The first invoice export belongs to a different QuickBooks company. Reconcile before exporting.");
+      // Only a known never-submitted attempt on this exact queue row may write.
+      // Legacy attempts have no durable send boundary and must reconcile only.
+      return { attempt, mayCreate: prior.id === job.id && prior.payload[invoiceCreateStateRecord] === "prepared" };
     }
 
-    const [held] = await tx.update(queue).set({ payload: { ...job.payload, [invoiceCreateRecord]: desired } })
-      .where(and(eq(queue.id, job.id), eq(queue.status, "processing"))).returning({ id: queue.id });
-    if (!held) throw new Error("The invoice export is no longer being processed. Review the queue and retry.");
-    return desired;
+    const [held] = await tx.update(queue).set({ payload: { ...claimed.payload, [invoiceCreateRecord]: desired, [invoiceCreateStateRecord]: "prepared" } })
+      .where(queueClaimCondition(job)).returning({ id: queue.id });
+    if (!held) throw new QuickBooksInvoiceRecoveryHold("The invoice export is no longer being processed. Review the queue and retry.");
+    return { attempt: desired, mayCreate: true };
   });
-}
-
-async function saveCreatedInvoiceMapping(localId: string, entity: any, company: Pick<typeof quickbooksConnectionsTable.$inferSelect, "realmId" | "environment">) {
-  const now = new Date().toISOString();
-  const [created] = await db.insert(quickbooksEntityMappingsTable).values({
-    id: randomUUID(), entityType: "invoice", localId, quickbooksId: String(entity.Id),
-    realmId: company.realmId, environment: company.environment, status: "linked", syncToken: String(entity.SyncToken ?? "0"),
-    fingerprint: fingerprint(entity), lastSyncedAt: now, createdAt: now, updatedAt: now,
-  }).onConflictDoNothing().returning({ id: quickbooksEntityMappingsTable.id });
-  if (created) return;
-  const current = await mapping("invoice", localId);
-  if (!current || current.quickbooksId !== String(entity.Id)) throw new Error("The invoice mapping changed during export. Review it in QuickBooks.");
-  assertQuickBooksCompanyLink("invoice", current, company);
 }
 
 type InvoiceSource = typeof invoicesTable.$inferSelect;
 type ConnectedCompany = NonNullable<Awaited<ReturnType<typeof getConnection>>>;
+type InvoiceMapping = typeof quickbooksEntityMappingsTable.$inferSelect;
+type CreateAttempt = ReturnType<typeof prepareQuickBooksInvoiceCreate>;
+
+// Every response-side write uses the same lock order as invoice approval and
+// the pre-dispatch boundary. A late response cannot mutate a newer claim.
+async function lockOwnedInvoiceResponse(
+  tx:Transaction, job:QueueJob, source:InvoiceSource, company:ConnectedCompany,
+  quickbooksId:string, expectedLink?:InvoiceMapping,
+) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
+  const [currentCompany]=await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id,company.id)).for("share");
+  if(!currentCompany||currentCompany.status!=="connected"||currentCompany.realmId!==company.realmId||currentCompany.environment!==company.environment)
+    throw new QuickBooksInvoiceRecoveryHold("The approved QuickBooks company changed after the request. Review the original record; no local link was changed.");
+  const [currentJob]=await tx.select({id:jobsTable.id}).from(jobsTable).where(eq(jobsTable.id,source.jobId)).for("update");
+  const [currentSource]=await tx.select().from(invoicesTable).where(eq(invoicesTable.id,source.id)).for("update");
+  if(!currentJob||!currentSource||cutoverHash(currentSource)!==cutoverHash(source))
+    throw new QuickBooksInvoiceRecoveryHold("The local invoice changed after the request. Review its saved terms; no local link was changed.");
+  const key=JSON.stringify(["invoice",company.environment,company.realmId,quickbooksId]);
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+  const links=quickbooksEntityMappingsTable;
+  const mapped=await tx.select().from(links).where(and(eq(links.entityType,"invoice"),or(eq(links.localId,source.id),
+    and(eq(links.realmId,company.realmId),eq(links.environment,company.environment),eq(links.quickbooksId,quickbooksId))))).for("update");
+  if(mapped.some(link=>link.localId!==source.id||link.quickbooksId!==quickbooksId||link.realmId!==company.realmId||
+    link.environment!==company.environment||link.status!=="linked"))
+    throw new QuickBooksInvoiceRecoveryHold("The invoice mapping changed after the request. Review its original link.");
+  const link=mapped[0];
+  const queue=quickbooksSyncJobsTable;
+  const [claimed]=await tx.select().from(queue).where(eq(queue.id,job.id)).for("update");
+  if(!sameQueueClaim(claimed,job)||cutoverHash({review:claimed.payload[reviewedInvoiceRecord]})!==cutoverHash({review:job.payload[reviewedInvoiceRecord]}))
+    throw new QuickBooksInvoiceRecoveryHold("Another invoice attempt now owns the request. Its saved accounting state was preserved.");
+  if(expectedLink&&(!link||cutoverHash(link)!==cutoverHash(expectedLink)))
+    throw new QuickBooksInvoiceRecoveryHold("The existing invoice link changed after the request. Its current version was preserved.");
+  return {link,claimed};
+}
+
+async function saveOwnedInvoiceMapping(
+  job:QueueJob, source:InvoiceSource, entity:any, company:ConnectedCompany,
+  expectedLink?:InvoiceMapping, attempt?:CreateAttempt,
+) {
+  const quickbooksId=entity?.Id,syncToken=entity?.SyncToken;
+  if(!quickBooksTransactionId.safeParse(quickbooksId).success||typeof syncToken!=="string"||!/^\d{1,30}$/.test(syncToken)||
+    expectedLink&&(quickbooksId!==expectedLink.quickbooksId||!/^\d{1,30}$/.test(expectedLink.syncToken)||BigInt(syncToken)<=BigInt(expectedLink.syncToken)))
+    throw new QuickBooksInvoiceRecoveryHold("QuickBooks did not confirm the exact invoice ID and current version. Review its original record.");
+  await db.transaction(async tx=>{
+    const {link,claimed}=await lockOwnedInvoiceResponse(tx,job,source,company,quickbooksId,expectedLink);
+    if(expectedLink&&claimed.payload[invoiceCreateStateRecord]!=="unconfirmed")
+      throw new QuickBooksInvoiceRecoveryHold("The saved invoice send boundary changed. No local link was changed.");
+    if(attempt) {
+      const queue=quickbooksSyncJobsTable;
+      const saved=invoiceCreateAttempt.safeParse(claimed.payload[invoiceCreateRecord]);
+      if(saved.success&&cutoverHash(saved.data)!==cutoverHash(attempt))throw new QuickBooksInvoiceRecoveryHold("The retained invoice attempt changed before linking.");
+      if(!saved.success) {
+        const [retained]=await tx.select({id:queue.id}).from(queue).where(and(eq(queue.entityType,"invoice"),eq(queue.localId,source.id),
+          sql`${queue.payload} -> ${invoiceCreateRecord} = ${JSON.stringify(attempt)}::jsonb`)).limit(1);
+        if(!retained)throw new QuickBooksInvoiceRecoveryHold("The original invoice attempt is no longer retained. Review the provider record.");
+      }
+      // A separate query-first claim may already have linked the same exact
+      // invoice. Never replace its later confirmed token or warning.
+      if(link)return;
+    }
+    const now=new Date().toISOString(),links=quickbooksEntityMappingsTable;
+    const values={quickbooksId,syncToken,realmId:company.realmId,environment:company.environment,
+      status:"linked",fingerprint:fingerprint(entity),lastSyncedAt:now,lastError:null,updatedAt:now};
+    if(link)await tx.update(links).set(values).where(eq(links.id,link.id));
+    else await tx.insert(links).values({id:randomUUID(),entityType:"invoice",localId:source.id,createdAt:now,...values});
+  });
+}
+type ConflictReconciliation = {
+  connectionId:string; realmId:string; environment:string; mappingId:string; quickbooksId:string;
+  mappingSyncToken:string; conflicts:{id:string;version:string}[];
+};
+
+function conflictScope(company: ConnectedCompany, link: InvoiceMapping) {
+  return { connectionId:company.id, realmId:company.realmId, environment:company.environment, mappingId:link.id };
+}
+
+function sameConflictScope(snapshot: Record<string, unknown>, scope: ReturnType<typeof conflictScope>) {
+  return snapshot._worksConflictScope === undefined || cutoverHash(snapshot._worksConflictScope) === cutoverHash(scope);
+}
+
+async function activeInvoiceConflicts(writer: Pick<typeof db,"select">, sourceId:string, company:ConnectedCompany, link:InvoiceMapping) {
+  const table = quickbooksConflictsTable;
+  const rows = await writer.select().from(table).where(and(eq(table.entityType,"invoice"),eq(table.localId,sourceId),
+    eq(table.quickbooksId,link.quickbooksId),inArray(table.status,["open","resolved"])));
+  return rows.filter(row => sameConflictScope(row.quickbooksSnapshot,conflictScope(company,link)));
+}
+
+async function recordInvoiceConflict(
+  tx: Transaction,
+  source: InvoiceSource,
+  company: ConnectedCompany,
+  link: InvoiceMapping,
+  remote: Record<string, unknown>,
+  now: string,
+  reason: "stale_update" | "concurrent_import",
+) {
+  const scope = conflictScope(company,link);
+  if (remote.Id !== link.quickbooksId || !/^\d{1,30}$/.test(String(remote.SyncToken ?? "")) || Object.hasOwn(remote, "_worksConflictScope"))
+    throw new QuickBooksInvoiceRecoveryHold("The exact QuickBooks conflict snapshot could not be verified. Review the invoice before another export.");
+  const conflicts = quickbooksConflictsTable;
+  const prior = await tx.select().from(conflicts).where(and(
+    eq(conflicts.entityType,"invoice"),eq(conflicts.localId,source.id),eq(conflicts.quickbooksId,link.quickbooksId),
+    inArray(conflicts.status,["open","resolved"]),
+  )).for("update");
+  const comparable = prior.filter(row => sameConflictScope(row.quickbooksSnapshot,scope));
+  if (comparable.some(row => {
+    const { _worksConflictScope: _scope, ...savedRemote } = row.quickbooksSnapshot;
+    return cutoverHash(row.localSnapshot) === cutoverHash(source) && cutoverHash(savedRemote) === cutoverHash(remote);
+  })) return;
+  for (const old of comparable.filter(row => row.status === "open")) {
+    await tx.update(conflicts).set({status:"superseded"}).where(and(eq(conflicts.id,old.id),eq(conflicts.status,"open")));
+  }
+  const conflictId = randomUUID();
+  await tx.insert(conflicts).values({ id: conflictId, entityType: "invoice", localId: source.id,
+    quickbooksId: link.quickbooksId, localSnapshot: source, quickbooksSnapshot: {...remote,_worksConflictScope:scope}, createdAt: now });
+  await audit(reason === "stale_update" ? "quickbooks.invoice_update_conflict" : "quickbooks.invoice_import_conflict",
+    { entityType:"invoice",entityId:source.id,details:{conflictId,...scope,reason} },tx);
+}
+
+async function recordStaleInvoiceUpdate(
+  job:QueueJob, source: InvoiceSource, company: ConnectedCompany, link: InvoiceMapping,
+) {
+  if (!quickBooksTransactionId.safeParse(link.quickbooksId).success)
+    throw new QuickBooksInvoiceRecoveryHold("The exact linked QuickBooks invoice could not be verified. Review the original record.");
+  const remote = (await qboRequest(`/invoice/${link.quickbooksId}`, {}, company.id)).Invoice;
+  if (!remote || remote.Id !== link.quickbooksId || !/^\d{1,30}$/.test(String(remote.SyncToken ?? "")) ||
+    String(remote.SyncToken) === link.syncToken)
+    throw new QuickBooksInvoiceRecoveryHold("QuickBooks reported a stale invoice but its current version could not be verified. Review the original record; no update was repeated.");
+  await db.transaction(async tx => {
+    const {link:currentLink,claimed}=await lockOwnedInvoiceResponse(tx,job,source,company,link.quickbooksId,link);
+    if(!currentLink||claimed.payload[invoiceCreateStateRecord]!=="unconfirmed")
+      throw new QuickBooksInvoiceRecoveryHold("The invoice request changed while checking its conflict. The current record was preserved.");
+    await recordInvoiceConflict(tx,source,company,currentLink,remote,new Date().toISOString(),"stale_update");
+  });
+}
 
 async function compileInvoice(
   source: InvoiceSource,
@@ -202,9 +362,21 @@ export async function prepareReviewedInvoice(
   source: InvoiceSource,
   connection: ConnectedCompany,
   choice: InvoiceReviewInput,
+  queueCreatedAt?: string,
 ) {
   const cutoverEvidence=await db.transaction(tx=>assertCutoverInvoiceSubmission(tx,source,false));
-  if (!reviewedInvoicesAvailable(connection) || !requiresInvoiceReview(source, Boolean(cutoverEvidence)))
+  const existing = await mapping("invoice",source.id);
+  if (existing) assertQuickBooksCompanyLink("invoice",existing,connection);
+  const conflicts = existing ? await activeInvoiceConflicts(db,source.id,connection,existing) : [];
+  let conflictReconciliation: ConflictReconciliation | undefined;
+  if (existing && conflicts.length) {
+    if (!queueCreatedAt || conflicts.some(row => row.status !== "resolved" || !row.resolvedAt || row.resolvedAt >= queueCreatedAt) ||
+      choice.existingInvoiceId !== existing.quickbooksId)
+      throw new QuickBooksInvoiceRecoveryHold("Review the invoice conflict first, then approve a fresh exact-existing invoice reconciliation.");
+    conflictReconciliation = {...conflictScope(connection, existing),quickbooksId:existing.quickbooksId,mappingSyncToken:existing.syncToken,
+      conflicts:conflicts.map(row=>({id:row.id,version:cutoverHash(row)})).sort((a,b)=>a.id.localeCompare(b.id))};
+  }
+  if (!reviewedInvoicesAvailable(connection) || !requiresInvoiceReview(source, Boolean(cutoverEvidence)) && !conflictReconciliation)
     throw new Error("Reviewed invoice accounting is unavailable for this invoice and QuickBooks company.");
   if (["Credited", "Refunded", "Voided"].includes(source.status) || source.refundedAmount !== 0 || (source.creditedAmount ?? 0) !== 0 ||
     !source.issueDate || !source.dueDate)
@@ -218,9 +390,7 @@ export async function prepareReviewedInvoice(
     throw new Error("Select a sales discount account only when creating a new discounted invoice.");
   if (!choice.existingInvoiceId && (source.depositAmount || source.paidAmount))
     throw new Error("A paid invoice or deposit needs an existing matching QuickBooks invoice. No cash entry is created.");
-  const existing = await mapping("invoice", source.id);
   if (existing) {
-    assertQuickBooksCompanyLink("invoice", existing, connection);
     if (choice.existingInvoiceId !== existing.quickbooksId)
       throw new Error("Review the existing QuickBooks invoice ID attached to this invoice.");
   }
@@ -263,11 +433,14 @@ export async function prepareReviewedInvoice(
       ...(source.discountAmount > 0 ? { ApplyTaxAfterDiscount: true as const } : {}) } : {}),
   });
   const reconciliation = choice.existingInvoiceId ? await verifyExistingInvoice(source, choice.existingInvoiceId, attempt.document, request) : undefined;
+  if (conflictReconciliation && (!reconciliation || !/^\d{1,30}$/.test(reconciliation.syncToken)))
+    throw new QuickBooksInvoiceRecoveryHold("The current QuickBooks invoice version could not be verified for reconciliation.");
   const evidence = {
     customer: company.customer,
     discountAccount,
     tax,
     reconciliation,
+    ...(conflictReconciliation ? {conflictReconciliation} : {}),
     ...(cutoverEvidence ? { migrationCutover: cutoverEvidence } : {}),
     ...(nontaxableTaxCode ? { nontaxableTaxCode, taxPreferences: company.preferences.TaxPrefs } : {}),
   };
@@ -276,27 +449,40 @@ export async function prepareReviewedInvoice(
     total: source.total, discount: source.discountAmount, tax: source.taxAmount, deposit: source.depositAmount, balance: source.balanceAmount };
 }
 
-async function reconcileReviewedInvoice(source: InvoiceSource, company: ConnectedCompany, invoice: { invoiceId: string; syncToken: string }) {
+async function reconcileReviewedInvoice(job:QueueJob,source: InvoiceSource, company: ConnectedCompany, invoice: { invoiceId: string; syncToken: string },
+  expectedLink?:InvoiceMapping,conflict?: ConflictReconciliation) {
+  if(!quickBooksTransactionId.safeParse(invoice.invoiceId).success||!/^\d{1,30}$/.test(invoice.syncToken))
+    throw new QuickBooksInvoiceRecoveryHold("The exact existing QuickBooks invoice version could not be verified.");
   await db.transaction(async (tx) => {
-    await tx.select({id:jobsTable.id}).from(jobsTable).where(eq(jobsTable.id,source.jobId)).for("update");
-    const [current] = await tx.select({ updatedAt: invoicesTable.updatedAt }).from(invoicesTable).where(eq(invoicesTable.id, source.id)).for("update");
-    if (current?.updatedAt !== source.updatedAt) throw new Error("The local invoice changed before linking. Review it again.");
-    const key = JSON.stringify(["invoice", company.environment, company.realmId, invoice.invoiceId]);
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+    const {link:currentLink}=await lockOwnedInvoiceResponse(tx,job,source,company,invoice.invoiceId,expectedLink);
+    if(!expectedLink&&currentLink||currentLink&&(!/^\d{1,30}$/.test(currentLink.syncToken)||BigInt(invoice.syncToken)<BigInt(currentLink.syncToken)))
+      throw new QuickBooksInvoiceRecoveryHold("The existing invoice link changed before reconciliation. Its newer version was retained.");
     const links = quickbooksEntityMappingsTable;
-    const matches = await tx.select().from(links).where(and(eq(links.entityType, "invoice"), or(
-      eq(links.localId, source.id),
-      and(eq(links.environment, company.environment), eq(links.realmId, company.realmId), eq(links.quickbooksId, invoice.invoiceId)),
-    )));
-    if (matches.some((link) => link.localId !== source.id || link.quickbooksId !== invoice.invoiceId))
-      throw new Error("The QuickBooks invoice has a conflicting local link. Reconcile the conflicting mapping first.");
-    const currentLink = matches[0];
-    if (currentLink) assertQuickBooksCompanyLink("invoice", currentLink, company);
+    if (conflict) {
+      if (!currentLink || conflict.mappingId!==currentLink.id || conflict.quickbooksId!==invoice.invoiceId ||
+        conflict.mappingSyncToken!==currentLink.syncToken || conflict.connectionId!==company.id || conflict.realmId!==company.realmId ||
+        conflict.environment!==company.environment)
+        throw new QuickBooksInvoiceRecoveryHold("The invoice link changed during conflict reconciliation. Review its current record again.");
+      const table = quickbooksConflictsTable;
+      const rows = (await tx.select().from(table).where(and(eq(table.entityType,"invoice"),eq(table.localId,source.id),
+        eq(table.quickbooksId,currentLink.quickbooksId),inArray(table.status,["open","resolved"]))).for("update"))
+        .filter(row=>sameConflictScope(row.quickbooksSnapshot,conflictScope(company,currentLink)));
+      if (rows.some(row=>row.status!=="resolved") ||
+        cutoverHash(rows.map(row=>({id:row.id,version:cutoverHash(row)})).sort((a,b)=>a.id.localeCompare(b.id)))!==cutoverHash(conflict.conflicts))
+        throw new QuickBooksInvoiceRecoveryHold("The invoice conflict changed during reconciliation. Review the current snapshots again.");
+    }
     const now = new Date().toISOString();
     const values = { quickbooksId: invoice.invoiceId, syncToken: invoice.syncToken, realmId: company.realmId,
       environment: company.environment, status: "linked", lastSyncedAt: now, updatedAt: now };
     if (currentLink) await tx.update(links).set(values).where(eq(links.id, currentLink.id));
     else await tx.insert(links).values({ id: randomUUID(), localId: source.id, entityType: "invoice", createdAt: now, ...values });
+    if (conflict) {
+      const table = quickbooksConflictsTable;
+      await tx.update(table).set({status:"reconciled"}).where(and(inArray(table.id,conflict.conflicts.map(row=>row.id)),eq(table.status,"resolved")));
+      await audit("quickbooks.invoice_conflict_reconciled",{entityType:"invoice",entityId:source.id,
+        details:{connectionId:company.id,realmId:company.realmId,environment:company.environment,mappingId:conflict.mappingId,
+          conflictIds:conflict.conflicts.map(row=>row.id),quickbooksId:invoice.invoiceId,syncToken:invoice.syncToken}},tx);
+    }
   });
 }
 
@@ -324,18 +510,66 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
     if (connection?.status !== "connected") throw new Error("QuickBooks is not connected");
     let approvedCutover:unknown=job.payload.migrationCutoverApproval;
     const invoiceRequest=async(path:string,init?:RequestInit)=>{
-      if(init?.method?.toUpperCase()==="POST")await db.transaction(async tx=>{
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
-        const [currentCompany]=await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id,connection.id)).for("share");
-        if(currentCompany?.status!=="connected"||currentCompany.realmId!==connection.realmId||currentCompany.environment!==connection.environment)throw new Error("The approved QuickBooks company changed before invoice submission.");
-        const proof=await assertCutoverInvoiceSubmission(tx,source,false);
-        if (proof && !accountingReview.success) throw new Error("Review this imported-job invoice before any accounting write.");
-        if(proof&&(approvedCutover===undefined||cutoverHash({...proof,company:{connectionId:connection.id,realmId:connection.realmId,environment:connection.environment}})!==cutoverHash(approvedCutover)))throw new Error("The imported-job billing scope or connected company changed after invoice approval. Review the current invoice before any accounting write.");
-        await assertCutoverInvoiceSubmission(tx,source,true);
-      });
+      if(init?.method?.toUpperCase()==="POST") {
+        const document = JSON.parse(String(init.body));
+        await db.transaction(async tx=>{
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
+          const [currentCompany]=await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id,connection.id)).for("share");
+          if(currentCompany?.status!=="connected"||currentCompany.realmId!==connection.realmId||currentCompany.environment!==connection.environment)throw new Error("The approved QuickBooks company changed before invoice submission.");
+          const proof=await assertCutoverInvoiceSubmission(tx,source,false);
+          if (proof && !accountingReview.success) throw new Error("Review this imported-job invoice before any accounting write.");
+          if(proof&&(approvedCutover===undefined||cutoverHash({...proof,company:{connectionId:connection.id,realmId:connection.realmId,environment:connection.environment}})!==cutoverHash(approvedCutover)))throw new Error("The imported-job billing scope or connected company changed after invoice approval. Review the current invoice before any accounting write.");
+          const [currentSource] = await tx.select().from(invoicesTable).where(eq(invoicesTable.id, source.id)).for("update");
+          if (!currentSource || cutoverHash(currentSource) !== cutoverHash(source))
+            throw new Error("The invoice changed before submission. Review its saved details and retry.");
+          const links = quickbooksEntityMappingsTable;
+          const [currentLink] = await tx.select().from(links).where(and(eq(links.entityType,"invoice"),eq(links.localId,source.id))).for("update");
+          if (existing ? !currentLink || currentLink.id !== existing.id || currentLink.quickbooksId !== existing.quickbooksId ||
+            currentLink.syncToken !== existing.syncToken || currentLink.status !== "linked" || currentLink.realmId !== connection.realmId ||
+            currentLink.environment !== connection.environment : Boolean(currentLink))
+            throw new QuickBooksInvoiceRecoveryHold("The QuickBooks invoice link changed before submission. Review the existing invoice before another export; no write was repeated.");
+          if (existing && currentLink) {
+            if ((await activeInvoiceConflicts(tx,source.id,connection,currentLink)).length)
+              throw new QuickBooksInvoiceRecoveryHold("The saved QuickBooks invoice conflict still requires reconciliation before another update.");
+          }
+          const queue = quickbooksSyncJobsTable;
+          const [current] = await tx.select().from(queue).where(eq(queue.id, job.id)).for("update");
+          if (!sameQueueClaim(current, job) || current.payload[invoiceCreateStateRecord] === "unconfirmed")
+            throw new QuickBooksInvoiceRecoveryHold("The earlier invoice submission is unconfirmed. Reconcile the original QuickBooks invoice; no write was repeated.");
+          if (!existing) {
+            const held = invoiceCreateAttempt.safeParse(current.payload[invoiceCreateRecord]);
+            if (!held.success || current.payload[invoiceCreateStateRecord] !== "prepared" ||
+              path !== `/invoice?requestid=${held.data.requestId}` || JSON.stringify(held.data.document) !== JSON.stringify(document))
+              throw new QuickBooksInvoiceRecoveryHold("The saved invoice approval changed before submission. Reconcile its original details; no invoice was sent.");
+          }
+          await assertCutoverInvoiceSubmission(tx,source,true);
+          // Persist before the network call. A crash, timeout or lost reply must
+          // never turn a possibly accepted write into an automatic second POST.
+          await tx.update(queue).set({ payload: { ...current.payload, [invoiceCreateStateRecord]: "unconfirmed" } })
+            .where(queueClaimCondition(job));
+        });
+      }
       return qboRequest(path,init,connection.id);
     };
     const existing = await mapping("invoice", source.id);
+    const createState = job.payload[invoiceCreateStateRecord];
+    if (createState !== undefined && createState !== "prepared" && createState !== "unconfirmed")
+      throw new QuickBooksInvoiceRecoveryHold("The saved invoice recovery state is invalid. Reconcile it in QuickBooks; no invoice was sent.");
+    const savedCreate = invoiceCreateAttempt.safeParse(job.payload[invoiceCreateRecord]);
+    if (job.payload[invoiceRetryDispositionRecord] === "hold")
+      throw new QuickBooksInvoiceRecoveryHold("This invoice remains held for accounting review. Review the original record before another export.");
+    if (Object.hasOwn(job.payload,invoiceCreateRecord) && !savedCreate.success)
+      throw new QuickBooksInvoiceRecoveryHold("The saved invoice export is incomplete. Reconcile it in QuickBooks before retrying; no invoice was sent.");
+    if (job.attempts > 1 && createState === undefined && !savedCreate.success && job.payload[invoiceRetryDispositionRecord] !== "corrected_validation")
+      throw new QuickBooksInvoiceRecoveryHold("The earlier invoice attempt has no verified send boundary. Review the original QuickBooks invoice; no write was repeated.");
+    if (savedCreate.success && prepareQuickBooksInvoiceCreate(connection,source.id,{...savedCreate.data.document,PrivateNote:undefined}).requestId !== savedCreate.data.requestId)
+      throw new QuickBooksInvoiceRecoveryHold("The first invoice export belongs to a different QuickBooks company. Reconcile before exporting.");
+    // Queue API upserts can create too. The durable attempt, not an action
+    // label, establishes whether an interrupted request was a first create.
+    if (createState === "unconfirmed" && !savedCreate.success && (existing || job.action === "update"))
+      throw new QuickBooksInvoiceRecoveryHold("The earlier invoice update is unconfirmed. Review the existing invoice in QuickBooks before approving another update; no write was repeated.");
+    if (createState !== undefined && !savedCreate.success)
+      throw new QuickBooksInvoiceRecoveryHold("The interrupted invoice has no valid saved create attempt. Reconcile the original record in QuickBooks before making another export; no write was repeated.");
     if (existing && accountingReview.success && !accountingReview.data.request.existingInvoiceId) {
       if (!reviewedInvoicesAvailable(connection)) throw new Error("Reviewed invoice accounting is disabled for this QuickBooks company.");
       assertQuickBooksCompanyLink("invoice", existing, connection);
@@ -348,43 +582,78 @@ async function exportJob(job: typeof quickbooksSyncJobsTable.$inferSelect) {
         throw new Error("The saved QuickBooks invoice differs from the approved export. Reconcile it before retrying.");
       return;
     }
-    const reviewed = accountingReview.success ? await prepareReviewedInvoice(source, connection, accountingReview.data.request) : undefined;
+    if (existing && !accountingReview.success && (await activeInvoiceConflicts(db,source.id,connection,existing)).length)
+      throw new QuickBooksInvoiceRecoveryHold("The saved QuickBooks conflict needs a fresh approved exact-existing reconciliation before another update.");
+    const reviewed = accountingReview.success ? await prepareReviewedInvoice(source, connection, accountingReview.data.request, job.createdAt) : undefined;
     if (accountingReview.success && reviewed?.fingerprint !== accountingReview.data.fingerprint)
       throw new Error("The invoice or QuickBooks accounting details changed after approval. Review them again.");
     if(reviewed?.evidence&&"migrationCutover"in reviewed.evidence)approvedCutover={...reviewed.evidence.migrationCutover,company:{connectionId:connection.id,realmId:connection.realmId,environment:connection.environment}};
     if (reviewed?.evidence.reconciliation) {
-      await reconcileReviewedInvoice(source, connection, reviewed.evidence.reconciliation);
+      await reconcileReviewedInvoice(job,source, connection, reviewed.evidence.reconciliation,existing,
+        "conflictReconciliation" in reviewed.evidence ? reviewed.evidence.conflictReconciliation : undefined);
       return;
     }
     if (existing) {
       assertQuickBooksCompanyLink("invoice", existing, connection);
+      if (savedCreate.success) {
+        const recovered = await reconcileQuickBooksInvoiceCreate(savedCreate.data, {
+          query: statement => qboQuery(statement,connection.id),
+          request: (path,init) => qboRequest(path,init,connection.id),
+        }, false);
+        if (!recovered || typeof recovered !== "object" || !("Id" in recovered) || recovered.Id !== existing.quickbooksId)
+          throw new QuickBooksInvoiceRecoveryHold("The linked QuickBooks invoice differs from the saved original export. Review the existing record.");
+        return;
+      }
       if (job.action === "create") return;
     }
     if (existing) {
       const payload = { ...await compileInvoice(source, connection, false), Id: existing.quickbooksId, SyncToken: existing.syncToken, sparse: false };
-      const result = await invoiceRequest("/invoice", { method: "POST", body: JSON.stringify(payload) });
-      await saveMapping("invoice", source.id, result.Invoice, connection);
+      let result;
+      try {
+        result = await invoiceRequest("/invoice", { method: "POST", body: JSON.stringify(payload) });
+      } catch (error) {
+        if (error instanceof QuickBooksRequestError && error.faultCode === "5010") {
+          try { await recordStaleInvoiceUpdate(job,source,connection,existing); }
+          catch (cause) {
+            if (cause instanceof QuickBooksInvoiceRecoveryHold) throw cause;
+            throw new QuickBooksInvoiceRecoveryHold("QuickBooks reported a stale invoice. Its latest snapshot could not be read. Review the original record; no update was repeated.");
+          }
+          throw new QuickBooksInvoiceRecoveryHold("The QuickBooks invoice changed before this update. Review the saved invoice conflict; no update was repeated.");
+        }
+        if (error instanceof QuickBooksRequestError && error.status === 400 && error.faultType === "ValidationFault" &&
+          error.faultCode !== "600" && error.faultCode !== "6140") {
+          await db.update(quickbooksSyncJobsTable).set({payload:sql`${quickbooksSyncJobsTable.payload} - ${invoiceCreateStateRecord}`})
+            .where(queueClaimCondition(job));
+          throw new QuickBooksInvoiceValidationError(error.message);
+        }
+        throw error;
+      }
+      const expected = prepareQuickBooksInvoiceCreate(connection,source.id,payload).document;
+      if(!sameInvoice(expected,result.Invoice,{id:existing.quickbooksId,taxAmount:source.taxAmount,depositAmount:source.depositAmount,balanceAmount:source.balanceAmount}))
+        throw new QuickBooksInvoiceRecoveryHold("QuickBooks returned an invoice that differs from the approved update. Review its original record.");
+      await saveOwnedInvoiceMapping(job,source,result.Invoice,connection,existing);
     } else {
       const desired = reviewed?.attempt ?? prepareQuickBooksInvoiceCreate(connection, source.id, await compileInvoice(source, connection, connection.environment === "sandbox"));
-      const attempt = await holdInvoiceCreateAttempt(job, source, desired);
+      const held = await holdInvoiceCreateAttempt(job, source, desired);
+      const attempt = held.attempt;
       const matchesApproval = JSON.stringify(attempt.document) === JSON.stringify(desired.document);
       let posted: unknown;
       try {
         posted = await reconcileQuickBooksInvoiceCreate(attempt, {
           query: (statement) => qboQuery(statement, connection.id),
           request: invoiceRequest,
-        }, matchesApproval, reviewed?.evidence.nontaxableTaxCode ? Math.round(source.balanceAmount * 100) : undefined);
+        }, matchesApproval && held.mayCreate, reviewed?.evidence.nontaxableTaxCode ? Math.round(source.balanceAmount * 100) : undefined);
       } catch (error) {
         if (error instanceof QuickBooksInvoiceValidationError) {
           const queue = quickbooksSyncJobsTable;
-          await db.update(queue).set({ payload: sql`${queue.payload} - ${invoiceCreateRecord}` }).where(and(
-            eq(queue.entityType, "invoice"), eq(queue.localId, source.id),
+          await db.update(queue).set({ payload: sql`${queue.payload} - ${invoiceCreateRecord} - ${invoiceCreateStateRecord}` }).where(and(
+            queueClaimCondition(job),eq(queue.entityType, "invoice"), eq(queue.localId, source.id),
             sql`${queue.payload} -> ${invoiceCreateRecord} = ${JSON.stringify(attempt)}::jsonb`,
           ));
         }
         throw error;
       }
-      await saveCreatedInvoiceMapping(source.id, posted, connection);
+      await saveOwnedInvoiceMapping(job,source,posted,connection,undefined,attempt);
       if (!matchesApproval) throw new Error("Recovered the original QuickBooks invoice link. Review the latest changes before retrying this export.");
     }
   } else if (job.entityType === "item") {
@@ -399,16 +668,45 @@ export async function processQuickBooksQueue(reviewedInvoiceQueueId?: string) {
   const now = new Date().toISOString();
   const isGlobalRun = reviewedInvoiceQueueId === undefined;
   if (isGlobalRun) {
+    const staleBefore = new Date(Date.now() - 120_000).toISOString();
     // An interrupted create may already exist at the provider. Hold it for reconciliation.
-    await db.update(queue).set({
-      status: "failed",
-      lastError: "An earlier export was interrupted. Retry to reconcile its original QuickBooks record; an unconfirmed create will not be resubmitted.",
-      updatedAt: now,
-    }).where(and(
+    const staleGeneric=await db.select().from(queue).where(and(
       inArray(queue.entityType, ["customer", "estimate"]),
       eq(queue.status, "processing"),
-      lte(queue.startedAt, new Date(Date.now() - 120_000).toISOString()),
+      lte(queue.startedAt, staleBefore),
     ));
+    for(const stale of staleGeneric){
+      const saved=genericExportAttempt.safeParse(stale.payload[genericExportRecord]);
+      const exact=saved.success&&saved.data.entityType===stale.entityType&&saved.data.localId===stale.localId;
+      await db.update(queue).set({status:"failed",
+        lastError:exact ? "An earlier export was interrupted. Retry to verify the original approved QuickBooks document."
+          : "The interrupted export has no verified accounting approval. Review the source before another export.",
+        payload:{...stale.payload,[invoiceRetryDispositionRecord]:exact?"reconcile":"hold"},updatedAt:now,
+      }).where(and(queueClaimCondition(stale),sql`${queue.payload} = ${JSON.stringify(stale.payload)}::jsonb`));
+    }
+    const staleInvoices = await db.select().from(queue).where(and(
+      eq(queue.entityType, "invoice"), eq(queue.status, "processing"), lte(queue.startedAt, staleBefore),
+    ));
+    for (const stale of staleInvoices) {
+      const saved = invoiceCreateAttempt.safeParse(stale.payload[invoiceCreateRecord]);
+      const prior = stale.payload[invoiceCreateStateRecord];
+      const canReconcile = saved.success && (prior === undefined || prior === "prepared" || prior === "unconfirmed");
+      const neverSubmitted = canReconcile && prior === "prepared";
+      await db.update(queue).set({
+        status: "failed",
+        lastError: neverSubmitted
+          ? "This invoice export stopped before submission. Retry the saved approved invoice; its details will be checked before sending."
+          : canReconcile
+            ? "This invoice export was interrupted. Retry to check for the original invoice in QuickBooks. An uncertain write will not be repeated."
+            : "This interrupted invoice has no verified original create attempt. Review the invoice in QuickBooks before another export; no write was repeated.",
+        payload: { ...stale.payload, [invoiceCreateStateRecord]: neverSubmitted ? "prepared" : "unconfirmed",
+          [invoiceRetryDispositionRecord]: canReconcile ? "reconcile" : "hold" },
+        updatedAt: now,
+      }).where(and(
+        queueClaimCondition(stale),
+        sql`${queue.payload} = ${JSON.stringify(stale.payload)}::jsonb`,
+      ));
+    }
   }
   const eligible = and(
     inArray(queue.status, ["approved", "retry"]),
@@ -434,21 +732,53 @@ export async function processQuickBooksQueue(reviewedInvoiceQueueId?: string) {
     try {
       await exportJob(started);
       const done = new Date().toISOString();
-      await db.update(queue).set({
-        status: "completed", completedAt: done, lastError: null, updatedAt: done,
-      }).where(eq(queue.id, started.id));
+      const completed = { status: "completed", completedAt: done, lastError: null, updatedAt: done };
+      if (["invoice","customer","estimate"].includes(started.entityType)) {
+        const [confirmed] = await db.update(queue).set({...completed,payload:sql`${queue.payload} - ${invoiceRetryDispositionRecord}`})
+          .where(queueClaimCondition(started)).returning({id:queue.id});
+        if (!confirmed) continue;
+      } else await db.update(queue).set(completed).where(eq(queue.id, started.id));
       await audit("quickbooks.sync_completed", { entityType: started.entityType, entityId: started.localId });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const retryable = error instanceof GenericExportReviewRequired ? false
+      const retryable = error instanceof GenericExportReviewRequired || error instanceof QuickBooksInvoiceRecoveryHold ? false
         : error instanceof QuickBooksRequestError ? error.status === 429 || error.status >= 500
           : /429|timeout|temporar|network|fetch/i.test(message);
       const status = error instanceof GenericExportReviewRequired && error.approvalRequired ? "pending_approval"
         : retryable && started.attempts <= 5 ? "retry" : "failed";
       const delay = Math.min(60, 2 ** started.attempts) * 60_000;
-      await db.update(queue).set({
-        status, lastError: message, nextAttemptAt: new Date(Date.now() + delay).toISOString(), updatedAt: new Date().toISOString(),
-      }).where(eq(queue.id, started.id));
+      const failure = { status, lastError: message, nextAttemptAt: new Date(Date.now() + delay).toISOString(), updatedAt: new Date().toISOString() };
+      if (started.entityType === "invoice") {
+        await db.transaction(async tx => {
+          const [current] = await tx.select().from(queue).where(eq(queue.id,started.id)).for("update");
+          if (!sameQueueClaim(current,started)) return;
+          const state = current.payload[invoiceCreateStateRecord];
+          const saved = invoiceCreateAttempt.safeParse(current.payload[invoiceCreateRecord]);
+          let disposition: InvoiceRetryDisposition;
+          if (error instanceof QuickBooksInvoiceRecoveryHold || state === "unconfirmed" && !saved.success ||
+            state !== undefined && state !== "prepared" && state !== "unconfirmed" ||
+            Object.hasOwn(current.payload,invoiceCreateRecord) && !saved.success) disposition = "hold";
+          else if (state === "unconfirmed" || saved.success && state === undefined)
+            disposition = retryable ? "reconcile" : "hold";
+          else disposition = "corrected_validation";
+          await tx.update(queue).set({...failure,status:disposition==="hold"?"failed":status,
+            payload:{...current.payload,[invoiceRetryDispositionRecord]:disposition}}).where(queueClaimCondition(started));
+        });
+      } else if (started.entityType==="customer"||started.entityType==="estimate") {
+        await db.transaction(async tx=>{
+          const [current]=await tx.select().from(queue).where(eq(queue.id,started.id)).for("update");
+          if(!sameQueueClaim(current,started))return;
+          const saved=genericExportAttempt.safeParse(current.payload[genericExportRecord]);
+          const initial=genericExportAttempt.safeParse(started.payload[genericExportRecord]);
+          let disposition:InvoiceRetryDisposition="hold";
+          if(saved.success&&saved.data.entityType===started.entityType&&saved.data.localId===started.localId) {
+            if(saved.data.state==="prepared")disposition="corrected_validation";
+            else if(retryable||saved.data.state==="submitting"&&initial.success&&initial.data.state==="prepared")disposition="reconcile";
+          }
+          await tx.update(queue).set({...failure,status:disposition==="hold"&&status==="retry"?"failed":status,
+            payload:{...current.payload,[invoiceRetryDispositionRecord]:disposition}}).where(queueClaimCondition(started));
+        });
+      } else await db.update(queue).set(failure).where(eq(queue.id, started.id));
       logger.error(safeDiagnostic("qbo_sync_failed", error), "QuickBooks sync failed");
     }
   }
@@ -539,8 +869,7 @@ export async function importInvoice(quickbooksId: string, connection: ConnectedC
     // save from a financial edit after synchronization.
     if (hasConcurrentQuickBooksInvoiceChanges(local.updatedAt, currentLink.lastSyncedAt, remote.MetaData?.LastUpdatedTime) &&
       hasConcurrentQuickBooksInvoiceChanges(await invoiceFinancialEditTime(tx, currentInvoice), currentLink.lastSyncedAt, remote.MetaData?.LastUpdatedTime)) {
-      const [existing] = await tx.select().from(quickbooksConflictsTable).where(and(eq(quickbooksConflictsTable.entityType, "invoice"), eq(quickbooksConflictsTable.localId, local.id), eq(quickbooksConflictsTable.status, "open"))).limit(1);
-      if (!existing) await tx.insert(quickbooksConflictsTable).values({ id: randomUUID(), entityType: "invoice", localId: local.id, quickbooksId, localSnapshot: local as any, quickbooksSnapshot: remote, createdAt: now });
+      await recordInvoiceConflict(tx, currentInvoice, connection, currentLink, remote, now, "concurrent_import");
       return;
     }
     const projection = payment.status === "Voided"

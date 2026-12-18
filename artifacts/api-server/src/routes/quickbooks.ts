@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, getTableColumns, inArray, like, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, like, notInArray, or, sql } from "drizzle-orm";
 import { Router, type IRouter, type Request, type Response } from "express";
 import { z } from "zod";
 import { db, invoicesTable, jobsTable, materialsTable, productsTable, proposalsTable, quickbooksAccountingMappingsTable, quickbooksConflictsTable, quickbooksConnectionsTable, quickbooksEntityMappingsTable, quickbooksSyncJobsTable, quickbooksWebhookEventsTable } from "@workspace/db";
@@ -19,7 +19,9 @@ import { invoiceServiceCategories, invoiceServiceEntity, invoiceServiceMappingKe
 import { domainRoute, parse } from "../lib/domain-http";
 import { DomainError } from "../lib/operations-rules";
 import { quickBooksWebhookEntries, verifyQuickBooksWebhookSignature } from "../lib/quickbooks-webhooks";
-import { invoiceCreateRecord } from "../lib/quickbooks-invoice-create";
+import { invoiceCreateRecord, invoiceCreateStateRecord, invoiceRetryDispositionRecord } from "../lib/quickbooks-invoice-create";
+import { quickBooksRetryPolicy } from "../lib/quickbooks-retry-policy";
+import { cutoverHash } from "../lib/cutover-hash";
 import { invoiceHasMigrationCutover, invoiceReviewInput, requiresInvoiceReview, reviewedInvoiceApproval, reviewedInvoiceRecord, reviewedInvoicesAvailable } from "../lib/quickbooks-invoice-review";
 import { costEntities } from "../lib/job-accounting";
 import { safeDiagnostic } from "../lib/safe-logging";
@@ -357,14 +359,23 @@ router.put("/quickbooks/mappings/:type/:key", async (req, res) => {
 
 const accountingQueue = quickbooksSyncJobsTable;
 const accountingSource = invoicesTable;
-const invoiceNeedsAccountingReview = () => sql<boolean>`(${accountingQueue.entityType} = 'invoice' and exists (
+const conflictRecords = quickbooksConflictsTable;
+const activeInvoiceConflict = () => and(eq(conflictRecords.entityType, "invoice"), eq(conflictRecords.localId, accountingQueue.localId), inArray(conflictRecords.status, ["open", "resolved"]));
+const invoiceConflictReviewRequired = () => sql<boolean>`(${accountingQueue.entityType} = 'invoice' and exists (select 1 from ${conflictRecords} where ${activeInvoiceConflict()}))`;
+const invoiceConflictReviewReady = () => sql<boolean>`(${invoiceConflictReviewRequired()} and ${accountingQueue.status} = 'pending_approval' and not exists (
+  select 1 from ${conflictRecords} where ${and(activeInvoiceConflict(), or(eq(conflictRecords.status, "open"), isNull(conflictRecords.resolvedAt), gte(conflictRecords.resolvedAt, accountingQueue.createdAt)))}
+))`;
+const invoiceNeedsAccountingReview = () => sql<boolean>`(${accountingQueue.entityType} = 'invoice' and (exists (
   select 1 from ${accountingSource} where ${accountingSource.id} = ${accountingQueue.localId}
   and (${accountingSource.taxAmount} <> 0 or ${accountingSource.discountAmount} <> 0
     or ${accountingSource.depositAmount} <> 0 or ${accountingSource.paidAmount} <> 0
     or ${accountingSource.creditedAmount} <> 0 or ${accountingSource.refundedAmount} <> 0
     or ${invoiceHasMigrationCutover()})
-))`;
-router.get("/quickbooks/queue", async (_req, res) => res.json(await db.select({ ...getTableColumns(accountingQueue), accountingReviewRequired: invoiceNeedsAccountingReview() }).from(accountingQueue).orderBy(desc(accountingQueue.createdAt)).limit(250)));
+) or ${invoiceConflictReviewRequired()}))`;
+router.get("/quickbooks/queue", requireOwner, async (_req, res) => {
+  const rows = await db.select({ ...getTableColumns(accountingQueue), accountingReviewRequired: invoiceNeedsAccountingReview(), conflictReviewRequired: invoiceConflictReviewRequired(), conflictReviewReady: invoiceConflictReviewReady() }).from(accountingQueue).orderBy(desc(accountingQueue.createdAt)).limit(250);
+  res.json(rows.map(row => ({ ...row, retryPolicy: quickBooksRetryPolicy(row) })));
+});
 
 const reviewPath = "/quickbooks/queue/:id/accounting";
 const reviewableStates = ["pending_approval", "failed"];
@@ -377,28 +388,39 @@ router.get("/quickbooks/invoice-accounting/capabilities", requireOwner, domainRo
 async function reviewContext(queueId: string) {
   const company = await getConnection();
   if (!company || !reviewedInvoicesAvailable(company)) throw new DomainError(409, "Reviewed invoice accounting is disabled for this QuickBooks company.");
-  const [job] = await db.select().from(accountingQueue).where(and(eq(accountingQueue.id, queueId), eq(accountingQueue.entityType, "invoice"), inArray(accountingQueue.status, reviewableStates))).limit(1);
+  const [job] = await db.select({ ...getTableColumns(accountingQueue), conflictReviewRequired: invoiceConflictReviewRequired(), conflictReviewReady: invoiceConflictReviewReady() }).from(accountingQueue).where(and(eq(accountingQueue.id, queueId), eq(accountingQueue.entityType, "invoice"), inArray(accountingQueue.status, reviewableStates))).limit(1);
   if (!job || !["create", "upsert", "update"].includes(job.action) || job.payload.demoSimulation) throw new DomainError(404, "Invoice accounting review not found.");
   const [invoice] = await db.select({ source: accountingSource, hasMigrationCutover: invoiceHasMigrationCutover() })
     .from(accountingSource).where(eq(accountingSource.id, job.localId)).limit(1);
   const source = invoice?.source;
-  if (!source || !requiresInvoiceReview(source, invoice.hasMigrationCutover))
+  if (!source || (!requiresInvoiceReview(source, invoice.hasMigrationCutover) && !job.conflictReviewRequired))
     throw new DomainError(404, "This invoice does not require an accounting review.");
-  return { company, job, source };
+  let existingInvoiceId: string | undefined;
+  if (job.conflictReviewRequired) {
+    if (!job.conflictReviewReady) throw new DomainError(409, "Record a review decision, reconcile the conflicting accounting terms, and prepare a fresh invoice edit for exact existing-invoice review. This older export remains held.");
+    const [link] = await db.select().from(quickbooksEntityMappingsTable).where(and(eq(quickbooksEntityMappingsTable.entityType, "invoice"), eq(quickbooksEntityMappingsTable.localId, source.id)));
+    if (!link || link.status !== "linked" || link.realmId !== company.realmId || link.environment !== company.environment || !/^\d{1,30}$/.test(link.quickbooksId))
+      throw new DomainError(409, "Verify the original QuickBooks invoice link in the intended company before reconciliation.");
+    existingInvoiceId = link.quickbooksId;
+  }
+  return { company, job, source, existingInvoiceId };
 }
 
 router.get(reviewPath, requireOwner, domainRoute(async (req, res) => {
-  const { source, company } = await reviewContext(String(req.params.id));
+  const { source, company, existingInvoiceId } = await reviewContext(String(req.params.id));
   res.json({ invoiceNumber: source.invoiceNumber, company: company.companyName || company.realmId,
     environment: company.environment, realmId: company.realmId, connectionId: company.id,
     tax: source.taxAmount, discount: source.discountAmount, deposit: source.depositAmount, paid: source.paidAmount,
+    ...(existingInvoiceId ? { reconciliationOnly: true, existingInvoiceId } : {}),
     lines: source.lineItems.map(({ id, description }) => ({ id, description })) });
 }));
 
 async function previewAccounting(queueId: string, choice: z.infer<typeof invoiceReviewInput>) {
-  const { source, job, company } = await reviewContext(queueId);
+  const { source, job, company, existingInvoiceId } = await reviewContext(queueId);
+  if (existingInvoiceId && choice.existingInvoiceId !== existingInvoiceId)
+    throw new DomainError(409, "Review the exact original mapped QuickBooks invoice. This recovery cannot create or replace an invoice.");
   try {
-    const prepared = await prepareReviewedInvoice(source, company, choice);
+    const prepared = await prepareReviewedInvoice(source, company, choice, job.createdAt);
     const preview = { ...prepared, environment: company.environment, connectionId: company.id };
     return { preview, job, sourceUpdatedAt:source.updatedAt };
   } catch (failure) {
@@ -423,7 +445,7 @@ router.post(`${reviewPath}/approve`, requireOwner, domainRoute(async (req, res) 
     await assertCutoverInvoiceSubmission(tx,source,false);
     return tx.update(accountingQueue).set({ payload: { ...job.payload, [reviewedInvoiceRecord]: review },
     status: "approved", approvedBy: req.auth!.userId, approvedAt: now, nextAttemptAt: now, updatedAt: now, lastError: null,
-  }).where(and(eq(accountingQueue.id, job.id), eq(accountingQueue.updatedAt, job.updatedAt), inArray(accountingQueue.status, reviewableStates))).returning();
+  }).where(and(eq(accountingQueue.id, job.id), eq(accountingQueue.updatedAt, job.updatedAt), inArray(accountingQueue.status, reviewableStates), job.conflictReviewRequired ? invoiceConflictReviewReady() : undefined)).returning();
   });
   if (!accepted) throw new DomainError(409, "This invoice approval is already being processed. Refresh the queue.");
   await audit("quickbooks.invoice_accounting_approved", { userId: req.auth!.userId, entityType: "invoice", entityId: job.localId,
@@ -436,7 +458,7 @@ router.post("/quickbooks/queue", async (req, res) => {
   const entityType = String(req.body?.entityType ?? ""); const localId = String(req.body?.localId ?? ""); const action = String(req.body?.action ?? "upsert"); if (!entityType || !localId || !["customer", "project", "estimate", "invoice", "item", "labor", "expense"].includes(entityType)) { res.status(400).json({ error: "Valid entityType and localId are required" }); return; }
   if(entityType==="project"){res.status(409).json({error:quickBooksProjectReadiness().detail});return;}
   if(["labor","expense",...costEntities].includes(entityType)){res.status(409).json({error:"Use the dedicated job-cost source and owner accounting review before exporting time or expenses."});return;}
-  if (req.body?.payload && [invoiceCreateRecord, reviewedInvoiceRecord, genericExportRecord].some((key) => Object.hasOwn(req.body.payload, key))) { res.status(400).json({ error: "The QuickBooks accounting approval record is reserved." }); return; }
+  if (req.body?.payload && [invoiceCreateRecord, invoiceCreateStateRecord, invoiceRetryDispositionRecord, reviewedInvoiceRecord, genericExportRecord].some((key) => Object.hasOwn(req.body.payload, key))) { res.status(400).json({ error: "The QuickBooks accounting approval record is reserved." }); return; }
   const now = new Date().toISOString(); const version = createHash("sha256").update(JSON.stringify(req.body?.payload ?? {})).digest("hex").slice(0, 16); const [created] = await db.insert(quickbooksSyncJobsTable).values({ id: randomUUID(), idempotencyKey: `${entityType}:${localId}:${action}:${version}`, entityType, localId, action, payload: req.body?.payload ?? {}, warnings: req.body?.warnings ?? [], status: "pending_approval", nextAttemptAt: now, createdAt: now, updatedAt: now }).onConflictDoNothing().returning(); res.status(created ? 201 : 200).json(created ?? { duplicate: true });
 });
 const dedicatedApprovalEntities = [vendorBillEntity, sandboxStockItemEntity, productionStockItemEntity, stockAdjustmentEntity,"project","labor","expense",...costEntities];
@@ -482,7 +504,8 @@ router.post("/quickbooks/queue/approve", domainRoute(async (req, res) => {
             payload = { ...payload, ...(input.estimateCategories?.[row.id] ? { estimateServiceCategory: input.estimateCategories[row.id] } : {}) };
             frozen = await prepareGenericExportApproval(tx, { ...row, payload }, company);
           }
-          payload = { ...payload, [genericExportRecord]: frozen };
+          const { [invoiceRetryDispositionRecord]: _priorDisposition, ...reviewedPayload } = payload;
+          payload = { ...reviewedPayload, [genericExportRecord]: frozen };
         }
         const [saved] = await tx.update(accountingQueue).set({ payload, status: "approved", approvedBy: req.auth!.userId, approvedAt: now, nextAttemptAt: now, updatedAt: now }).where(eq(accountingQueue.id, row.id)).returning();
         approved.push(saved);
@@ -497,10 +520,63 @@ router.post("/quickbooks/queue/approve", domainRoute(async (req, res) => {
   if (changed.length) void processQuickBooksQueue();
   res.json(changed);
 }));
-router.post("/quickbooks/queue/:id/retry", async (req, res) => { const now = new Date().toISOString(); const [row] = await db.update(quickbooksSyncJobsTable).set({ status: "retry", nextAttemptAt: now, lastError: null, updatedAt: now }).where(and(eq(quickbooksSyncJobsTable.id, String(req.params.id)), inArray(quickbooksSyncJobsTable.status, ["failed", "retry"]), genericApproval())).returning(); if (!row) { res.status(404).json({ error: "Sync job not found" }); return; } void processQuickBooksQueue(); res.json(row); });
+router.post("/quickbooks/queue/:id/retry", requireOwner, domainRoute(async (req, res) => {
+  const input = parse(z.object({ confirmCorrection: z.literal(true).optional() }).strict(), req.body ?? {});
+  const id = String(req.params.id);
+  const [current] = await db.select().from(accountingQueue).where(and(eq(accountingQueue.id, id), inArray(accountingQueue.status, ["failed", "retry"])));
+  if (!current) throw new DomainError(404, "Sync job not found");
+  const policy = quickBooksRetryPolicy(current);
+  if (!policy.available) throw new DomainError(409, policy.message);
+  if (policy.mode === "corrected_validation" && !input.confirmCorrection)
+    throw new DomainError(409, "Confirm that the reported validation or mapping issue has been corrected before retrying.");
+  const now = new Date().toISOString();
+  const [row] = await db.update(accountingQueue).set({
+    status: "retry", nextAttemptAt: current.status === "retry" ? current.nextAttemptAt : now, updatedAt: now,
+  }).where(and(eq(accountingQueue.id, id), eq(accountingQueue.status, current.status), eq(accountingQueue.updatedAt, current.updatedAt), eq(accountingQueue.attempts, current.attempts), sql`${accountingQueue.payload} = ${JSON.stringify(current.payload)}::jsonb`, genericApproval())).returning();
+  if (!row) throw new DomainError(409, "The saved export changed. Refresh before retrying.");
+  void processQuickBooksQueue();
+  res.json({ ...row, retryPolicy: quickBooksRetryPolicy(row) });
+}));
 
-router.get("/quickbooks/conflicts", async (_req, res) => res.json(await db.select().from(quickbooksConflictsTable).orderBy(desc(quickbooksConflictsTable.createdAt))));
-router.post("/quickbooks/conflicts/:id/resolve", async (req, res) => { const resolution = String(req.body?.resolution ?? ""); if (!["keep_knox", "accept_quickbooks"].includes(resolution)) { res.status(400).json({ error: "Invalid resolution" }); return; } const now = new Date().toISOString(); const [row] = await db.update(quickbooksConflictsTable).set({ status: "resolved", resolution, resolvedBy: req.auth!.userId, resolvedAt: now }).where(eq(quickbooksConflictsTable.id, String(req.params.id))).returning(); await audit("quickbooks.conflict_resolved", { userId: req.auth!.userId, entityType: row?.entityType, entityId: row?.localId, details: { resolution } }); res.json(row); });
+router.get("/quickbooks/conflicts", requireOwner, async (_req, res) => {
+  const rows = await db.select().from(quickbooksConflictsTable).orderBy(desc(quickbooksConflictsTable.createdAt));
+  res.json(rows.map(row => ({ ...row, version: cutoverHash(row) })));
+});
+router.post("/quickbooks/conflicts/:id/resolve", requireOwner, domainRoute(async (req, res) => {
+  const input = parse(z.object({ resolution: z.enum(["keep_knox", "accept_quickbooks"]), expectedVersion: z.string().regex(/^[a-f0-9]{64}$/), confirmReviewed: z.literal(true) }).strict(), req.body);
+  const conflictId = String(req.params.id);
+  const [conflict] = await db.select().from(quickbooksConflictsTable).where(eq(quickbooksConflictsTable.id, conflictId));
+  if (!conflict || conflict.status !== "open" || conflict.entityType !== "invoice" || cutoverHash(conflict) !== input.expectedVersion)
+    throw new DomainError(409, "The accounting conflict changed or is no longer open. Refresh and review it again.");
+  const company = await getConnection();
+  const [link] = await db.select().from(quickbooksEntityMappingsTable).where(and(eq(quickbooksEntityMappingsTable.entityType, "invoice"), eq(quickbooksEntityMappingsTable.localId, conflict.localId)));
+  const [source] = await db.select().from(invoicesTable).where(eq(invoicesTable.id, conflict.localId));
+  if (!company || company.status !== "connected" || !link || link.status !== "linked" || link.quickbooksId !== conflict.quickbooksId || link.realmId !== company.realmId || link.environment !== company.environment || !source || cutoverHash(source) !== cutoverHash(conflict.localSnapshot))
+    throw new DomainError(409, "The invoice, its source or the connected QuickBooks company changed. Refresh the accounting conflict before recording a decision.");
+  const { _worksConflictScope: scope, ...providerSnapshot } = conflict.quickbooksSnapshot;
+  const expectedScope = { connectionId: company.id, realmId: company.realmId, environment: company.environment, mappingId: link.id };
+  if (scope !== undefined && cutoverHash(scope) !== cutoverHash(expectedScope))
+    throw new DomainError(409, "The retained accounting conflict belongs to a different QuickBooks connection. Review the original company.");
+  if (!/^\d{1,30}$/.test(conflict.quickbooksId)) throw new DomainError(409, "The retained QuickBooks invoice identity is invalid.");
+  const remote = (await qboRequest(`/invoice/${conflict.quickbooksId}`, {}, company.id)).Invoice;
+  if (!remote || remote.Id !== conflict.quickbooksId || cutoverHash(remote) !== cutoverHash(providerSnapshot))
+    throw new DomainError(409, "The original QuickBooks invoice changed. Refresh the accounting conflict before recording your decision.");
+  const result = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(1959031411)`);
+    const [currentCompany] = await tx.select().from(quickbooksConnectionsTable).where(eq(quickbooksConnectionsTable.id, company.id)).for("update");
+    const [currentJob] = await tx.select({ id: jobsTable.id }).from(jobsTable).where(eq(jobsTable.id, source.jobId)).for("update");
+    const [currentSource] = await tx.select().from(invoicesTable).where(eq(invoicesTable.id, source.id)).for("update");
+    const [currentLink] = await tx.select().from(quickbooksEntityMappingsTable).where(eq(quickbooksEntityMappingsTable.id, link.id)).for("update");
+    const [currentConflict] = await tx.select().from(quickbooksConflictsTable).where(eq(quickbooksConflictsTable.id, conflictId)).for("update");
+    if (!currentCompany || currentCompany.status !== "connected" || currentCompany.realmId !== company.realmId || currentCompany.environment !== company.environment || !currentJob || !currentSource || cutoverHash(currentSource) !== cutoverHash(source) || !currentLink || cutoverHash(currentLink) !== cutoverHash(link) || !currentConflict || cutoverHash(currentConflict) !== input.expectedVersion)
+      throw new DomainError(409, "The accounting conflict changed during review. Refresh before recording your decision.");
+    const [saved] = await tx.update(quickbooksConflictsTable).set({ status: "resolved", resolution: input.resolution, resolvedBy: req.auth!.userId, resolvedAt: new Date().toISOString() }).where(and(eq(quickbooksConflictsTable.id, conflictId), eq(quickbooksConflictsTable.status, "open"))).returning();
+    if (!saved) throw new DomainError(409, "This conflict is no longer open.");
+    await audit("quickbooks.conflict_resolved", { userId: req.auth!.userId, entityType: saved.entityType, entityId: saved.localId, details: { resolution: input.resolution, conflictId, ...expectedScope, reviewOnly: true } }, tx);
+    return saved;
+  });
+  res.json({ ...result, reviewOnly: true, message: "Review decision saved. No invoice, settlement, mapping or export was changed. Review the intended accounting source before any new approval." });
+}));
 
 export async function quickBooksWebhook(req: Request, res: Response) {
   const verifier = workspaceEnvironment().QUICKBOOKS_WEBHOOK_VERIFIER;

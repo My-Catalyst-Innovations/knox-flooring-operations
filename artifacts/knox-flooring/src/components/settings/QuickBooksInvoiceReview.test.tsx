@@ -18,6 +18,20 @@ afterEach(() => {
 
 const path = "/quickbooks/queue/queued-invoice/accounting";
 
+it("pins conflict reconciliation to the exact original mapped invoice on a fresh review", async () => {
+  operation.mockResolvedValueOnce({ invoiceNumber: "INV-CONFLICT", company: "Fictional sandbox", environment: "sandbox", deposit: 0, paid: 0, tax: 0, discount: 0, lines: [], reconciliationOnly: true, existingInvoiceId: "16" });
+  render(<QuickBooksInvoiceReview jobId="queued-invoice" onApproved={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Review invoice accounting" }));
+  const id = await screen.findByLabelText("Existing QuickBooks invoice ID");
+  expect(id).toHaveValue("16");
+  expect(id).toHaveAttribute("readonly");
+  expect(screen.getByRole("status")).toHaveTextContent("without creating or changing a QuickBooks invoice");
+  fireEvent.change(id, { target: { value: "99" } });
+  expect(id).toHaveValue("16");
+  fireEvent.click(screen.getByRole("button", { name: "Preview accounting" }));
+  expect(operation).toHaveBeenLastCalledWith(`${path}/preview`, "POST", { existingInvoiceId: "16", discountAccountId: undefined, taxCodeId: undefined, taxableLineIds: [] });
+});
+
 it("shows the actual company, amounts, and account before approving an existing deposit", async () => {
   const onApproved = vi.fn().mockResolvedValue(undefined);
   operation

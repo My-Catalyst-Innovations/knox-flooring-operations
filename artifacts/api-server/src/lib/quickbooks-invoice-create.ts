@@ -37,6 +37,9 @@ const document = z.object({
 
 export type QuickBooksInvoiceDocument = z.infer<typeof document>;
 export const invoiceCreateRecord = "quickBooksInvoiceCreateAttempt";
+export const invoiceCreateStateRecord = "quickBooksInvoiceCreateState";
+export const invoiceRetryDispositionRecord = "quickBooksRetryDisposition";
+export type InvoiceRetryDisposition = "reconcile" | "corrected_validation" | "hold";
 export const invoiceCreateAttempt = z.object({
   requestId: z.string().regex(/^cwinv-[a-f0-9]{44}$/),
   document,
@@ -124,6 +127,7 @@ type Provider = {
 };
 
 export class QuickBooksInvoiceValidationError extends Error {}
+export class QuickBooksInvoiceRecoveryHold extends Error {}
 
 export async function reconcileQuickBooksInvoiceCreate(
   attempt: CreateAttempt,
@@ -134,7 +138,7 @@ export async function reconcileQuickBooksInvoiceCreate(
   const { requestId, document: invoice } = attempt;
   const existing = await findQuickBooksInvoice(invoice, provider.query, expectedUnpaidBalanceCents);
   if (existing) return existing;
-  if (!mayCreate) throw new Error("The first QuickBooks export has a different approved invoice version. Review the original export before retrying.");
+  if (!mayCreate) throw new QuickBooksInvoiceRecoveryHold("The first QuickBooks export has a different approved invoice version or an unconfirmed result. Reconcile the original invoice before retrying. No new invoice was sent.");
 
   const preferences = z.object({ Preferences: z.object({ SalesFormsPrefs: z.object({ CustomTxnNumbers: z.literal(true) }) }) })
     .safeParse(await provider.request("/preferences"));
@@ -148,7 +152,7 @@ export async function reconcileQuickBooksInvoiceCreate(
     if (error instanceof QuickBooksRequestError && (error.faultCode === "600" || error.faultCode === "6140")) {
       const recovered = await findQuickBooksInvoice(invoice, provider.query, expectedUnpaidBalanceCents);
       if (recovered) return recovered;
-      throw new Error("QuickBooks reported a duplicate invoice request. Reconcile it in the connected company before retrying.");
+      throw new QuickBooksInvoiceRecoveryHold("QuickBooks reported a duplicate invoice request. Reconcile it in the connected company before retrying.");
     }
     if (error instanceof QuickBooksRequestError && error.status === 400 && error.faultType === "ValidationFault")
       throw new QuickBooksInvoiceValidationError(error.message);
@@ -156,7 +160,7 @@ export async function reconcileQuickBooksInvoiceCreate(
   }
   const posted = z.object({ Invoice: z.unknown() }).safeParse(result);
   if (!posted.success || !sameInvoice(invoice, posted.data.Invoice, undefined, expectedUnpaidBalanceCents))
-    throw new Error("QuickBooks returned an invoice that differs from the approved details. Review it in QuickBooks before retrying.");
+    throw new QuickBooksInvoiceRecoveryHold("QuickBooks returned an invoice that differs from the approved details. Review it in QuickBooks before retrying.");
   return posted.data.Invoice;
 }
 
@@ -165,11 +169,11 @@ async function findQuickBooksInvoice(
 ) {
   const response = z.object({ QueryResponse: z.object({ Invoice: z.array(z.unknown()).default([]) }) })
     .safeParse(await query(`select * from Invoice where DocNumber = '${invoice.DocNumber}'`));
-  if (!response.success) throw new Error("QuickBooks did not return invoice reconciliation results. Review before retrying.");
+  if (!response.success) throw new QuickBooksInvoiceRecoveryHold("QuickBooks did not return invoice reconciliation results. Review before retrying.");
   const existing = response.data.QueryResponse.Invoice;
   if (existing.length) {
     if (existing.length !== 1 || !sameInvoice(invoice, existing[0], undefined, expectedUnpaidBalanceCents))
-      throw new Error(`QuickBooks already has an invoice numbered ${invoice.DocNumber}. Reconcile it before exporting.`);
+      throw new QuickBooksInvoiceRecoveryHold(`QuickBooks already has an invoice numbered ${invoice.DocNumber}. Reconcile it before exporting.`);
     return existing[0];
   }
   return undefined;
