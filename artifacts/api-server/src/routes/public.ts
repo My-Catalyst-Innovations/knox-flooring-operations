@@ -119,7 +119,7 @@ router.get("/public/jobs/:token", async (req, res): Promise<void> => {
     );
   // Prefer a converted quote, then most recently created.
   const proposal =
-    [...linkedProposals].sort((a, b) => {
+    [...linkedProposals].filter((quote) => quote.status !== "Draft" && Boolean(quote.shareToken)).sort((a, b) => {
       const aConv = a.convertedJobId === job.id ? 1 : 0;
       const bConv = b.convertedJobId === job.id ? 1 : 0;
       if (aConv !== bConv) return bConv - aConv;

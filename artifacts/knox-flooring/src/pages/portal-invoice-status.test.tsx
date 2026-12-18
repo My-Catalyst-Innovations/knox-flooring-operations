@@ -1,9 +1,9 @@
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ job: {} as any, invoices: [] as any[], role: "owner", routeJobId: "job-1", publicJob: {} as any }));
+const state = vi.hoisted(() => ({ job: {} as any, invoices: [] as any[], proposals: [] as any[], role: "owner", routeJobId: "job-1", publicJob: {} as any, composer: vi.fn() }));
 vi.mock("wouter", () => ({ useParams: () => ({ id: state.routeJobId, token: "synthetic-portal" }), Link: ({ href, children, ...props }: any) => <a href={href} {...props}>{children}</a> }));
-vi.mock("@/hooks/use-store", () => ({ useStore: () => ({ jobs: [state.job], invoices: state.invoices, proposals: [], salespeople: [], settings: {}, updateJob: vi.fn(), queryState: { jobs: { isLoading: false }, invoices: { isLoading: false, isError: false }, proposals: { isLoading: false, isError: false } } }) }));
+vi.mock("@/hooks/use-store", () => ({ useStore: () => ({ jobs: [state.job], invoices: state.invoices, proposals: state.proposals, salespeople: [], settings: {}, updateJob: vi.fn(), queryState: { jobs: { isLoading: false }, invoices: { isLoading: false, isError: false }, proposals: { isLoading: false, isError: false } } }) }));
 vi.mock("@/contexts/auth", () => ({ useAuth: () => ({ user: { role: state.role } }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@workspace/api-client-react", () => ({ useGetPublicJob: () => ({ data: state.publicJob, isLoading: false, refetch: vi.fn() }), getGetPublicJobQueryKey: () => ["synthetic-portal"] }));
@@ -22,7 +22,7 @@ vi.mock("@/components/jobs/JobMigrationCutover", () => ({ JobMigrationCutover: (
 vi.mock("@/components/jobs/JobUpdates", async () => { const { useState } = await import("react"); return { JobUpdates: ({ jobId }: any) => { const [bound] = useState(jobId); return <span data-testid="update-job-state">{bound}</span>; } }; });
 vi.mock("@/components/jobs/JobInstallationAction", () => ({ JobInstallationAction: () => null }));
 vi.mock("@/components/jobs/JobCompletionCommitment", () => ({ JobCompletionCommitment: () => null }));
-vi.mock("@/components/communications", () => ({ SmsComposeDialog: () => null }));
+vi.mock("@/components/communications", () => ({ SmsComposeDialog: (props: unknown) => { state.composer(props); return null; } }));
 
 import JobDetail from "./job-detail";
 import PublicStatus from "./public-status";
@@ -31,7 +31,7 @@ import { importedJob } from "@/test/active-job-fixtures";
 const draft = { id: "invoice-1", jobId: "job-1", invoiceNumber: "INV-TEST", status: "Draft", total: 223.08, depositAmount: 0, paidAmount: 0, balanceAmount: 223.08, refundedAmount: 0, creditedAmount: 0, issueDate: "2026-12-11", dueDate: "2027-01-10", lineItems: [], notes: "" };
 beforeEach(() => {
   state.job = { ...structuredClone(importedJob), migrationCutover: undefined, estRevenue: 223.08, actualRevenue: 0, actualLaborCost: 0, actualMaterialCost: 0, actualAddOnCost: 0 };
-  state.invoices = [{ ...draft }]; state.role = "owner"; state.routeJobId = "job-1";
+  state.invoices = [{ ...draft }]; state.proposals = []; state.role = "owner"; state.routeJobId = "job-1"; state.composer.mockClear();
   state.publicJob = { jobNumber: "J-TEST", customerName: "Fictional customer", city: "Test city", flooringType: "Carpet", status: "Approved", stageHistory: [], photos: [], company: { companyName: "Fictional company" }, invoices: [{ ...draft, status: "Paid", paidAmount: 223.08, balanceAmount: 0 }], balance: { outstanding: 0 } };
 });
 afterEach(cleanup);
@@ -41,6 +41,28 @@ describe("real portal summary callers", () => {
     render(<JobDetail />);
     expect(screen.getByText("Not yet invoiced")).toBeVisible();
     expect(screen.queryByText("Paid in full")).not.toBeInTheDocument();
+  });
+  it("counts the same issued quote and invoice documents available in the public portal", () => {
+    state.proposals = [
+      { id: "new-draft", convertedJobId: "job-1", status: "Draft", shareToken: "private-draft", createdAt: "2026-12-18" },
+      { id: "tokenless", convertedJobId: "job-1", status: "Sent", shareToken: "", createdAt: "2026-12-17" },
+      { id: "issued-quote", jobId: "job-1", status: "Accepted", shareToken: "public-quote", createdAt: "2026-12-15" },
+      { id: "other", jobId: "other-job", status: "Sent", shareToken: "unrelated", createdAt: "2026-12-19" },
+    ];
+    state.invoices = [draft, { ...draft, id: "issued", status: "Sent", balanceAmount: 223.08 }, { ...draft, id: "voided", status: "Voided" }];
+    render(<JobDetail />);
+    expect(screen.getByText("Documents").parentElement?.parentElement).toHaveTextContent("3 documents");
+    expect(screen.getByText("Quote").parentElement?.parentElement).toHaveTextContent("Accepted");
+  });
+  it("shows no public documents for draft-only quote and invoice and provides the exact job to portal capture", () => {
+    state.job = { ...state.job, shareToken: "fictional-link", phone: "" };
+    state.proposals = [{ id: "draft-quote", jobId: "job-1", status: "Draft", shareToken: "private-draft", createdAt: "2026-12-18" }];
+    render(<JobDetail />);
+    expect(screen.getByText("Documents").parentElement?.parentElement).toHaveTextContent("Empty");
+    expect(screen.getByText("Quote").parentElement?.parentElement).toHaveTextContent("No quote yet");
+    fireEvent.click(screen.getByRole("button", { name: "Text portal link" }));
+    const link = `${window.location.origin}${import.meta.env.BASE_URL}p/fictional-link`;
+    expect(state.composer).toHaveBeenLastCalledWith(expect.objectContaining({ open: true, portalCapture: { jobId: "job-1", url: link }, toNumber: "", defaultBody: expect.stringContaining(link) }));
   });
   it("renders the imported job's unknown balance as unreconciled", () => {
     state.job = structuredClone(importedJob);
