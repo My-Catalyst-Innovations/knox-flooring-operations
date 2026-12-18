@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { invoiceRetryDispositionRecord } from "./quickbooks-invoice-create";
+import { invoiceCreateRecord, invoiceCreateStateRecord, invoiceRetryDispositionRecord, prepareQuickBooksInvoiceCreate } from "./quickbooks-invoice-create";
 import { quickBooksRetryPolicy } from "./quickbooks-retry-policy";
 
 vi.mock("@workspace/db", () => ({ db: {}, quickbooksConnectionsTable: {} }));
@@ -28,5 +28,13 @@ describe("QuickBooks exception retry eligibility", () => {
     const payload = { [invoiceRetryDispositionRecord]: "reconcile" };
     expect(quickBooksRetryPolicy({ ...row, approvedBy: null, payload }, now)).toMatchObject({ mode: "held", available: false });
     expect(quickBooksRetryPolicy({ ...row, status: "completed", payload }, now)).toMatchObject({ mode: "held", available: false });
+  });
+  it("explains that a proven prepared approval can send once, and an uncertain one can only reconcile",()=>{
+    const attempt=prepareQuickBooksInvoiceCreate({realmId:"123",environment:"sandbox"},"fixture",{
+      CustomerRef:{value:"1"},DocNumber:"TEST",Line:[{Amount:1,DetailType:"SalesItemLineDetail",Description:"Fixture",SalesItemLineDetail:{ItemRef:{value:"2"},Qty:1,UnitPrice:1}}],
+    });
+    const payload={[invoiceRetryDispositionRecord]:"reconcile",[invoiceCreateRecord]:attempt,[invoiceCreateStateRecord]:"prepared"};
+    expect(quickBooksRetryPolicy({...row,payload},now).message).toContain("before sending it once");
+    expect(quickBooksRetryPolicy({...row,payload:{...payload,[invoiceCreateStateRecord]:"unconfirmed"}},now).message).toContain("will not be submitted again");
   });
 });

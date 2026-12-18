@@ -1,4 +1,5 @@
-import { invoiceRetryDispositionRecord } from "./quickbooks-invoice-create";
+import { invoiceCreateAttempt, invoiceCreateRecord, invoiceCreateStateRecord, invoiceRetryDispositionRecord } from "./quickbooks-invoice-create";
+import { genericExportAttempt, genericExportRecord } from "./quickbooks-generic-export";
 
 type RetryQueue = {
   status: string;
@@ -23,10 +24,18 @@ export function quickBooksRetryPolicy(row: RetryQueue, now = new Date()) {
     };
   }
   if (row.status !== "failed") return held("This export is not available for retry.");
-  if (disposition === "reconcile") return {
-    mode: "reconcile" as const, available: true,
-    message: "Check the original QuickBooks submission. An unconfirmed create will not be submitted again.",
-  };
+  if (disposition === "reconcile") {
+    const generic = genericExportAttempt.safeParse(row.payload[genericExportRecord]);
+    const neverSent = row.payload[invoiceCreateStateRecord] === "prepared" &&
+      invoiceCreateAttempt.safeParse(row.payload[invoiceCreateRecord]).success ||
+      generic.success && generic.data.state === "prepared";
+    return {
+      mode: "reconcile" as const, available: true,
+      message: neverSent
+        ? "The previous attempt stopped before submission. Retry verifies the exact saved approved document before sending it once."
+        : "Check the original QuickBooks submission. An unconfirmed create will not be submitted again.",
+    };
+  }
   if (disposition === "corrected_validation") return {
     mode: "corrected_validation" as const, available: true,
     message: "Correct the reported validation or mapping issue before requesting another review and retry.",

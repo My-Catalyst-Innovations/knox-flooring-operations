@@ -59,7 +59,7 @@ export function QuickBooksConflictReview({ conflict, disabled, onResolve }: {
   const company = scope && typeof scope === "object" ? scope as Record<string, unknown> : undefined;
   const providerBase = company?.environment === "sandbox" ? "https://sandbox.qbo.intuit.com" : company?.environment === "production" ? "https://qbo.intuit.com" : undefined;
   const providerUrl = providerBase && /^\d{1,30}$/.test(conflict.quickbooksId) ? `${providerBase}/app/invoice?txnId=${conflict.quickbooksId}` : undefined;
-  const rows = [
+  const rows: [string, unknown, unknown][] = [
     ["Invoice number", local.invoiceNumber, provider.DocNumber],
     ["Invoice date", local.issueDate, provider.TxnDate],
     ["Due date", local.dueDate, provider.DueDate],

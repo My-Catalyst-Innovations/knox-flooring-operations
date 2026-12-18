@@ -504,7 +504,8 @@ router.post("/quickbooks/queue/approve", domainRoute(async (req, res) => {
             payload = { ...payload, ...(input.estimateCategories?.[row.id] ? { estimateServiceCategory: input.estimateCategories[row.id] } : {}) };
             frozen = await prepareGenericExportApproval(tx, { ...row, payload }, company);
           }
-          payload = { ...payload, [genericExportRecord]: frozen };
+          const { [invoiceRetryDispositionRecord]: _priorDisposition, ...reviewedPayload } = payload;
+          payload = { ...reviewedPayload, [genericExportRecord]: frozen };
         }
         const [saved] = await tx.update(accountingQueue).set({ payload, status: "approved", approvedBy: req.auth!.userId, approvedAt: now, nextAttemptAt: now, updatedAt: now }).where(eq(accountingQueue.id, row.id)).returning();
         approved.push(saved);

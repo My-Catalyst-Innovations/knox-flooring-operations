@@ -12,6 +12,8 @@ const fixture = vi.hoisted(() => ({
   engine: null as any, database: null as any,
   remote: [] as any[], posts: [] as any[], queries: [] as string[], countryReads: 0,
   preflight: [] as (() => void)[], pausePreferences: false, audits: vi.fn(), errors: vi.fn(),
+  deferred: [] as (()=>void)[],
+  existingReadsUntilHold: 0,
   reply: "success", customNumbers: true, request: vi.fn(), query: vi.fn(),
 }));
 vi.mock("@workspace/db", async () => {
@@ -47,6 +49,7 @@ import { processQuickBooksQueue } from "./quickbooks-worker";
 import { invoiceCreateRecord, invoiceCreateStateRecord, invoiceRetryDispositionRecord, prepareQuickBooksInvoiceCreate } from "./quickbooks-invoice-create";
 import { quickBooksInvoiceLines } from "./quickbooks-invoice";
 import { QuickBooksRequestError } from "./quickbooks";
+import { genericExportRecord, prepareGenericExport } from "./quickbooks-generic-export";
 import quickbooksRouter from "../routes/quickbooks";
 
 const app = express().use(express.json(), (req, _res, next) => {
@@ -94,6 +97,8 @@ beforeEach(async () => {
   await fixture.engine.exec("TRUNCATE quickbooks_conflicts,quickbooks_sync_jobs,quickbooks_entity_mappings,quickbooks_connections,invoices,jobs CASCADE");
   fixture.remote = []; fixture.posts = []; fixture.queries = []; fixture.countryReads = 0; fixture.reply = "success"; fixture.customNumbers = true;
   fixture.preflight = []; fixture.pausePreferences = false; fixture.audits.mockClear(); fixture.errors.mockClear();
+  fixture.deferred=[];
+  fixture.existingReadsUntilHold=0;
   jobId = randomUUID(); queueId = randomUUID();
   await db.insert(companies).values({ id: "company-a", realmId: "99999", environment: "sandbox", companyName: "Fictional only", encryptedAccessToken: "not-real", encryptedRefreshToken: "not-real", accessTokenExpiresAt: "2099-01-01", refreshTokenExpiresAt: "2099-01-01", status: "connected", createdAt: now, updatedAt: now });
   await db.insert(jobsTable).values({ id: jobId, jobNumber: "J-RECOVERY", customerName: "Fictional only", flooringType: "Tile", materialStatus: "Not Ordered", priorityLevel: "Low", riskLevel: "Low", status: "Approved", createdAt: now, updatedAt: now });
@@ -109,16 +114,23 @@ beforeEach(async () => {
     }
     if (path === "/customer/21") return { Customer: {Id:"21",Active:true,DisplayName:"Fictional only",CurrencyRef:{value:"USD"}} };
     if (path === "/companyinfo/99999") { fixture.countryReads++; return { CompanyInfo: { Country: "US" } }; }
-    if (path === "/invoice/8001") return { Invoice: structuredClone(fixture.remote.find(invoice => invoice.Id === "8001")) };
+    if (path === "/invoice/8001") {
+      const response={Invoice:structuredClone(fixture.remote.find(invoice=>invoice.Id==="8001"))};
+      if(fixture.existingReadsUntilHold>0&&--fixture.existingReadsUntilHold===0)
+        return new Promise(resolve=>fixture.deferred.push(()=>resolve(response)));
+      return response;
+    }
     if ((path.startsWith("/invoice?") || path === "/invoice") && init?.method === "POST") {
       const document = JSON.parse(String(init.body));
       expect((await db.select().from(queue)).some(entry => entry.payload[invoiceCreateStateRecord] === "unconfirmed" &&
         (document.Id === "8001" || isDeepStrictEqual((entry.payload[invoiceCreateRecord] as any)?.document, document)))).toBe(true);
       fixture.posts.push({ path, document });
       if (fixture.reply === "stale") throw new QuickBooksRequestError("Synthetic stale object", 400, "ValidationFault", "5010");
+      if (fixture.reply === "late_stale") return new Promise((_resolve,reject)=>fixture.deferred.push(()=>reject(new QuickBooksRequestError("Synthetic stale object",400,"ValidationFault","5010"))));
       if (fixture.reply === "validation") throw new QuickBooksRequestError("Synthetic invalid amount", 400, "ValidationFault", "2140");
-      const remote = { ...document, Id: "8001", SyncToken: "0", TotalAmt: 100, Balance: 100 };
+      const remote = { ...document, Id: "8001", SyncToken: document.Id ? String(Number(document.SyncToken)+1) : "0", TotalAmt: 100, Balance: 100 };
       if (document.Id === "8001") fixture.remote = [remote]; else fixture.remote.push(remote);
+      if(fixture.reply==="late_success")return new Promise(resolve=>fixture.deferred.push(()=>resolve({Invoice:remote})));
       if (fixture.reply === "hold") return new Promise(() => {});
       if (fixture.reply === "lost") throw new Error("network reply lost after provider accepted");
       return { Invoice: remote };
@@ -217,7 +229,7 @@ describe("ordinary invoice worker interrupted-send recovery", () => {
 
   it("discovers a persisted accepted create as failed and exposes supported retry after restart", async () => {
     const original = await frozenAttempt(null);
-    fixture.remote = [{ ...original.document, Id: "8001", TotalAmt: 100, Balance: 100 }];
+    fixture.remote = [{ ...original.document, Id: "8001", SyncToken: "0", TotalAmt: 100, Balance: 100 }];
     await db.update(queue).set({ status: "processing", attempts: 1, startedAt: "2026-12-11T11:55:00.000Z" }).where(eq(queue.id, queueId));
     await processQuickBooksQueue();
     expect((await row()).status).toBe("failed");
@@ -267,7 +279,7 @@ describe("ordinary invoice worker interrupted-send recovery", () => {
   });
 
   it("preserves a later source edit while reconciling only the frozen accepted invoice", async () => {
-    const original = await frozenAttempt(); fixture.remote = [{ ...original.document, Id: "8001", TotalAmt: 100, Balance: 100 }];
+    const original = await frozenAttempt(); fixture.remote = [{ ...original.document, Id: "8001", SyncToken: "0", TotalAmt: 100, Balance: 100 }];
     await db.update(invoicesTable).set({ notes: "Later unapproved note", updatedAt: "2026-12-11T12:00:01.000Z" }).where(eq(invoicesTable.id, source.id));
     await processQuickBooksQueue();
     expect((await row()).status).toBe("failed"); expect((await row()).lastError).toContain("Recovered the original QuickBooks invoice link");
@@ -282,7 +294,7 @@ describe("ordinary invoice worker interrupted-send recovery", () => {
   });
 
   it("rejects a same-number provider record with different approved details", async () => {
-    const original = await frozenAttempt(); fixture.remote = [{ ...original.document, Id: "8001", TotalAmt: 101, Balance: 101 }];
+    const original = await frozenAttempt(); fixture.remote = [{ ...original.document, Id: "8001", SyncToken: "0", TotalAmt: 101, Balance: 101 }];
     await processQuickBooksQueue(); expect((await row()).status).toBe("failed");
     expect((await row()).lastError).toContain("already has an invoice"); expect(await invoiceLinks()).toHaveLength(0); expect(fixture.request).not.toHaveBeenCalled();
   });
@@ -351,7 +363,62 @@ describe("ordinary invoice worker interrupted-send recovery", () => {
     expect(fixture.posts).toHaveLength(0);
   });
 
-  it("requires fresh exact-existing review after a conflict decision and reconciles only matching terms", async () => {
+  it("keeps the newer recovered mapping and queue result when an old create response finally arrives", async()=>{
+    fixture.reply="late_success";
+    const old=processQuickBooksQueue();
+    await vi.waitFor(()=>expect(fixture.deferred).toHaveLength(1));
+    vi.setSystemTime(new Date(Date.parse(now)+125000));
+    await processQuickBooksQueue(); expect((await row()).status).toBe("failed");
+    await retry(); expect((await row()).status).toBe("completed");
+    const [link]=await invoiceLinks();
+    await db.update(mappings).set({syncToken:"2",lastError:"Newer retained review"}).where(eq(mappings.id,link.id));
+    const completed=await row(),newer=await invoiceLinks();
+    fixture.deferred[0](); await old;
+    expect(await row()).toEqual(completed);expect(await invoiceLinks()).toEqual(newer);
+    expect(fixture.posts).toHaveLength(1);
+  });
+
+  it.each(["late_success","late_stale"])("cannot mutate a newer mapping or add a conflict when an old linked update replies %s",async(reply)=>{
+    await db.insert(mappings).values({id:"mapping-late",entityType:"invoice",localId:source.id,quickbooksId:"8001",syncToken:"0",realmId:"99999",environment:"sandbox",status:"linked",createdAt:now,updatedAt:now});
+    await db.update(queue).set({action:"update"}).where(eq(queue.id,queueId));
+    fixture.remote=[{Id:"8001",SyncToken:"1",TotalAmt:101}]; fixture.reply=reply;
+    const old=processQuickBooksQueue();await vi.waitFor(()=>expect(fixture.deferred).toHaveLength(1));
+    vi.setSystemTime(new Date(Date.parse(now)+125000));
+    await processQuickBooksQueue();expect((await row()).status).toBe("failed");
+    await db.update(mappings).set({syncToken:"2",lastError:"Newer retained review"}).where(eq(mappings.id,"mapping-late"));
+    const held=await row(),newer=await invoiceLinks();
+    fixture.deferred[0]();await old;
+    expect(await row()).toEqual(held);expect(await invoiceLinks()).toEqual(newer);
+    expect(await db.select().from(conflicts)).toHaveLength(0);
+    expect(fixture.posts).toHaveLength(1);
+  });
+
+  it("recovers a stale generic approval and preserves the newer link against a late original reply",async()=>{
+    await db.delete(mappings).where(eq(mappings.localId,jobId));
+    const attempt=prepareGenericExport(queueId,"customer",jobId,{id:"company-a",realmId:"99999",environment:"sandbox"},{DisplayName:"Fictional customer"});
+    await db.update(queue).set({entityType:"customer",localId:jobId,payload:{[genericExportRecord]:attempt}}).where(eq(queue.id,queueId));
+    fixture.query.mockImplementation(async()=>({QueryResponse:{Customer:structuredClone(fixture.remote)}}));
+    fixture.request.mockImplementation(async(path,init)=>{
+      expect(path).toContain("/customer?requestid=");
+      const document=JSON.parse(String(init.body)),remote={...document,Id:"9001",SyncToken:"0"};
+      fixture.posts.push(document);fixture.remote=[remote];
+      return new Promise(resolve=>fixture.deferred.push(()=>resolve({Customer:remote})));
+    });
+    const old=processQuickBooksQueue();await vi.waitFor(()=>expect(fixture.deferred).toHaveLength(1));
+    vi.setSystemTime(new Date(Date.parse(now)+125000));
+    await processQuickBooksQueue();expect((await row()).payload[invoiceRetryDispositionRecord]).toBe("reconcile");
+    await retry();expect((await row()).status).toBe("completed");
+    const [link]=await db.select().from(mappings).where(eq(mappings.localId,jobId));
+    expect(link.quickbooksId).toBe("9001");
+    await db.update(mappings).set({syncToken:"1"}).where(eq(mappings.id,link.id));
+    const completed=await row(),newer=await db.select().from(mappings).where(eq(mappings.id,link.id));
+    fixture.deferred[0]();await old;
+    expect(await row()).toEqual(completed);
+    expect(await db.select().from(mappings).where(eq(mappings.id,link.id))).toEqual(newer);
+    expect(fixture.posts).toHaveLength(1);
+  });
+
+  it.each([false,true])("requires fresh exact-existing review after a conflict decision (late response: %s)", async (late) => {
     await db.insert(mappings).values({ id:"mapping-conflict",entityType:"invoice",localId:source.id,quickbooksId:"8001",syncToken:"0",realmId:"99999",environment:"sandbox",status:"linked",createdAt:now,updatedAt:now });
     const attempt = prepareQuickBooksInvoiceCreate({realmId:"99999",environment:"sandbox"},source.id,{
       CustomerRef:{value:"21"},DocNumber:source.invoiceNumber,TxnDate:source.issueDate,DueDate:source.dueDate,PrivateNote:source.notes,
@@ -376,7 +443,20 @@ describe("ordinary invoice worker interrupted-send recovery", () => {
     expect(fixture.posts).toHaveLength(0);
     fixture.remote=[exact];
     const preview=await request(app).post(`/quickbooks/queue/${queueId}/accounting/preview`).send(choice).expect(200);
+    if(late)fixture.existingReadsUntilHold=2; // approval preview, then the owned worker's verification
     await request(app).post(`/quickbooks/queue/${queueId}/accounting/approve`).send({request:choice,fingerprint:preview.body.fingerprint}).expect(200);
+    if(late){
+      await vi.waitFor(()=>expect(fixture.deferred).toHaveLength(1));
+      vi.setSystemTime(new Date(Date.parse(later)+125000));
+      await processQuickBooksQueue();expect((await row()).status).toBe("failed");
+      const held=await row(),before=await invoiceLinks();
+      fixture.deferred[0]();await vi.waitFor(()=>expect(fixture.errors).toHaveBeenCalled());
+      expect(await row()).toEqual(held);expect(await invoiceLinks()).toEqual(before);
+      expect((await db.select().from(conflicts))[0].status).toBe("resolved");
+      expect(fixture.posts).toHaveLength(0);
+      expect(fixture.audits).not.toHaveBeenCalledWith("quickbooks.invoice_conflict_reconciled",expect.anything(),expect.anything());
+      return;
+    }
     await vi.waitFor(async()=>expect((await row()).status).toBe("completed"));
     expect(await invoiceLinks()).toMatchObject([{quickbooksId:"8001",syncToken:"1"}]);
     expect((await db.select().from(conflicts))).toMatchObject([{id:"conflict-1",status:"reconciled",resolution:"accept_quickbooks",quickbooksSnapshot:{TotalAmt:101}}]);

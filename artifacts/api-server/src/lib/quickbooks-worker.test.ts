@@ -4,6 +4,7 @@ const state = vi.hoisted(() => ({
   selected: [] as Record<string, unknown>[],
   claimed: [] as Record<string, unknown>[],
   stale: [] as Record<string, unknown>[],
+  staleGeneric: [] as Record<string, unknown>[],
   selection: vi.fn(),
   update: vi.fn(),
   invoiceLookup: vi.fn(),
@@ -21,6 +22,8 @@ vi.mock("@workspace/db", async () => {
           where: (condition: Parameters<typeof dialect.sqlToQuery>[0]) => {
             const query = dialect.sqlToQuery(condition);
             if (table === schema.quickbooksSyncJobsTable) {
+              if(query.params.includes("customer")&&query.params.includes("estimate")&&query.params.includes("processing"))
+                return Promise.resolve(state.staleGeneric);
               if (query.params.includes("invoice") && query.params.includes("processing"))
                 return Promise.resolve(state.stale);
               if (query.params.length === 1 && state.claimed.some(row => query.params.includes(row.id)))
@@ -90,6 +93,7 @@ beforeEach(() => {
   state.selected = [];
   state.claimed = [];
   state.stale = [];
+  state.staleGeneric = [];
 });
 
 it("looks up and claims only the selected reviewed invoice and processes the claimed record", async () => {
@@ -132,11 +136,15 @@ it("keeps the ready-time and version checks in the claim and skips a row another
 });
 
 it("retains interruption recovery and due batch selection for the scheduled run", async () => {
+  const startedAt="2020-01-01T00:00:00.000Z";
+  const frozen={entityType:"customer",localId:"customer-1",connectionId:"connection-1",realmId:"123456",environment:"sandbox",
+    requestId:"cwgen-"+"a".repeat(44),document:{DisplayName:"Fictional"},state:"submitting"};
+  state.staleGeneric=[{id:"stale-customer",entityType:"customer",localId:"customer-1",status:"processing",attempts:1,startedAt,payload:{quickBooksGenericExportAttempt:frozen}}];
   await processQuickBooksQueue();
 
   expect(state.update).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ status: "failed" }),
-    expect.objectContaining({ params: expect.arrayContaining(["customer", "estimate", "processing"]) }),
+    expect.objectContaining({ status: "failed",payload:{quickBooksGenericExportAttempt:frozen,quickBooksRetryDisposition:"reconcile"} }),
+    expect.objectContaining({ params: expect.arrayContaining(["stale-customer","processing",startedAt,1]) }),
   );
   expect(state.selection).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
