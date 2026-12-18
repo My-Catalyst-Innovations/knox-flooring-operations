@@ -9,6 +9,7 @@ vi.mock("@workspace/db", () => ({
   db: { insert: () => ({ values: mocks.values }) },
   quickbooksWebhookEventsTable: {},
   quickbooksSyncJobsTable: {},
+  quickbooksConflictsTable: {},
   invoicesTable: {},
 }));
 vi.mock("./quickbooks", () => ({ getConnection: mocks.getConnection }));
