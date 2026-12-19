@@ -84,6 +84,18 @@ describe("tutorial narration", () => {
     expect(JSON.stringify(result)).not.toContain("private-provider-details");
   });
 
+  it("uses a fixed HTTP code instead of retaining arbitrary provider code text in a fallback", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => String(input).includes("elevenlabs.io")
+      ? new Response(JSON.stringify({ detail: { status: "PRIVATE_PROVIDER_CODE", message: "PRIVATE_PROVIDER_DETAILS" } }), { status: 403 })
+      : new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "audio/mpeg" } }));
+    const result = await generateTutorialNarration("One teaching step", {
+      fetchImpl: fetchMock as typeof fetch,
+      env: { ELEVENLABS_API_KEY: "test", ELEVENLABS_VOICE_ID: "selected-voice", OPENAI_API_KEY: "backup" },
+    });
+    expect(result).toMatchObject({ provider: "OpenAI", fallbackStatus: 403, fallbackCode: "http_403" });
+    expect(JSON.stringify(result)).not.toMatch(/PRIVATE_PROVIDER_CODE|PRIVATE_PROVIDER_DETAILS/);
+  });
+
   it("serializes distinct requests and releases the slot after failure", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });

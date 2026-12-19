@@ -34,6 +34,21 @@ function errorText(error: unknown) {
   return "Something interrupted the training. Please try again.";
 }
 
+function narrationErrorMessage(code: unknown) {
+  switch (code) {
+    case "voice_access_denied": return "Voice narration access needs attention. Captions remain available. Ask your administrator to check the voice provider access.";
+    case "voice_scope_denied": return "The configured voice service key needs narration permission. Captions remain available. Ask your administrator to check provider access.";
+    case "voice_busy": return "The voice service cannot accept this request right now. Captions remain available; try Replay later.";
+    case "voice_request_rejected": return "The voice service could not use the configured voice settings. Captions remain available; ask your administrator to check voice setup.";
+    case "voice_timeout": return "The voice service took too long to respond. Captions remain available; try Replay again.";
+    case "voice_connection_failed": return "The voice service could not be reached. Captions remain available; try Replay again.";
+    case "voice_audio_invalid": return "The voice service did not return usable audio. Captions remain available; try Replay again.";
+    case "voice_cache_unavailable": return "Narration storage is temporarily unavailable. Captions remain available; try Replay again.";
+    case "voice_audit_unavailable": return "The narration request could not be recorded. Captions remain available; try Replay again.";
+    default: return "Narration is temporarily unavailable. Continue with the visible captions or try Replay.";
+  }
+}
+
 function latestRun(runs: TrainingRun[], missionKey: string) {
   return runs.find((run) => run.missionKey === missionKey);
 }
@@ -65,7 +80,9 @@ export function DemoCenter() {
   const [audioState, setAudioState] = useState<"idle" | "loading" | "playing" | "blocked" | "unavailable">("idle");
   const [activeNarrationProvider, setActiveNarrationProvider] = useState<string | null>(null);
   const [activeNarrationVoice, setActiveNarrationVoice] = useState<string | null>(null);
+  const [activeNarrationModel, setActiveNarrationModel] = useState<string | null>(null);
   const [narrationFallbackReason, setNarrationFallbackReason] = useState<string | null>(null);
+  const [narrationError, setNarrationError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const audioRequestRef = useRef<AbortController | null>(null);
@@ -131,8 +148,18 @@ export function DemoCenter() {
     audioUrlRef.current = null;
     setActiveNarrationProvider(null);
     setActiveNarrationVoice(null);
+    setActiveNarrationModel(null);
     setNarrationFallbackReason(null);
+    setNarrationError(null);
     setAudioState("idle");
+  }, []);
+
+  const playbackFailure = useCallback((error: unknown) => {
+    const blocked = typeof error === "object" && error !== null && "name" in error && error.name === "NotAllowedError";
+    if (blocked) { setAudioState(current => current === "loading" ? "blocked" : current); return; }
+    setNarrationFallbackReason(null);
+    setNarrationError("This narration audio could not be played. Captions remain available; try Replay again.");
+    setAudioState("unavailable");
   }, []);
 
   const playAudio = useCallback(async (step: TrainingStep) => {
@@ -142,31 +169,69 @@ export function DemoCenter() {
     const requestVersion = audioRequestVersionRef.current;
     const isCurrent = () => !request.signal.aborted && requestVersion === audioRequestVersionRef.current;
     setAudioState("loading");
+    let audioReceived = false;
     try {
       const response = await fetch(`/api/demo/audio/${encodeURIComponent(step.id)}`, { credentials: "include", cache: "no-store", signal: request.signal });
       if (!isCurrent()) return;
-      if (!response.ok) throw new Error("Narration unavailable");
+      if (!response.ok) {
+        const details = await response.json().catch(() => null) as { code?: unknown } | null;
+        if (!isCurrent()) return;
+        setNarrationError(narrationErrorMessage(details?.code));
+        setAudioState("unavailable");
+        return;
+      }
       const blob = await response.blob();
       if (!isCurrent()) return;
+      if (!blob.size || !/^audio\/[a-z0-9.+-]+$/i.test(blob.type.split(";")[0].trim())) {
+        setNarrationError(narrationErrorMessage("voice_audio_invalid"));
+        setAudioState("unavailable");
+        return;
+      }
+      audioReceived = true;
       setActiveNarrationProvider(response.headers.get("X-Narration-Provider"));
       setActiveNarrationVoice(response.headers.get("X-Narration-Voice"));
+      setActiveNarrationModel(response.headers.get("X-Narration-Model"));
       setNarrationFallbackReason(response.headers.get("X-Narration-Fallback-Reason"));
       const objectUrl = URL.createObjectURL(blob);
       audioUrlRef.current = objectUrl;
       const audio = new Audio(objectUrl);
       audioRef.current = audio;
       audio.onended = () => { if (isCurrent()) setAudioState("idle"); };
-      audio.onerror = () => { if (isCurrent()) setAudioState("unavailable"); };
+      audio.onerror = () => { if (isCurrent()) playbackFailure(null); };
       try {
         await audio.play();
-        if (isCurrent()) setAudioState("playing");
-      } catch {
-        if (isCurrent()) setAudioState("blocked");
+        if (isCurrent()) setAudioState(current => current === "loading" ? "playing" : current);
+      } catch (error) {
+        if (isCurrent()) playbackFailure(error);
       }
     } catch {
-      if (isCurrent()) setAudioState("unavailable");
+      if (isCurrent()) {
+        if (audioReceived) playbackFailure(null);
+        else { setNarrationError(narrationErrorMessage("voice_connection_failed")); setAudioState("unavailable"); }
+      }
     }
-  }, [stopAudio]);
+  }, [stopAudio, playbackFailure]);
+
+  const replayAudio = useCallback(async (step: TrainingStep) => {
+    const audio = audioRef.current;
+    const request = audioRequestRef.current;
+    if (audioState !== "blocked" || !audio || !request || request.signal.aborted) {
+      void playAudio(step);
+      return;
+    }
+    // A real Replay click supplies the user activation that autoplay lacked.
+    // Start the retained current Audio immediately, without a new fetch/await.
+    const version = audioRequestVersionRef.current;
+    const isCurrent = () => !request.signal.aborted && audioRequestVersionRef.current === version && audioRef.current === audio;
+    setAudioState("loading");
+    setNarrationError(null);
+    try {
+      await audio.play();
+      if (isCurrent()) setAudioState(current => current === "loading" ? "playing" : current);
+    } catch (error) {
+      if (isCurrent()) playbackFailure(error);
+    }
+  }, [audioState, playAudio, playbackFailure]);
 
   useEffect(() => {
     if (!activeStep) { stopAudio(); return; }
@@ -388,10 +453,11 @@ export function DemoCenter() {
   const configuredNarrationProvider = status?.narration.provider;
   const narrationProvider = activeNarrationProvider ?? (configuredNarrationProvider === "OpenAI fallback" ? "OpenAI" : configuredNarrationProvider);
   const narrationVoice = activeNarrationVoice ?? status?.narration.voice;
+  const narrationModel = activeNarrationModel ?? status?.narration.model;
   const narrationLabel = narrationProvider === "ElevenLabs"
     ? `ElevenLabs · ${narrationVoice || "warm teaching voice"}`
     : narrationProvider === "OpenAI"
-      ? "OpenAI backup narrator"
+      ? `${narrationModel === "gpt-realtime-2.1-mini" ? "OpenAI Realtime backup narrator" : "OpenAI backup narrator"}${narrationVoice ? ` · ${narrationVoice}` : ""}`
       : narrationProvider === "Unavailable"
         ? "Captions only"
         : "AI-generated narration";
@@ -441,14 +507,14 @@ export function DemoCenter() {
           <Button variant="outline" size="sm" onClick={() => void toggleVoice()} aria-label={voiceEnabled ? "Mute narration" : "Turn on narration"}>
             {voiceEnabled ? <Volume2 className="mr-1.5 h-4 w-4" /> : <VolumeX className="mr-1.5 h-4 w-4" />}{voiceEnabled ? "Voice on" : "Voice off"}
           </Button>
-          {voiceEnabled && <Button variant="ghost" size="sm" onClick={() => void playAudio(activeStep)} disabled={audioState === "loading"}>
+          {voiceEnabled && <Button variant="ghost" size="sm" onClick={() => void replayAudio(activeStep)} disabled={audioState === "loading"}>
             {audioState === "loading" ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Play className="mr-1.5 h-4 w-4" />}Replay
           </Button>}
           <span className="text-[11px] text-muted-foreground">{narrationLabel} · captions always shown</span>
         </div>
         {audioState === "blocked" && <p className="text-xs text-amber-700 dark:text-amber-300">Your browser blocked autoplay. Select Replay to hear this step.</p>}
-        {audioState === "unavailable" && <p className="text-xs text-amber-700 dark:text-amber-300">Narration is temporarily unavailable. Continue with the visible captions or try Replay.</p>}
-        {voiceEnabled && narrationFallbackReason && narrationProvider === "OpenAI" && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">{narrationFallbackReason}</p>}
+        {audioState === "unavailable" && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">{narrationError ?? narrationErrorMessage(undefined)}</p>}
+        {voiceEnabled && narrationFallbackReason && narrationProvider === "OpenAI" && audioState === "playing" && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">{narrationFallbackReason}</p>}
         {error && <p role="alert" className="rounded-lg bg-destructive/10 p-2 text-sm text-destructive">{error}</p>}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
           <div className="flex gap-1">
