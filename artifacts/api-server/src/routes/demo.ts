@@ -315,8 +315,22 @@ router.get("/demo/audio/:stepId", createTrainingAudioHandler({
     const [cached] = await db.select().from(trainingAudioCacheTable).where(eq(trainingAudioCacheTable.scriptHash, scriptHash)).limit(1);
     return cached;
   },
-  writeCache: async (audio) => {
-    await db.insert(trainingAudioCacheTable).values({ ...audio, id: randomUUID(), createdAt: new Date().toISOString() }).onConflictDoNothing();
+  writeCache: async (audio, replaceInvalid) => {
+    const createdAt = new Date().toISOString();
+    await db.insert(trainingAudioCacheTable).values({ ...audio, id: randomUUID(), createdAt }).onConflictDoNothing();
+    if (replaceInvalid && replaceInvalid.scriptHash === audio.scriptHash) {
+      const cache = trainingAudioCacheTable;
+      // Replace only the exact invalid row this request observed. A valid
+      // result written by a different worker must remain unchanged.
+      await db.update(cache).set({ ...audio, createdAt }).where(and(
+        eq(cache.scriptHash, replaceInvalid.scriptHash), eq(cache.audioBase64, replaceInvalid.audioBase64),
+        eq(cache.contentType, replaceInvalid.contentType), eq(cache.model, replaceInvalid.model),
+        eq(cache.voice, replaceInvalid.voice), eq(cache.manifestVersion, replaceInvalid.manifestVersion), eq(cache.stepId, replaceInvalid.stepId),
+      ));
+    }
+  },
+  auditFailed: async (req, stepId, details) => {
+    await audit("training.narration.failed", { userId: req.auth!.userId, entityType: "training_audio", entityId: stepId, ip: req.ip, details });
   },
   auditGenerated: async (req, stepId, details) => {
     await audit("training.narration.generated", { userId: req.auth!.userId, entityType: "training_audio", entityId: stepId, ip: req.ip, details });

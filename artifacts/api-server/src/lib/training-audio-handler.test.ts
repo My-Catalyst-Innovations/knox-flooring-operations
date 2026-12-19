@@ -19,7 +19,10 @@ function fixture() {
   const env: NodeJS.ProcessEnv = { ELEVENLABS_VOICE_ID: "original-voice-id" };
   const generate = vi.fn<() => Promise<TutorialNarrationResult>>().mockImplementation(async () => ({ ...preferredAudio, voiceId: env.ELEVENLABS_VOICE_ID, outputFormat: env.ELEVENLABS_OUTPUT_FORMAT || "mp3_44100_128" }));
   const readCache = vi.fn(async (hash: string) => cache.get(hash));
-  const writeCache = vi.fn(async (audio: CachedTrainingAudio) => { cache.set(audio.scriptHash, audio); });
+  const writeCache = vi.fn(async (audio: CachedTrainingAudio, replaceInvalid?: CachedTrainingAudio) => {
+    const current = cache.get(audio.scriptHash);
+    if (!current || current === replaceInvalid) cache.set(audio.scriptHash, audio);
+  });
   const auditGenerated = vi.fn(async () => {});
   const warn = vi.fn();
   function app(authenticated = true) {
@@ -119,6 +122,37 @@ describe("training audio HTTP cache and provider recovery", () => {
     expect(f.generate).not.toHaveBeenCalled();
   });
 
+  it("separates explicitly selected Realtime WAV and legacy MP3 caches even with the same voice and script", async () => {
+    const f = fixture(), app = f.app();
+    f.setStatus({ provider: "OpenAI fallback", model: "gpt-4o-mini-tts", voice: "marin" });
+    const mp3 = { provider: "OpenAI" as const, model: "gpt-4o-mini-tts", voice: "marin", voiceId: "marin", outputFormat: "mp3", audio: Buffer.from("legacy generated audio"), contentType: "audio/mpeg" };
+    f.generate.mockResolvedValueOnce(mp3);
+    const first = await request(app).get("/audio/welcome").expect(200);
+    expect(first.headers["x-narration-model"]).toBe(mp3.model);
+    const mp3Pin = [...f.cache.values()][0];
+    const wav = { ...mp3, model: "gpt-realtime-2.1-mini", outputFormat: "wav", contentType: "audio/wav", audio: Buffer.from("synthetic WAV fixture") };
+    const fakeLegacyHash = createHash("sha256").update(`training-v1\nOpenAI\n${wav.model}\nmarin\n:::\n${script}`).digest("hex");
+    f.cache.set(fakeLegacyHash, { ...mp3Pin, scriptHash: fakeLegacyHash, model: `OpenAI:${wav.model}` });
+    f.setStatus({ provider: "OpenAI fallback", model: wav.model, voice: "marin" });
+    f.generate.mockResolvedValueOnce(wav);
+    const fresh = await request(app).get("/audio/welcome").expect(200);
+    expect(fresh.headers["content-type"]).toMatch(/^audio\/wav/);
+    expect(fresh.headers["x-narration-model"]).toBe(wav.model);
+    expect(fresh.body).toEqual(wav.audio);
+    const replay = await request(app).get("/audio/welcome").expect(200);
+    expect(replay.body).toEqual(wav.audio);
+    expect(f.generate).toHaveBeenCalledTimes(2);
+    const wavPin = [...f.cache.values()].find(row => row.model === `OpenAI:${wav.model}` && row.contentType === "audio/wav")!;
+    const mismatched = { ...wavPin, contentType: "audio/mpeg" };
+    f.cache.set(wavPin.scriptHash, mismatched);
+    f.generate.mockResolvedValueOnce(wav);
+    expect((await request(app).get("/audio/welcome").expect(200)).headers["content-type"]).toMatch(/^audio\/wav/);
+    expect(f.writeCache.mock.calls.at(-1)?.[1]).toEqual(mismatched);
+    expect(f.generate).toHaveBeenCalledTimes(3);
+    expect(f.cache.get(mp3Pin.scriptHash)).toEqual(mp3Pin);
+    expect(f.cache.size).toBe(3);
+  });
+
   it("does not cache an unexpected actual voice as the requested voice", async () => {
     const f = fixture();
     f.generate.mockResolvedValueOnce({ ...preferredAudio, voiceId: "unexpected-provider-voice" });
@@ -141,6 +175,39 @@ describe("training audio HTTP cache and provider recovery", () => {
     expect(f.generate).toHaveBeenCalledTimes(2);
     expect(f.cache.size).toBe(1);
     expect(JSON.stringify(f.warn.mock.calls)).not.toContain("Do not log provider request details");
+  });
+
+  it("regenerates a proven invalid same-hash cache and requests replacement of only the exact observed row", async () => {
+    const f = fixture(), app = f.app();
+    await request(app).get("/audio/welcome").expect(200);
+    const valid = [...f.cache.values()][0];
+    const invalid = { ...valid, audioBase64: Buffer.from('{"error":"invalid"}').toString("base64") };
+    f.cache.set(valid.scriptHash, invalid);
+    const recovered = await request(app).get("/audio/welcome").expect(200);
+    expect(recovered.body).toEqual(preferredAudio.audio);
+    expect(f.writeCache.mock.calls[1][1]).toEqual(invalid);
+    expect(f.cache.get(valid.scriptHash)).toEqual(valid);
+    await request(app).get("/audio/welcome").expect(200);
+    expect(f.generate).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not overwrite a different valid cache correction made by a concurrent worker", async () => {
+    const f = fixture(), app = f.app();
+    await request(app).get("/audio/welcome").expect(200);
+    const valid = [...f.cache.values()][0];
+    const invalid = { ...valid, audioBase64: "" };
+    f.cache.set(valid.scriptHash, invalid);
+    const concurrent = { ...valid, audioBase64: Buffer.from("other valid generated audio").toString("base64") };
+    f.writeCache.mockImplementationOnce(async (audio, replaceInvalid) => {
+      f.cache.set(audio.scriptHash, concurrent);
+      if (f.cache.get(audio.scriptHash) === replaceInvalid) f.cache.set(audio.scriptHash, audio);
+    });
+    await request(app).get("/audio/welcome").expect(200);
+    expect(f.writeCache.mock.calls[1][1]).toEqual(invalid);
+    expect(f.cache.get(valid.scriptHash)).toEqual(concurrent);
+    const replay = await request(app).get("/audio/welcome").expect(200);
+    expect(replay.body).toEqual(Buffer.from("other valid generated audio"));
+    expect(f.generate).toHaveBeenCalledTimes(2);
   });
 
   it("requires authentication and only narrates registered scripts", async () => {

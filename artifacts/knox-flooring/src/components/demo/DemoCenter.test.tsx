@@ -142,6 +142,123 @@ describe("DemoCenter", () => {
     for (const [, options] of fetchMock.mock.calls) expect(options).toMatchObject({ cache: "no-store", credentials: "include", signal: expect.any(AbortSignal) });
   });
 
+  it("directly resumes the retained current Audio after an actual autoplay denial without another fetch", async () => {
+    installApi();
+    const fetchMock = vi.fn().mockResolvedValue(narrationResponse());
+    const audio = installAudio(fetchMock);
+    audio.play.mockRejectedValueOnce(new DOMException("Audio requires a gesture", "NotAllowedError"));
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start with voice/i }));
+    expect(await screen.findByText(/Your browser blocked autoplay/)).toBeVisible();
+    expect(audio.audio).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.queryByText(/Your browser blocked autoplay/)).not.toBeInTheDocument());
+    expect(audio.audio).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Mute narration" }));
+    expect(audio.pause).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Owner priorities")).toBeVisible();
+  });
+
+  it("explains a known safe provider rejection, retains captions, and refreshes the provider on Replay", async () => {
+    installApi();
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ code: "voice_access_denied", error: "PRIVATE_PROVIDER_RESPONSE" }), { status: 503 })).mockResolvedValueOnce(narrationResponse());
+    const audio = installAudio(fetchMock);
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start with voice/i }));
+    expect(await screen.findByText(/Voice narration access needs attention/)).toBeVisible();
+    expect(screen.getByText("Owner priorities")).toBeVisible();
+    expect(screen.queryByText("PRIVATE_PROVIDER_RESPONSE")).not.toBeInTheDocument();
+    expect(audio.audio).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    await waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/Voice narration access needs attention/)).not.toBeInTheDocument();
+  });
+
+  it("discloses the actual Realtime backup narrator and voice from the returned WAV response", async () => {
+    installApi();
+    const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { headers: {
+      "Content-Type": "audio/wav", "X-Narration-Provider": "OpenAI", "X-Narration-Voice": "marin", "X-Narration-Model": "gpt-realtime-2.1-mini",
+    } }));
+    const audio = installAudio(fetchMock);
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start with voice/i }));
+    expect(await screen.findByText(/OpenAI Realtime backup narrator · marin/)).toBeVisible();
+    expect(screen.getByText("Owner priorities")).toBeVisible();
+    await waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([
+    ["empty", () => new Response(new Uint8Array(), { headers: { "Content-Type": "audio/mpeg" } })],
+    ["non-audio", () => new Response("Not audio", { headers: { "Content-Type": "text/html" } })],
+  ] as const)("shows captions without creating Audio for a %s successful response", async (_label, malformed) => {
+    installApi();
+    const audio = installAudio(vi.fn().mockResolvedValue(malformed()));
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start with voice/i }));
+    expect(await screen.findByText(/did not return usable audio/)).toBeVisible();
+    expect(screen.getByText("Owner priorities")).toBeVisible();
+    expect(audio.audio).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Replay" })).toBeEnabled();
+  });
+
+  it("describes unsupported playback as unavailable rather than autoplay and retries using new audio", async () => {
+    installApi();
+    const fetchMock = vi.fn().mockResolvedValueOnce(narrationResponse()).mockResolvedValueOnce(narrationResponse());
+    const audio = installAudio(fetchMock);
+    audio.play.mockRejectedValueOnce(new DOMException("Invalid media", "NotSupportedError"));
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start with voice/i }));
+    expect(await screen.findByText(/audio could not be played/)).toBeVisible();
+    expect(screen.queryByText(/blocked autoplay/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    await waitFor(() => expect(audio.play).toHaveBeenCalledTimes(2));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(audio.pause).toHaveBeenCalled();
+    expect(screen.queryByText(/audio could not be played/)).not.toBeInTheDocument();
+  });
+
+  it("ignores an old late provider-error body after muting the guide", async () => {
+    installApi();
+    let resolveDetails!: (value: unknown) => void;
+    const response = new Response(null, { status: 503 });
+    const json = vi.fn(() => new Promise(resolve => { resolveDetails = resolve; }));
+    Object.defineProperty(response, "json", { value: json });
+    const fetchMock = vi.fn().mockResolvedValue(response);
+    const audio = installAudio(fetchMock);
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent(window, new Event("knox:demo-center"));
+    fireEvent.click(await screen.findByRole("button", { name: /start with voice/i }));
+    await waitFor(() => expect(json).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Mute narration" }));
+    await act(async () => { resolveDetails({ code: "voice_access_denied" }); });
+    expect(screen.queryByText(/Voice narration access needs attention/)).not.toBeInTheDocument();
+    expect(audio.audio).not.toHaveBeenCalled();
+  });
+
+  it("pauses actual playing Page Guide audio and revokes its object URL on Close Guide", async () => {
+    installApi();
+    const fetchMock = vi.fn().mockResolvedValue(narrationResponse());
+    const audio = installAudio(fetchMock);
+    render(<><button data-training-id="nav-dashboard">Dashboard</button><DemoCenter /></>);
+    fireEvent.click(await screen.findByRole("button", { name: /open dashboard page guide/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Turn on narration" }));
+    await waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: /close guide/i }));
+    expect(audio.pause).toHaveBeenCalledTimes(1);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:training-audio");
+    expect(screen.queryByText("Dashboard Page Guide")).not.toBeInTheDocument();
+    expect((fetchMock.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true);
+  });
+
   it("cancels pending narration when muted and ignores a late response", async () => {
     installApi();
     let resolveAudio!: (response: Response) => void;
